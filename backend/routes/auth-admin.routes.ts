@@ -142,7 +142,10 @@ publicRouter.post('/auth/login', async (req: Request, res: Response, next) => {
 protectedRouter.get('/me', async (req: Request, res, next) => {
   try {
     const auth = authContext(req);
-    const user = await User.findOne({ _id: auth.userId, organizationId: auth.organizationId }).lean();
+    const [user, organization] = await Promise.all([
+      User.findOne({ _id: auth.userId, organizationId: auth.organizationId }).lean(),
+      Organization.findById(auth.organizationId).select('name adminUserId').lean(),
+    ]);
 
     if (!user) {
       res.status(404).json({
@@ -153,7 +156,28 @@ protectedRouter.get('/me', async (req: Request, res, next) => {
       });
       return;
     }
-    res.json({ data: user && { id: String(user._id), name: user.name, email: user.email, roles: user.roles, organizationId: String(user.organizationId),    mustChangePassword: user.mustChangePassword} });
+    const canViewClinicAdmin = auth.roles.includes('CLINIC_ADMIN');
+    const clinicAdmin = organization?.adminUserId && canViewClinicAdmin
+      ? await User.findOne({
+          _id: organization.adminUserId,
+          organizationId: auth.organizationId,
+          roles: 'CLINIC_ADMIN',
+        }).select('name email').lean()
+      : null;
+    res.json({ data: {
+      id: String(user._id),
+      name: user.name,
+      email: user.email,
+      roles: user.roles,
+      organizationId: String(user.organizationId),
+      organizationName: canViewClinicAdmin ? organization?.name ?? null : null,
+      clinicAdminUser: clinicAdmin ? {
+        id: String(clinicAdmin._id),
+        name: clinicAdmin.name,
+        username: clinicAdmin.email,
+      } : null,
+      mustChangePassword: user.mustChangePassword,
+    } });
   } catch (error) { next(error); }
 });
 

@@ -93,9 +93,15 @@ Clinic staff can request ApexCare dietitian/endocrinology support, but only Apex
 
 The API listens on `http://localhost:5000/api/v1`.
 
+### Prescription OCR service
+
+Use the repository's authenticated FastAPI wrapper around PaddleOCR as the single OCR runtime. It loads one CPU OCR engine at startup, validates the internal bearer token, limits image/PDF size and page count, and returns the response shape consumed by the Node worker. Avoid pointing `PRESCRIPTION_OCR_BASE_URL` at a raw PaddleX server because its request and authentication contract differs.
+
+Start it from the backend directory with `docker compose --profile ocr up --build paddleocr`. Keep `PRESCRIPTION_OCR_BASE_URL=http://127.0.0.1:8080` when the Node API runs on the host. If Node is later containerized on the same Compose network, use `http://paddleocr:8080` instead.
+
 ## AI configuration
 
-AI is disabled by default:
+AI is disabled by default unless `GROQ_API_KEY` is configured. The app uses the OpenAI-compatible chat-completions API, so changing `AI_BASE_URL`, `AI_API_KEY`, and `AI_MODEL` switches to another compatible provider without application code changes.
 
 ```env
 AI_ENABLED=false
@@ -111,7 +117,20 @@ AI_API_KEY=...
 AI_MODEL=...
 ```
 
-If AI is disabled or unavailable, the system creates a clearly labelled `RULES` baseline draft so the workflow remains operational and testable.
+Groq example:
+
+```env
+AI_ENABLED=true
+GROQ_API_KEY=...
+AI_BASE_URL=https://api.groq.com/openai/v1
+AI_MODEL=openai/gpt-oss-120b
+```
+
+If AI is disabled or unavailable, the system creates a clearly labelled `RULES` baseline draft so the workflow remains operational and testable. Prescription and lab field structuring has its own `MEDICAL_DOCUMENT_STRUCTURING_ENABLED` switch; it inherits the shared AI settings unless dedicated `MEDICAL_DOCUMENT_STRUCTURING_*` values are supplied.
+
+External AI requests are disabled by default through `EXTERNAL_AI_PROCESSING_ENABLED=false`, even if a provider key is configured. Lab OCR runs locally. Lab extraction first parses common result rows locally, then sends only short, unparsed result-like rows to an external model; patient identifiers, contact details and report-header lines are filtered before the request. Lab interpretation sends only result names/values, units, ranges, flags and the requested output language. Lab AI additionally requires `MEDICAL_DOCUMENT_STRUCTURING_ENABLED=true` for AI extraction and a recorded patient consent decision of `GRANTED` for either external lab request. These controls do not replace clinic approval of the provider or applicable privacy requirements.
+
+Pending care-plan `OPD_VISIT` tasks create 30-minute appointments automatically on the task's clinic-local follow-up date. `APPOINTMENT_TIME_ZONE` (default `Asia/Kolkata`) and `APPOINTMENT_DEFAULT_TIME` (default `10:00`) control the generated slot; past slots are flagged `NEEDS_RESCHEDULE`. Clinic coordinators and admins can still book manually, and coordinators/admins can reschedule when a patient requests a change. Clinicians see their appointments in the daily task list and cannot edit bookings. Completing the linked OPD visit completes the appointment and care-plan task. Appointments use the patient's assigned clinician and reject occupied clinician/patient slots. These are clinic schedule records; no external calendar or message delivery integration is implied.
 
 ## Security rules
 
@@ -224,3 +243,7 @@ Phase 2D adds the clinical-review control layer around prescription/medication v
 ## Phase 2E idempotency contract
 
 Care-plan generation is asynchronous and idempotent. One `DietitianAssessment` belongs to one `ApexCareEnrollment`, enforced by a sparse unique index. `ApexCareEnrollment.carePlanGenerationStatus` tracks NOT_STARTED/QUEUED/PROCESSING/COMPLETED/FAILED. BullMQ job IDs are scoped to enrollment + assessment + attempt, and jobs carry clinic and ApexCare tenant IDs plus patient, clinician, enrollment and assessment IDs. The worker revalidates coordinator contact, enrollment, patient assignment and assessment ownership before generation. Generation failures are thrown so BullMQ can retry; terminal failures are persisted as FAILED. Existing clinician-review drafts are reused and duplicate-key races converge on the existing draft.
+
+## Liveness and readiness
+
+`GET /health` is a liveness check for the API process. `GET /ready` returns HTTP 200 only when MongoDB is connected, Redis responds to `PING`, and at least one BullMQ worker heartbeat is current. Workers publish a 30-second heartbeat after their queues are ready. The readiness response reports only dependency booleans and does not expose connection strings or error details.

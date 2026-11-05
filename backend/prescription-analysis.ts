@@ -39,7 +39,7 @@ function hasDedicatedOcrConfiguration(): boolean {
 }
 
 function hasPrescriptionStructuringConfiguration(): boolean {
-  return medicalDocumentStructuring.enabled && Boolean(medicalDocumentStructuring.apiKey);
+  return env.AI_ENABLED && env.EXTERNAL_AI_PROCESSING_ENABLED && medicalDocumentStructuring.enabled && Boolean(medicalDocumentStructuring.apiKey && medicalDocumentStructuring.baseUrl && medicalDocumentStructuring.model);
 }
 
 /** Returns safe runtime metadata only; never returns endpoint URLs or credentials. */
@@ -170,17 +170,21 @@ async function structureMedicationsFromOcrText(rawText: string, lines: PaddleOcr
       clinicalReviewReason: 'Prescription text was recognized, but medication field structuring is not configured. A clinician must manually review the original image and transcription.',
     };
   }
+  const structuringBaseUrl = medicalDocumentStructuring.baseUrl!;
+  const structuringApiKey = medicalDocumentStructuring.apiKey!;
+  const structuringModel = medicalDocumentStructuring.model!;
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), medicalDocumentStructuring.timeoutMs);
   try {
-    const response = await fetch(`${medicalDocumentStructuring.baseUrl.replace(/\/$/, '')}/chat/completions`, {
+    const response = await fetch(`${structuringBaseUrl.replace(/\/$/, '')}/chat/completions`, {
       method: 'POST', signal: controller.signal,
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${medicalDocumentStructuring.apiKey!}` },
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${structuringApiKey}` },
       body: JSON.stringify({
-        model: medicalDocumentStructuring.model,
+        model: structuringModel,
         temperature: 0,
-        max_tokens: 2048,
+        max_completion_tokens: 2048,
+        ...(env.AI_PROVIDER === 'groq-compatible' ? { reasoning_effort: 'medium' } : {}),
         response_format: { type: 'json_object' },
         messages: [
           { role: 'system', content: `${STRUCTURE_PRESCRIPTION_TEXT_PROMPT} Return valid JSON only.` },
@@ -217,7 +221,7 @@ async function structureMedicationsFromOcrText(rawText: string, lines: PaddleOcr
     // OCR itself completed; keep its text so the clinician still has something useful to review.
     return {
       status: 'COMPLETED', rawText: rawText.slice(0, 20000), medications: [], clinicalReviewRequired: true,
-      clinicalReviewReason: `${error instanceof Error && error.name === 'AbortError' ? 'Medication structuring timed out' : 'DeepSeek text structuring service could not be reached'}. The OCR text is preserved for manual clinical review.`,
+      clinicalReviewReason: `${error instanceof Error && error.name === 'AbortError' ? 'Medication structuring timed out' : 'Configured text structuring service could not be reached'}. The OCR text is preserved for manual clinical review.`,
     };
   } finally {
     clearTimeout(timeout);

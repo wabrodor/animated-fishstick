@@ -1,6 +1,6 @@
-import { LabDocument, LabResult } from './models.js';
-import { medicalDocumentStructuring } from './config.js';
-import { extractLabCandidatesWithDeepSeek } from './lab-ai-extraction.js';
+import { LabDocument, LabResult, Patient } from './models.js';
+import { env, medicalDocumentStructuring } from './config.js';
+import { extractLabCandidatesWithProvider } from './lab-ai-extraction.js';
 import { enqueueOutboxEvent } from './outbox.js';
 
 export const LAB_RESULT_PARSER_VERSION = 2;
@@ -205,9 +205,18 @@ export async function processLabResultStructuring(documentId: string, now = new 
       ...(line.confidence != null ? { confidence: line.confidence } : {}),
       page: line.page ?? 1,
     }));
-    const parsed = medicalDocumentStructuring.enabled
-      ? await extractLabCandidatesWithDeepSeek(extractedText, ocrLines)
-      : parseStructuredLabResults(extractedText);
+    const deterministicResults = parseStructuredLabResults(extractedText);
+    const patientConsent = env.EXTERNAL_AI_PROCESSING_ENABLED
+      ? await Patient.findOne({ _id: document.patientId, organizationId: document.clinicOrganizationId, status: 'ACTIVE' }).select('labAiProcessingConsent.status').lean()
+      : null;
+    const externalLabAiEnabled = env.EXTERNAL_AI_PROCESSING_ENABLED && env.AI_ENABLED && medicalDocumentStructuring.enabled && patientConsent?.labAiProcessingConsent?.status === 'GRANTED';
+    const providerResults = externalLabAiEnabled
+      ? await extractLabCandidatesWithProvider(extractedText, ocrLines, undefined, deterministicResults.map((result) => result.sourceText))
+      : [];
+    const parsed = [
+      ...deterministicResults.map((result) => ({ ...result, extractionMethod: 'DETERMINISTIC_RULES' as const })),
+      ...providerResults.map((result) => ({ ...result, extractionMethod: 'DEEPSEEK' as const })),
+    ];
 
     const operations = parsed.map((result) => ({
       updateOne: {
@@ -230,8 +239,8 @@ export async function processLabResultStructuring(documentId: string, now = new 
             sourceText: result.sourceText,
             sourcePage: 'sourcePage' in result ? result.sourcePage : undefined,
             extractionConfidence: result.extractionConfidence,
-            extractionMethod: medicalDocumentStructuring.enabled ? 'DEEPSEEK' as const : 'DETERMINISTIC_RULES' as const,
-            extractionModel: medicalDocumentStructuring.enabled ? medicalDocumentStructuring.model : undefined,
+            extractionMethod: result.extractionMethod,
+            extractionModel: result.extractionMethod === 'DEEPSEEK' ? medicalDocumentStructuring.model : undefined,
             parserVersion: LAB_RESULT_PARSER_VERSION,
             resultKey: `${document._id}:${LAB_RESULT_PARSER_VERSION}:p${processingVersion}:${result.normalizedTestName}:${result.occurrence}`,
           },
@@ -244,7 +253,7 @@ export async function processLabResultStructuring(documentId: string, now = new 
 
     await LabDocument.updateOne(
       { _id: document._id, clinicOrganizationId: document.clinicOrganizationId, $and: [processingVersion === 1 ? { $or: [{ processingVersion: 1 }, { processingVersion: { $exists: false } }] } : { processingVersion }], extractionStatus: 'COMPLETED', structuringStatus: 'PROCESSING' },
-      { $set: { structuringStatus: 'COMPLETED', structuringProvider: medicalDocumentStructuring.enabled ? 'DEEPSEEK' : 'DETERMINISTIC_RULES', structuringModel: medicalDocumentStructuring.enabled ? medicalDocumentStructuring.model : undefined, structuringPromptVersion: medicalDocumentStructuring.enabled ? LAB_EXTRACTION_PROMPT_VERSION : undefined, structuringSchemaVersion: LAB_EXTRACTION_SCHEMA_VERSION, structuringVersion: LAB_RESULT_PARSER_VERSION, structuredAt: now, structuredResultCount: parsed.length, structuringError: undefined, extractionWarningCode: parsed.length === 0 ? (document.extractionWarningCode ?? 'NO_LAB_CANDIDATES') : document.extractionWarningCode, processingStage: 'COMPLETED', safeLastErrorCode: undefined }, $unset: { structuringStartedAt: 1 } },
+      { $set: { structuringStatus: 'COMPLETED', structuringProvider: providerResults.length ? 'DEEPSEEK' : 'DETERMINISTIC_RULES', structuringModel: providerResults.length ? medicalDocumentStructuring.model : undefined, structuringPromptVersion: providerResults.length ? LAB_EXTRACTION_PROMPT_VERSION : undefined, structuringSchemaVersion: LAB_EXTRACTION_SCHEMA_VERSION, structuringVersion: LAB_RESULT_PARSER_VERSION, structuredAt: now, structuredResultCount: parsed.length, structuringError: undefined, extractionWarningCode: parsed.length === 0 ? (document.extractionWarningCode ?? 'NO_LAB_CANDIDATES') : document.extractionWarningCode, processingStage: 'COMPLETED', safeLastErrorCode: undefined }, $unset: { structuringStartedAt: 1 } },
     );
     await enqueueStructuredResults(document, processingVersion);
     return { processed: true, idempotent: false, resultCount: parsed.length };

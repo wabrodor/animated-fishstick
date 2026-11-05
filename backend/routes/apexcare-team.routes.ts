@@ -51,15 +51,56 @@ protectedRouter.post('/apexcare/patients/:patientId/dietitian-assessment', requi
     }).lean();
 
     if (existingAssessment) {
+      const activePlan = await CarePlan.findOne({ organizationId: enrollment.clinicOrganizationId, patientId, condition: 'HYPERTENSION', status: 'ACTIVE' }).lean();
+      if (activePlan) {
+        const pendingDraft = await CarePlanDraft.findOne({ organizationId: enrollment.clinicOrganizationId, patientId, condition: 'HYPERTENSION', status: 'CLINICIAN_REVIEW' }).select('_id').lean();
+        if (pendingDraft) {
+          res.status(409).json({ error: { code: 'CARE_PLAN_AMENDMENT_ALREADY_PENDING', message: 'A care-plan amendment is already awaiting clinician review. Resolve it before changing the dietitian assessment again.' } }); return;
+        }
+        const currentEnrollment = await ApexCareEnrollment.findOne({ _id: enrollment._id, apexcareOrganizationId: auth.organizationId, patientId }).lean();
+        if (!currentEnrollment || !['COMPLETED', 'FAILED'].includes(currentEnrollment.carePlanGenerationStatus)) {
+          res.status(409).json({ error: { code: 'CARE_PLAN_GENERATION_STATE_CONFLICT', message: 'The care-plan generation state cannot accept an amendment request.' } }); return;
+        }
+        const retryAttempt = (currentEnrollment.carePlanGenerationAttempt ?? 0) + 1;
+        const claimed = await ApexCareEnrollment.findOneAndUpdate(
+          { _id: enrollment._id, apexcareOrganizationId: auth.organizationId, carePlanGenerationStatus: currentEnrollment.carePlanGenerationStatus, carePlanGenerationAttempt: currentEnrollment.carePlanGenerationAttempt ?? 0 },
+          { $set: { carePlanGenerationStatus: 'QUEUED', carePlanGenerationAttempt: retryAttempt, carePlanGenerationAssessmentId: existingAssessment._id, carePlanGenerationJobId: null, carePlanGenerationError: null } },
+          { new: true },
+        ).lean();
+        if (!claimed) {
+          res.status(409).json({ error: { code: 'CARE_PLAN_GENERATION_RETRY_CONFLICT', message: 'Another request is already updating the care plan.' } }); return;
+        }
+      const updatedAssessment = await DietitianAssessment.findOneAndUpdate(
+        { _id: existingAssessment._id, apexCareEnrollmentId: enrollment._id, apexcareOrganizationId: auth.organizationId, clinicOrganizationId: enrollment.clinicOrganizationId, patientId },
+        { $set: { remarks: input.remarks, assessmentData: input.assessmentData, dietitianUserId: auth.userId } },
+        { new: true, runValidators: true },
+      ).lean();
+        try {
+          const jobId = await scheduleHypertensionDraftGeneration({
+            patientId,
+            clinicOrganizationId: String(enrollment.clinicOrganizationId),
+            apexcareOrganizationId: auth.organizationId,
+            clinicianId: String(patient.assignedClinicianId),
+            enrollmentId: String(enrollment._id),
+            assessmentId: String(updatedAssessment?._id ?? existingAssessment._id),
+            attempt: retryAttempt,
+          });
+          await ApexCareEnrollment.updateOne({ _id: enrollment._id, carePlanGenerationStatus: 'QUEUED', carePlanGenerationAttempt: retryAttempt }, { $set: { carePlanGenerationJobId: jobId } });
+          res.status(202).json({ data: { assessment: updatedAssessment, carePlanGenerationStatus: 'QUEUED', jobId } });
+        } catch (error) {
+          await ApexCareEnrollment.updateOne({ _id: enrollment._id, carePlanGenerationStatus: 'QUEUED', carePlanGenerationAttempt: retryAttempt }, { $set: { carePlanGenerationStatus: 'FAILED', carePlanGenerationError: error instanceof Error ? error.message.slice(0, 1000) : 'Unable to schedule care-plan amendment.' } });
+          throw error;
+        }
+        return;
+      }
+
       const updatedAssessment = await DietitianAssessment.findOneAndUpdate(
         { _id: existingAssessment._id, apexCareEnrollmentId: enrollment._id, apexcareOrganizationId: auth.organizationId, clinicOrganizationId: enrollment.clinicOrganizationId, patientId },
         { $set: { remarks: input.remarks, assessmentData: input.assessmentData, dietitianUserId: auth.userId } },
         { new: true, runValidators: true },
       ).lean();
       const currentEnrollment = await ApexCareEnrollment.findOne({ _id: enrollment._id, apexcareOrganizationId: auth.organizationId, patientId, clinicOrganizationId: enrollment.clinicOrganizationId }).lean();
-      if (!currentEnrollment) {
-        res.status(404).json({ error: { code: 'APEXCARE_ENROLLMENT_NOT_FOUND', message: 'Active ApexCare enrollment not found.' } }); return;
-      }
+      if (!currentEnrollment) { res.status(404).json({ error: { code: 'APEXCARE_ENROLLMENT_NOT_FOUND', message: 'Active ApexCare enrollment not found.' } }); return; }
       if (currentEnrollment.carePlanGenerationStatus === 'COMPLETED' && currentEnrollment.carePlanDraftId) {
         res.status(200).json({ data: { assessment: updatedAssessment, carePlanGenerationStatus: 'COMPLETED', jobId: currentEnrollment.carePlanGenerationJobId ?? null, carePlanDraftId: String(currentEnrollment.carePlanDraftId) } });
         return;
@@ -78,20 +119,9 @@ protectedRouter.post('/apexcare/patients/:patientId/dietitian-assessment', requi
         { $set: { carePlanGenerationStatus: 'QUEUED', carePlanGenerationAttempt: retryAttempt, carePlanGenerationJobId: null, carePlanGenerationError: null } },
         { new: true },
       ).lean();
-      if (!claimedRetry) {
-        res.status(409).json({ error: { code: 'CARE_PLAN_GENERATION_RETRY_CONFLICT', message: 'Another request is already retrying care-plan generation.' } }); return;
-      }
-
+      if (!claimedRetry) { res.status(409).json({ error: { code: 'CARE_PLAN_GENERATION_RETRY_CONFLICT', message: 'Another request is already retrying care-plan generation.' } }); return; }
       try {
-        const jobId = await scheduleHypertensionDraftGeneration({
-          patientId,
-          clinicOrganizationId: String(enrollment.clinicOrganizationId),
-          apexcareOrganizationId: auth.organizationId,
-          clinicianId: String(patient.assignedClinicianId),
-          enrollmentId: String(enrollment._id),
-          assessmentId: String(updatedAssessment?._id ?? existingAssessment._id),
-          attempt: retryAttempt,
-        });
+        const jobId = await scheduleHypertensionDraftGeneration({ patientId, clinicOrganizationId: String(enrollment.clinicOrganizationId), apexcareOrganizationId: auth.organizationId, clinicianId: String(patient.assignedClinicianId), enrollmentId: String(enrollment._id), assessmentId: String(updatedAssessment?._id ?? existingAssessment._id), attempt: retryAttempt });
         await ApexCareEnrollment.updateOne({ _id: enrollment._id, carePlanGenerationStatus: 'QUEUED', carePlanGenerationAttempt: retryAttempt }, { $set: { carePlanGenerationJobId: jobId } });
         res.status(202).json({ data: { assessment: updatedAssessment, carePlanGenerationStatus: 'QUEUED', jobId } });
       } catch (error) {

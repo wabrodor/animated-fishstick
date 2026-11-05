@@ -10,6 +10,8 @@ export type Patient = {
   preferredContactChannel?: 'PHONE' | 'SMS' | 'WHATSAPP' | 'APP';
   assignedClinicianId?: string;
   enrollmentStatus?: string;
+  programmeConsent?: { acceptedAt?: string | number };
+  labAiProcessingConsent?: { status?: 'GRANTED' | 'DECLINED'; policyVersion?: string; recordedAt?: string; recordedByUserId?: string };
   status?: string;
   conditions?: Array<{ code: string; status?: string; diagnosedAt?: string }>;
 };
@@ -108,7 +110,16 @@ export type VitalRecord = {
 export type OpdVisit = {
   _id: string;
   visitAt: string;
+  status?: 'OPEN' | 'COMPLETED' | 'PLAN_UPDATE_REQUESTED';
   reason?: string;
+  onset?: string;
+  symptoms?: string[];
+  assessment?: string;
+  outcome?: 'NO_PLAN_CHANGE' | 'PLAN_UPDATE_REQUIRED';
+  clinicianId?: string;
+  vitalsRecordId?: string;
+  prescriptionDocumentId?: string;
+  planUpdateDraftId?: string;
   notes?: string;
 };
 export type ServiceCase = {
@@ -276,6 +287,8 @@ export type Me = {
   email: string;
   roles: Role[];
   organizationId: string;
+  organizationName?: string | null;
+  clinicAdminUser?: { id: string; name: string; username: string } | null;
   mustChangePassword?: boolean;
 };
 
@@ -334,6 +347,20 @@ export type LabInterpretation = {
   createdAt?: string;
 };
 
+export type Appointment = {
+  _id: string;
+  patientId: string | { _id: string; name: { first: string; last?: string }; medicalRecordNumber?: string };
+  clinicianId: string | { _id: string; name: string };
+  startsAt: string;
+  endsAt: string;
+  type: 'FOLLOW_UP' | 'LAB_REVIEW' | 'GENERAL';
+  reason?: string;
+  status: 'SCHEDULED' | 'NEEDS_RESCHEDULE' | 'COMPLETED' | 'CANCELLED' | 'NO_SHOW';
+  source?: 'MANUAL' | 'CARE_PLAN';
+  rescheduleNote?: string;
+  createdAt?: string;
+};
+
 export type ClinicalSignal = {
   _id: string;
   patientId: string;
@@ -358,6 +385,18 @@ export type Medication = {
   status: 'ACTIVE' | 'DISCONTINUED';
   startedAt?: string;
   discontinuedAt?: string;
+};
+
+export type MedicationHistoryRecord = {
+  _id: string;
+  medicationRecordId: string;
+  prescriptionDocumentId: string;
+  version: number;
+  action: 'CREATED' | 'UPDATED' | 'DISCONTINUED';
+  snapshot: Medication;
+  reason?: string;
+  changedByUserId: string;
+  changedAt: string;
 };
 
 export type CarePlanExecution = {
@@ -397,6 +436,13 @@ export type ClinicalReviewCase = {
   reasonCode?: string;
   clinicReviewDueAt?: string;
   createdAt?: string;
+};
+
+export type ClinicalReviewDetail = {
+  reviewCase: ClinicalReviewCase;
+  draft?: MedicationDraft | null;
+  document?: PrescriptionDocument | null;
+  events: Array<{ _id: string; eventType: string; actorType: string; reason?: string; createdAt?: string }>;
 };
 
 export type CoordinatorEscalation = {
@@ -552,6 +598,45 @@ export type ApexCareEnrollment = {
   updatedAt?: string;
   patient?: Pick<Patient, '_id' | 'name' | 'conditions' | 'medicalRecordNumber' | 'phone' | 'preferredContactChannel' | 'preferredLanguage'>;
   assessment?: { _id?: string; remarks?: string; assessmentData?: Record<string, unknown>; completedAt?: string } | null;
+};
+
+export type ApexCareFallbackDraft = {
+  _id: string;
+  patientId: string;
+  condition: string;
+  status: 'CLINICIAN_REVIEW' | 'GENERATED' | 'APPROVED' | 'REJECTED' | 'EXPIRED';
+  draftType?: 'INITIAL' | 'AMENDMENT';
+  basedOnVersion?: number;
+  fallbackEligibleAt?: string;
+  changeSummary?: string;
+  plan: {
+    summary: string;
+    goals: Array<{ title: string; target?: string; rationale?: string }>;
+    tasks: Array<{ type: string; title: string; dueDay: number; rationale?: string }>;
+    clinicalInterventionNeeded: boolean;
+    confidence: number;
+    safetyNotes: string[];
+  };
+};
+
+export type ApexCareMedicationReviewCase = {
+  _id: string;
+  patientId: string;
+  prescriptionDocumentId: string;
+  medicationDraftId: string;
+  status: string;
+  reason?: string;
+  reasonCode?: string;
+  apexcareAssignedUserId?: string | null;
+  clinicReviewDueAt?: string;
+  createdAt?: string;
+};
+
+export type ApexCareMedicationReviewDetail = {
+  reviewCase: ApexCareMedicationReviewCase;
+  draft?: { _id: string; status: string; medications?: Array<{ name: string; strength?: string; dose?: string; route?: string; frequency?: string; duration?: string; instructions?: string; confidence?: number; sourceText?: string }> } | null;
+  document?: { _id: string; fileName?: string; mimeType?: string; status?: string; analysisStatus?: string; clinicalReviewReason?: string; createdAt?: string } | null;
+  events: Array<{ _id: string; eventType: string; actorType: string; reason?: string; createdAt?: string }>;
 };
 
 export type DietitianServiceCase = {

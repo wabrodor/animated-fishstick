@@ -7,5 +7,6 @@ import './routes/care-plans.routes.js';
 import './routes/apexcare-intake.routes.js';
 import './routes/medication-review.routes.js';
 import './routes/apexcare-team.routes.js';
+import './routes/appointments.routes.js';
 
 export { publicRouter, protectedRouter, isKnownValidationError };

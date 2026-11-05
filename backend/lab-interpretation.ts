@@ -6,10 +6,8 @@ const PROCESSING_LEASE_MS = 10 * 60 * 1000;
 
 export type LabInterpretationProvider = (input: {
   patientLanguage: string;
-  conditionCodes: string[];
   results: Array<{
     testName: string;
-    normalizedTestName: string;
     valueText: string;
     unit?: string;
     referenceRangeText?: string;
@@ -54,6 +52,7 @@ function numberField(value: unknown): number {
 }
 
 async function defaultProvider(input: Parameters<LabInterpretationProvider>[0]): Promise<Awaited<ReturnType<LabInterpretationProvider>>> {
+  if (!env.EXTERNAL_AI_PROCESSING_ENABLED) throw new Error('EXTERNAL_AI_PROCESSING_DISABLED');
   if (!env.AI_ENABLED || !env.AI_BASE_URL || !env.AI_API_KEY || !env.AI_MODEL) {
     throw new Error('LAB_AI_PROVIDER_NOT_CONFIGURED');
   }
@@ -69,7 +68,7 @@ async function defaultProvider(input: Parameters<LabInterpretationProvider>[0]):
     'urgentReview is true only when the supplied results contain a potentially urgent abnormality that warrants prompt clinician review.',
   ].join(' ');
 
-  const user = JSON.stringify({ patientLanguage: input.patientLanguage, conditionCodes: input.conditionCodes, results: input.results });
+  const user = JSON.stringify({ patientLanguage: input.patientLanguage, results: input.results });
   const response = await fetch(`${env.AI_BASE_URL.replace(/\/$/, '')}/chat/completions`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', authorization: `Bearer ${env.AI_API_KEY}` },
@@ -131,8 +130,9 @@ export async function processLabInterpretation(documentId: string, context?: { o
   if (!document) return { processed: false, idempotent: true };
 
   try {
-    const patient = await Patient.findOne({ _id: document.patientId, organizationId: document.clinicOrganizationId, status: 'ACTIVE' }).select('preferredLanguage conditions').lean();
+    const patient = await Patient.findOne({ _id: document.patientId, organizationId: document.clinicOrganizationId, status: 'ACTIVE' }).select('preferredLanguage labAiProcessingConsent.status').lean();
     if (!patient) throw new Error('LAB_INTERPRETATION_PATIENT_NOT_FOUND');
+    if (!providerOverride && patient.labAiProcessingConsent?.status !== 'GRANTED') throw new Error('LAB_AI_PATIENT_CONSENT_REQUIRED');
 
     const results = await LabResult.find({ organizationId: document.clinicOrganizationId, patientId: document.patientId, labDocumentId: document._id })
       .sort({ normalizedTestName: 1, createdAt: 1 }).lean();
@@ -148,10 +148,8 @@ export async function processLabInterpretation(documentId: string, context?: { o
     const provider = providerOverride ?? defaultProvider;
     const output = await provider({
       patientLanguage: patient.preferredLanguage || 'en',
-      conditionCodes: patient.conditions.filter((condition) => condition.status !== 'INACTIVE').map((condition) => condition.code),
       results: results.map((result) => ({
         testName: result.testName,
-        normalizedTestName: result.normalizedTestName,
         valueText: result.valueText,
         unit: result.unit,
         referenceRangeText: result.referenceRangeText,
@@ -199,7 +197,7 @@ export async function processLabInterpretation(documentId: string, context?: { o
     return { processed: true, idempotent: false, interpretationId: String(created?._id), urgentReview: output.urgentReview };
   } catch (error) {
     const message = error instanceof Error ? error.message : 'LAB_INTERPRETATION_FAILED';
-    await LabDocument.updateOne({ _id: document._id, interpretationStatus: 'PROCESSING' }, { $set: { interpretationStatus: 'FAILED', interpretationError: message.slice(0, 1000) }, $unset: { interpretationStartedAt: 1 } });
+    await LabDocument.updateOne({ _id: document._id, interpretationStatus: 'PROCESSING' }, { $set: { interpretationStatus: 'FAILED', interpretationError: message.slice(0, 1000), ...(['LAB_AI_PATIENT_CONSENT_REQUIRED', 'EXTERNAL_AI_PROCESSING_DISABLED'].includes(message) ? { safeLastErrorCode: message } : {}) }, $unset: { interpretationStartedAt: 1 } });
     throw error;
   }
 }

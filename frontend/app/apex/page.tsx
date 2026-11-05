@@ -19,8 +19,8 @@ import {
 } from 'lucide-react';
 import { Gate } from '@/components/Shell';
 import { ApexRoleGate, ApexShell } from '@/components/ApexShell';
-import { apexCoordinatorQueue, apexReferrals, apexServiceCases } from '@/lib/api';
-import type { ApexCareEnrollment, ApexCareReferral, DietitianServiceCase } from '@/types/api';
+import { apexCarePlanFallbackQueue, apexClinicalReviewCase, apexClinicalReviewQueue, apexCoordinatorQueue, apexReferrals, apexServiceCases, claimApexClinicalReview, decideApexClinicalReview, fallbackApproveCarePlan, fetchApexCarePrescriptionImage } from '@/lib/api';
+import type { ApexCareEnrollment, ApexCareFallbackDraft, ApexCareMedicationReviewCase, ApexCareMedicationReviewDetail, ApexCareReferral, DietitianServiceCase } from '@/types/api';
 
 function StatusBadge({ value, tone = 'blue' }: { value: string; tone?: 'blue' | 'success' | 'warn' | 'danger' }) {
   return <span className={`badge ${tone}`}>{value.replaceAll('_', ' ')}</span>;
@@ -48,9 +48,23 @@ export default function ApexDashboard() {
 
 function ApexHome() {
   const [role, setRole] = useState<string | null>(null);
+  const [currentUserId, setCurrentUserId] = useState('');
   const [coordinator, setCoordinator] = useState<ApexCareEnrollment[] | null>(null);
   const [referrals, setReferrals] = useState<ApexCareReferral[] | null>(null);
   const [cases, setCases] = useState<DietitianServiceCase[] | null>(null);
+  const [fallbackDrafts, setFallbackDrafts] = useState<ApexCareFallbackDraft[] | null>(null);
+  const [confirmFallbackId, setConfirmFallbackId] = useState<string | null>(null);
+  const [approvingFallbackId, setApprovingFallbackId] = useState<string | null>(null);
+  const [fallbackMessage, setFallbackMessage] = useState<string | null>(null);
+  const [medicationCases, setMedicationCases] = useState<ApexCareMedicationReviewCase[] | null>(null);
+  const [selectedMedicationCase, setSelectedMedicationCase] = useState<ApexCareMedicationReviewCase | null>(null);
+  const [medicationDetail, setMedicationDetail] = useState<ApexCareMedicationReviewDetail | null>(null);
+  const [medicationImageUrl, setMedicationImageUrl] = useState<string | null>(null);
+  const [reviewLoadingId, setReviewLoadingId] = useState<string | null>(null);
+  const [reviewDecision, setReviewDecision] = useState<'APPROVE' | 'REJECT' | null>(null);
+  const [reviewReason, setReviewReason] = useState('');
+  const [reviewActionBusy, setReviewActionBusy] = useState(false);
+  const [reviewError, setReviewError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [loaded, setLoaded] = useState(false);
@@ -80,9 +94,11 @@ function ApexHome() {
       if (caseResult.status === 'fulfilled') setCases(caseResult.value);
       failedCount = [queueResult, referralResult, caseResult].filter((result) => result.status === 'rejected').length;
     } else if (currentRole === 'APEXCARE_DOCTOR') {
-      // General history is not a doctor approval task. It is exposed to the
-      // assigned clinic clinician from Patient 360; no review API is called here.
-      totalRequests = 0;
+      const [planReviewResult, medicationReviewResult] = await Promise.allSettled([apexCarePlanFallbackQueue(), apexClinicalReviewQueue()]);
+      totalRequests = 2;
+      if (planReviewResult.status === 'fulfilled') setFallbackDrafts(planReviewResult.value);
+      if (medicationReviewResult.status === 'fulfilled') setMedicationCases(medicationReviewResult.value);
+      failedCount = [planReviewResult, medicationReviewResult].filter((result) => result.status === 'rejected').length;
     } else {
       const [caseResult] = await Promise.allSettled([apexServiceCases()]);
       totalRequests = 1;
@@ -103,11 +119,57 @@ function ApexHome() {
     try {
       const user = JSON.parse(localStorage.getItem('apexcare_user') || '{}');
       setRole(user.roles?.[0] || null);
+      setCurrentUserId(user.id || '');
     } catch {
       setRole(null);
     }
     void load();
   }, [load]);
+
+  useEffect(() => () => { if (medicationImageUrl) URL.revokeObjectURL(medicationImageUrl); }, [medicationImageUrl]);
+
+  async function openMedicationReview(reviewCase: ApexCareMedicationReviewCase) {
+    setReviewLoadingId(reviewCase._id); setReviewError(null); setMedicationDetail(null); setMedicationImageUrl(null); setSelectedMedicationCase(reviewCase);
+    try {
+      let currentUserId = '';
+      try { currentUserId = JSON.parse(localStorage.getItem('apexcare_user') || '{}').id || ''; } catch { currentUserId = ''; }
+      if (reviewCase.apexcareAssignedUserId && reviewCase.apexcareAssignedUserId !== currentUserId) throw new Error('This case is assigned to another ApexCare doctor.');
+      if (!reviewCase.apexcareAssignedUserId) await claimApexClinicalReview(reviewCase._id);
+      const detail = await apexClinicalReviewCase(reviewCase._id);
+      setMedicationDetail(detail);
+      const image = await fetchApexCarePrescriptionImage(reviewCase.patientId, reviewCase.prescriptionDocumentId);
+      setMedicationImageUrl(URL.createObjectURL(image));
+    } catch (cause) { setReviewError(cause instanceof Error ? cause.message : 'Unable to open medication review.'); }
+    finally { setReviewLoadingId(null); }
+  }
+
+  async function submitApexMedicationDecision() {
+    if (!selectedMedicationCase || !reviewDecision) return;
+    if (reviewDecision === 'REJECT' && !reviewReason.trim()) { setReviewError('Enter a reason before rejecting the medication review.'); return; }
+    setReviewActionBusy(true); setReviewError(null);
+    try {
+      await decideApexClinicalReview(selectedMedicationCase._id, { decision: reviewDecision, reason: reviewDecision === 'REJECT' ? reviewReason.trim() : undefined });
+      setMedicationCases((current) => current?.filter((item) => item._id !== selectedMedicationCase._id) ?? []);
+      setSelectedMedicationCase(null); setMedicationDetail(null); setMedicationImageUrl(null); setReviewDecision(null); setReviewReason('');
+      setFallbackMessage('Medication review decision recorded.');
+    } catch (cause) { setReviewError(cause instanceof Error ? cause.message : 'Unable to record medication review decision.'); }
+    finally { setReviewActionBusy(false); }
+  }
+
+  async function approveFallback(draft: ApexCareFallbackDraft) {
+    setApprovingFallbackId(draft._id);
+    setFallbackMessage(null);
+    try {
+      await fallbackApproveCarePlan(draft.patientId, draft._id);
+      setFallbackDrafts((current) => current?.filter((item) => item._id !== draft._id) ?? []);
+      setConfirmFallbackId(null);
+      setFallbackMessage('Fallback approval recorded. The clinic clinician can see the active plan in Patient 360.');
+    } catch (cause) {
+      setFallbackMessage(cause instanceof Error ? cause.message : 'Unable to approve this fallback draft.');
+    } finally {
+      setApprovingFallbackId(null);
+    }
+  }
 
   const coordinatorView = role === 'APEXCARE_COORDINATOR';
   const dietitianView = role === 'APEXCARE_DIETITIAN';
@@ -141,7 +203,7 @@ function ApexHome() {
   return (
     <ApexShell
       title={coordinatorView ? 'Coordinator workspace' : doctorView ? 'ApexCare doctor workspace' : 'Good morning.'}
-      subtitle={coordinatorView ? 'Move each patient from clinic handoff into a complete, coordinator-recorded general history.' : doctorView ? 'General history is retained for the assigned clinic clinician to refer to in Patient 360.' : dietitianView ? 'Work from assigned service cases and practical nutrition care.' : 'A focused ApexCare operations workspace.'}
+      subtitle={coordinatorView ? 'Move each patient from clinic handoff into a complete, coordinator-recorded general history.' : doctorView ? 'Review medication escalations and eligible backup care-plan drafts. Clinic clinicians remain the primary approvers.' : dietitianView ? 'Work from assigned service cases and practical nutrition care.' : 'A focused ApexCare operations workspace.'}
     >
       {error && (
         <div className="card glass alert-error section apex-dashboard-error" role="status">
@@ -153,10 +215,10 @@ function ApexHome() {
       <section className="hero glass page-enter workspace-hero apex-dashboard-hero">
         <div className="apex-dashboard-hero-copy">
           <div className="eyebrow">ApexCare operations · Today</div>
-          <h2>{coordinatorView ? 'Start with the patient, not the contact status.' : doctorView ? 'Patient history is a reference, not an approval task.' : dietitianView ? 'Focus on the next care action.' : 'Work from the patient journey.'}</h2>
+          <h2>{coordinatorView ? 'Start with the patient, not the contact status.' : doctorView ? 'Review each escalation with its source evidence.' : dietitianView ? 'Focus on the next care action.' : 'Work from the patient journey.'}</h2>
           <p>{coordinatorView
             ? 'Contact is one step. The next intake stage is a guided general medical history, using Yes / No / Unknown answers and follow-up questions only when relevant.'
-            : doctorView ? 'The ApexCare coordinator records the patient-reported baseline. The assigned clinic clinician can refer to the read-only snapshot in Patient 360.' : 'Use the live queues below to open the relevant workflow. Counts reflect API responses, not static targets.'}</p>
+            : doctorView ? 'The clinic clinician remains the primary care-plan approver. ApexCare reviews only escalated medication cases and drafts that have passed the backend fallback window.' : 'Use the live queues below to open the relevant workflow. Counts reflect API responses, not static targets.'}</p>
         </div>
         <div className="hero-actions apex-dashboard-hero-actions">
           <button type="button" className="secondary" onClick={() => void load(true)} disabled={refreshing}>
@@ -172,21 +234,21 @@ function ApexHome() {
       <section className="grid g3 section apex-dashboard-stats" aria-label="ApexCare workload summary">
         <div className="card glass stat page-enter apex-dashboard-stat">
           <PhoneCall size={19} aria-hidden="true" />
-          <small>{coordinatorView ? 'Coordinator queue' : 'Assigned care queue'}</small>
-          <strong>{coordinatorView ? queueItems.length : doctorView ? '—' : openCases.length}</strong>
-          <span className="muted">{coordinatorView ? 'Patient handoffs awaiting next action' : doctorView ? 'No history approval queue' : 'Open service cases'}</span>
+          <small>{coordinatorView ? 'Coordinator queue' : doctorView ? 'Fallback plan drafts' : 'Assigned care queue'}</small>
+          <strong>{coordinatorView ? queueItems.length : doctorView ? fallbackDrafts?.length ?? '…' : openCases.length}</strong>
+          <span className="muted">{coordinatorView ? 'Patient handoffs awaiting next action' : doctorView ? 'Eligible after clinic review window' : 'Open service cases'}</span>
         </div>
         <div className="card glass stat page-enter apex-dashboard-stat">
           <ClipboardList size={19} aria-hidden="true" />
-          <small>Clinic referrals</small>
-          <strong>{referralItems.length}</strong>
-          <span className="muted">Referral records returned by the backend</span>
+          <small>{doctorView ? 'Medication reviews' : 'Clinic referrals'}</small>
+          <strong>{doctorView ? medicationCases?.length ?? '…' : referralItems.length}</strong>
+          <span className="muted">{doctorView ? 'Cases awaiting an ApexCare decision' : 'Referral records returned by the backend'}</span>
         </div>
         <div className="card glass stat page-enter apex-dashboard-stat">
           {dietitianView ? <Utensils size={19} aria-hidden="true" /> : <Users size={19} aria-hidden="true" />}
-          <small>Open service cases</small>
-          <strong>{openCases.length}</strong>
-          <span className="muted">Dietitian and specialist handoffs</span>
+          <small>{doctorView ? 'Unclaimed medication reviews' : 'Open service cases'}</small>
+          <strong>{doctorView ? medicationCases?.filter((item) => !item.apexcareAssignedUserId).length ?? '…' : openCases.length}</strong>
+          <span className="muted">{doctorView ? 'Available to claim from the review queue' : 'Dietitian and specialist handoffs'}</span>
         </div>
       </section>
 
@@ -208,6 +270,12 @@ function ApexHome() {
               </div>
               <Link className="secondary compact-action" href="/apex/queue">Open <ArrowUpRight size={13} /></Link>
             </article>
+          )) : doctorView ? (medicationCases || []).slice(0, 5).map((item) => (
+            <article className="apex-dashboard-list-row" key={item._id}>
+              <div className="apex-dashboard-row-icon"><ShieldCheck size={16} aria-hidden="true" /></div>
+              <div className="apex-dashboard-row-content"><b>Patient …{item.patientId.slice(-6)}</b><span>{item.reasonCode?.replaceAll('_', ' ') || 'Medication review'}</span><small>{item.reason || 'Compare the source prescription with proposed medication details.'}</small></div>
+              <a className="secondary compact-action" href="#apex-medication-reviews">Review <ArrowUpRight size={13} /></a>
+            </article>
           )) : serviceItems.slice(0, 5).map((item) => (
             <article className="apex-dashboard-list-row" key={item._id}>
               <div className="apex-dashboard-row-icon"><HeartPulse size={16} aria-hidden="true" /></div>
@@ -220,14 +288,14 @@ function ApexHome() {
             </article>
           ))}
 
-          {((coordinatorView && queueItems.length === 0) || (!coordinatorView && serviceItems.length === 0)) && (
+          {((coordinatorView && queueItems.length === 0) || (doctorView && medicationCases?.length === 0 && fallbackDrafts?.length === 0) || (!coordinatorView && !doctorView && serviceItems.length === 0)) && (
             <div className="empty-state compact">
               <CheckCircle2 size={22} />
               <b>No immediate work</b>
               <span>New handoffs will appear here when the backend returns them.</span>
             </div>
           )}
-          <Link className="secondary full-action" href={coordinatorView ? '/apex/queue' : dietitianView ? '/apex/dietitian' : '/apex/services'}>
+          <Link className="secondary full-action" href={coordinatorView ? '/apex/queue' : doctorView ? '#apex-medication-reviews' : dietitianView ? '/apex/dietitian' : '/apex/services'}>
             View full queue <ArrowUpRight size={14} />
           </Link>
         </div>
@@ -251,9 +319,20 @@ function ApexHome() {
             <Link className="secondary full-action" href="/apex/queue">Continue with patient handoffs <ArrowUpRight size={14} /></Link>
           </div>
         ) : doctorView ? (
-          <div className="card glass page-enter apex-dashboard-panel">
-            <div className="section-head apex-dashboard-section-head"><div><div className="eyebrow">Patient record ownership</div><h2>Coordinator-recorded history</h2><span className="muted">A clinical reference, not an approval workflow.</span></div><ShieldCheck size={20} aria-hidden="true" /></div>
-            <div className="apex-history-note"><FileText size={17} aria-hidden="true" /><p>The ApexCare coordinator records the information shared by the patient. The assigned clinic clinician can view the recorded snapshot from Patient 360. No approval or rejection action is expected from the ApexCare doctor.</p></div>
+          <div className="card glass page-enter apex-dashboard-panel" id="apex-fallback-reviews">
+            <div className="section-head apex-dashboard-section-head"><div><div className="eyebrow">Clinic clinician fallback</div><h2>Care-plan drafts eligible for backup review</h2><span className="muted">Only drafts returned by the backend’s fallback-eligibility window appear here.</span></div><ShieldCheck size={20} aria-hidden="true" /></div>
+            <div className="apex-history-note"><FileText size={17} aria-hidden="true" /><p>Routine approval remains with the assigned clinic clinician. Use fallback approval only for an eligible initial draft when the clinic review window has expired. Amendment drafts must return to the assigned clinic clinician.</p></div>
+            {fallbackMessage && <div className="alert" role="status" aria-live="polite">{fallbackMessage}</div>}
+            {fallbackDrafts === null ? <div className="empty-state compact"><span className="loading-orb" /><b>Loading eligible drafts…</b></div> : fallbackDrafts.length === 0 ? <div className="empty-state compact"><CheckCircle2 size={22} /><b>No eligible fallback drafts</b><span>Clinic clinician review continues to be the standard approval path.</span></div> : <div className="apex-fallback-draft-list">
+              {fallbackDrafts.map((draft) => <article className="apex-fallback-draft glass-subtle" key={draft._id}>
+                <div className="apex-fallback-draft-head"><div><b>{draft.condition.replaceAll('_', ' ')} · Patient …{draft.patientId.slice(-6)}</b><span>{draft.draftType === 'AMENDMENT' ? `Amendment based on plan v${draft.basedOnVersion || 'unknown'}` : 'Initial care-plan draft'} · Eligible {draft.fallbackEligibleAt ? displayDate(draft.fallbackEligibleAt) : 'per backend queue'}</span></div><StatusBadge value={draft.status} tone="warn" /></div>
+                <p>{draft.plan.summary}</p>
+                {draft.changeSummary && <p className="muted">{draft.changeSummary}</p>}
+                {draft.plan.safetyNotes.length > 0 && <div className="apex-fallback-safety"><b>Safety notes</b><ul>{draft.plan.safetyNotes.map((note, index) => <li key={`${index}-${note}`}>{note}</li>)}</ul></div>}
+                <details><summary>Review proposed goals and follow-up</summary><ul>{draft.plan.goals.map((goal, index) => <li key={`${index}-${goal.title}`}>{goal.title}{goal.target ? ` · ${goal.target}` : ''}</li>)}{draft.plan.tasks.map((task, index) => <li key={`${index}-${task.title}`}>Day {task.dueDay}: {task.title}</li>)}</ul></details>
+                {draft.draftType === 'AMENDMENT' ? <p className="muted">This amendment requires review by the assigned clinic clinician.</p> : confirmFallbackId === draft._id ? <div className="apex-fallback-confirm" role="alertdialog" aria-label="Confirm fallback approval"><p>Confirm that the clinic review window has elapsed and you have reviewed the plan and safety notes. This activates the plan for the patient.</p><div className="toolbar"><button type="button" className="secondary" onClick={() => setConfirmFallbackId(null)} disabled={approvingFallbackId === draft._id}>Cancel</button><button type="button" className="primary" onClick={() => void approveFallback(draft)} disabled={approvingFallbackId === draft._id}>{approvingFallbackId === draft._id ? 'Approving…' : 'Confirm fallback approval'}</button></div></div> : <button type="button" className="secondary" onClick={() => setConfirmFallbackId(draft._id)}>Review fallback approval</button>}
+              </article>)}
+            </div>}
           </div>
         ) : (
           <div className="card glass page-enter apex-dashboard-panel">
@@ -277,6 +356,28 @@ function ApexHome() {
           </div>
         )}
       </section>
+
+      {doctorView && <section className="card glass section page-enter apex-dashboard-panel" id="apex-medication-reviews">
+        <div className="section-head apex-dashboard-section-head"><div><div className="eyebrow">ApexCare clinical review</div><h2>Medication verification escalations</h2><span className="muted">Review the source prescription and extracted candidates before recording a decision.</span></div><ShieldCheck size={20} aria-hidden="true" /></div>
+        {reviewError && <div className="alert alert-error" role="alert">{reviewError}</div>}
+        {medicationCases === null ? <div className="empty-state compact"><span className="loading-orb" /><b>Loading medication reviews…</b></div> : medicationCases.length === 0 ? <div className="empty-state compact"><CheckCircle2 size={22} /><b>No medication escalations</b><span>New cases routed by the clinic will appear here.</span></div> : <div className="apex-fallback-draft-list">{medicationCases.map((reviewCase) => {
+          const assignedToOther = Boolean(reviewCase.apexcareAssignedUserId && reviewCase.apexcareAssignedUserId !== currentUserId);
+          return <article className="apex-fallback-draft glass-subtle" key={reviewCase._id}>
+            <div className="apex-fallback-draft-head"><div><b>Patient …{reviewCase.patientId.slice(-6)} · {reviewCase.reasonCode?.replaceAll('_', ' ') || 'Medication review'}</b><span>{reviewCase.reason || 'Review the prescription and proposed medication extraction.'}</span></div><StatusBadge value={reviewCase.status} tone="warn" /></div>
+            <p className="muted">{reviewCase.apexcareAssignedUserId ? assignedToOther ? 'Assigned to another ApexCare doctor.' : 'Claimed by you.' : 'Unclaimed review. Claim is recorded in the audit trail.'}</p>
+            <button type="button" className="secondary" onClick={() => void openMedicationReview(reviewCase)} disabled={assignedToOther || reviewLoadingId === reviewCase._id || Boolean(selectedMedicationCase?._id === reviewCase._id && medicationDetail)}>{reviewLoadingId === reviewCase._id ? 'Opening review…' : assignedToOther ? 'Assigned to another doctor' : selectedMedicationCase?._id === reviewCase._id && medicationDetail ? 'Review open' : reviewCase.apexcareAssignedUserId ? 'Continue review' : 'Claim and review'}</button>
+            {selectedMedicationCase?._id === reviewCase._id && <div className="apex-medication-review-detail">
+              {medicationDetail ? <>
+                <div className="apex-history-note"><FileText size={17} /><p><b>{medicationDetail.document?.fileName || 'Prescription image'}</b><br />{medicationDetail.document?.clinicalReviewReason || 'Compare the source document with every proposed medication field.'}</p></div>
+                {medicationImageUrl ? <a href={medicationImageUrl} target="_blank" rel="noreferrer" className="apex-prescription-preview-link"><img className="apex-prescription-preview" src={medicationImageUrl} alt="Source prescription for clinical verification" /></a> : <div className="empty-state compact"><b>Loading source prescription…</b></div>}
+                <div className="apex-medication-candidate-list"><b>Proposed medication candidates</b>{medicationDetail.draft?.medications?.length ? medicationDetail.draft.medications.map((medicine, index) => <div className="apex-medication-candidate" key={`${index}-${medicine.name}`}><b>{medicine.name}{medicine.strength ? ` · ${medicine.strength}` : ''}</b><span>{[medicine.dose, medicine.route, medicine.frequency, medicine.duration].filter(Boolean).join(' · ') || 'Dose details not extracted'}</span>{medicine.instructions && <small>{medicine.instructions}</small>}{medicine.sourceText && <small className="muted">Source text: {medicine.sourceText}</small>}</div>) : <p className="muted">No proposed medicines were returned with this case.</p>}</div>
+                {medicationDetail.events.length > 0 && <details className="apex-medication-audit"><summary>Review history</summary><ul>{medicationDetail.events.map((event) => <li key={event._id}>{event.eventType.replaceAll('_', ' ')} · {event.actorType.replaceAll('_', ' ')} · {event.createdAt ? new Date(event.createdAt).toLocaleString() : 'time not recorded'}{event.reason ? ` · ${event.reason}` : ''}</li>)}</ul></details>}
+                {reviewDecision ? <div className="apex-fallback-confirm" role="alertdialog" aria-label="Confirm medication review decision"><p>{reviewDecision === 'APPROVE' ? 'Confirm that you reviewed the prescription image and the proposed medication details.' : 'Confirm rejection of this medication review. A reason is required and will be recorded.'}</p>{reviewDecision === 'REJECT' && <label className="field"><span>Rejection reason</span><textarea rows={3} maxLength={1000} value={reviewReason} onChange={(event) => setReviewReason(event.target.value)} /></label>}<div className="toolbar"><button type="button" className="secondary" onClick={() => setReviewDecision(null)} disabled={reviewActionBusy}>Cancel</button><button type="button" className="primary" onClick={() => void submitApexMedicationDecision()} disabled={reviewActionBusy || reviewDecision === 'REJECT' && !reviewReason.trim()}>{reviewActionBusy ? 'Saving…' : reviewDecision === 'APPROVE' ? 'Confirm approval' : 'Confirm rejection'}</button></div></div> : <div className="toolbar"><button type="button" className="secondary" onClick={() => setReviewDecision('REJECT')}>Reject with reason</button><button type="button" className="primary" onClick={() => setReviewDecision('APPROVE')}>Review and approve</button></div>}
+              </> : reviewLoadingId === reviewCase._id ? <div className="empty-state compact"><span className="loading-orb" /><b>Loading source details…</b></div> : null}
+            </div>}
+          </article>;
+        })}</div>}
+      </section>}
 
       <section className="card glass section page-enter apex-dashboard-panel">
         <div className="section-head apex-dashboard-section-head">

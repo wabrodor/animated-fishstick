@@ -28,6 +28,9 @@ type PatientSnapshot = {
   overdueTaskCount: number;
   recentOpdVisits: number;
   dataCompleteness: { score: number; missing: string[]; known: string[] };
+  currentCarePlan?: { id: string; version: number; summary?: string; goals: Array<{ title: string; target?: string; unit?: string }>; startDate: string; endDate: string };
+  currentCarePlanTasks?: Array<{ type: string; title: string; dueAt: string; status: string }>;
+  dietitianAssessmentId?: string;
 };
 
 export async function generateHypertensionCarePlanDraft(
@@ -61,6 +64,10 @@ export async function generateHypertensionCarePlanDraft(
     DietitianAssessment.findOne({ _id: assessmentId, apexCareEnrollmentId: enrollment._id, patientId, clinicOrganizationId, apexcareOrganizationId }).lean(),
     ApexCareGeneralHistory.findOne({ _id: assessmentId, enrollmentId: enrollment._id, patientId, clinicOrganizationId, apexcareOrganizationId, status: 'RECORDED' }).lean(),
   ]);
+  const activePlan = await CarePlan.findOne({ organizationId: clinicOrganizationId, patientId, condition: 'HYPERTENSION', status: 'ACTIVE' }).lean();
+  const activePlanTasks = activePlan
+    ? await CareTask.find({ organizationId: clinicOrganizationId, patientId, carePlanId: activePlan._id, planVersion: activePlan.version ?? 1 }).sort({ dueAt: 1 }).lean()
+    : [];
   if (!diagnosis) return { error: 'CONFIRMED_DIAGNOSIS_REQUIRED' as const };
   if (!consent?.consentGiven || consent.withdrawnAt) return { error: 'PROGRAM_CONSENT_REQUIRED' as const };
   if (!dietitianAssessment && !generalHistory) return { error: 'RECORDED_HISTORY_REQUIRED' as const };
@@ -104,9 +111,27 @@ export async function generateHypertensionCarePlanDraft(
     overdueTaskCount: overdue,
     recentOpdVisits: visits.length,
     dataCompleteness: { score: completenessScore, known, missing },
+    ...(activePlan ? {
+      currentCarePlan: {
+        id: String(activePlan._id),
+        version: activePlan.version ?? 1,
+        ...(activePlan.summary ? { summary: activePlan.summary } : {}),
+        goals: activePlan.goals.map((goal) => ({ title: goal.title, ...(goal.target ? { target: goal.target } : {}), ...(goal.unit ? { unit: goal.unit } : {}) })),
+        startDate: activePlan.startDate.toISOString(),
+        endDate: activePlan.endDate.toISOString(),
+      },
+      currentCarePlanTasks: activePlanTasks.map((task) => ({ type: task.type, title: task.title, dueAt: task.dueAt.toISOString(), status: task.status })),
+      ...(dietitianAssessment ? { dietitianAssessmentId: String(dietitianAssessment._id) } : {}),
+    } : {}),
   };
 
-  const generated = env.AI_ENABLED && env.AI_PROVIDER === 'openai-compatible'
+  // Later dietitian input starts from the clinician-approved plan. The first
+  // amendment remains a human-reviewed draft and does not rely on another AI
+  // rewrite of the current clinical plan.
+  const isAmendment = Boolean(activePlan);
+  const generated = isAmendment
+    ? generateAmendmentDraft(snapshot)
+    : env.AI_ENABLED && env.EXTERNAL_AI_PROCESSING_ENABLED && Boolean(env.AI_API_KEY && env.AI_BASE_URL && env.AI_MODEL)
     ? await generateWithProvider(snapshot)
     : generateSafeRulesDraft(snapshot);
 
@@ -125,6 +150,10 @@ export async function generateHypertensionCarePlanDraft(
       condition: 'HYPERTENSION',
       generatedByUserId,
       status: 'CLINICIAN_REVIEW',
+      draftType: isAmendment ? 'AMENDMENT' : 'INITIAL',
+      ...(activePlan ? { basedOnCarePlanId: activePlan._id, basedOnVersion: activePlan.version ?? 1 } : {}),
+      ...(dietitianAssessment ? { sourceDietitianAssessmentId: dietitianAssessment._id } : {}),
+      ...(isAmendment ? { changeSummary: 'Dietitian input updated. Assigned clinician review and approval are required before this proposed version becomes active.' } : {}),
       source: generated.source,
       provider: generated.provider,
       model: generated.model,
@@ -147,8 +176,87 @@ export async function generateHypertensionCarePlanDraft(
   }
 }
 
+export async function createHypertensionOpdAmendmentDraft(input: {
+  organizationId: string;
+  patientId: string;
+  clinicianId: string;
+  opdVisitId: string;
+  assessment: string;
+  planAdjustment: string;
+}) {
+  const activePlan = await CarePlan.findOne({ organizationId: input.organizationId, patientId: input.patientId, condition: 'HYPERTENSION', status: 'ACTIVE' }).lean();
+  if (!activePlan) return { error: 'ACTIVE_CARE_PLAN_REQUIRED' as const };
+  const pendingDraft = await CarePlanDraft.findOne({ organizationId: input.organizationId, patientId: input.patientId, condition: 'HYPERTENSION', status: 'CLINICIAN_REVIEW' }).select('_id').lean();
+  if (pendingDraft) return { error: 'CARE_PLAN_AMENDMENT_ALREADY_PENDING' as const };
+
+  const currentVersion = activePlan.version ?? 1;
+  const existingTasks = await CareTask.find({ organizationId: input.organizationId, patientId: input.patientId, carePlanId: activePlan._id, planVersion: currentVersion, status: { $in: ['PENDING', 'OVERDUE'] } }).sort({ dueAt: 1 }).lean();
+  const now = new Date();
+  const dayStart = (value: Date) => Date.UTC(value.getUTCFullYear(), value.getUTCMonth(), value.getUTCDate());
+  const currentDay = Math.max(0, Math.floor((dayStart(now) - dayStart(activePlan.startDate)) / 86_400_000));
+  const tasks = existingTasks.flatMap((task) => {
+    const dueDay = Math.max(0, Math.round((dayStart(task.dueAt) - dayStart(activePlan.startDate)) / 86_400_000));
+    return dueDay < currentDay ? [] : [{ type: task.type as HypertensionCarePlanDraft['tasks'][number]['type'], title: task.title, dueDay }];
+  });
+  const changeSummary = input.planAdjustment.trim().slice(0, 1000);
+  const draft = await CarePlanDraft.create({
+    organizationId: input.organizationId,
+    patientId: input.patientId,
+    condition: 'HYPERTENSION',
+    status: 'CLINICIAN_REVIEW',
+    draftType: 'AMENDMENT',
+    basedOnCarePlanId: activePlan._id,
+    basedOnVersion: currentVersion,
+    sourceOpdVisitId: input.opdVisitId,
+    changeSummary,
+    generatedByUserId: input.clinicianId,
+    source: 'RULES',
+    inputSnapshot: {
+      source: 'OPD_ENCOUNTER',
+      opdVisitId: input.opdVisitId,
+      activeCarePlanId: String(activePlan._id),
+      basedOnVersion: currentVersion,
+      clinicianAssessment: input.assessment.slice(0, 5000),
+      clinicianConfirmedPlanAdjustment: changeSummary,
+    },
+    plan: {
+      summary: `Clinician-requested amendment from OPD encounter. ${changeSummary}`.slice(0, 2000),
+      goals: activePlan.goals.map((goal) => ({ title: goal.title, target: goal.target ?? undefined, unit: goal.unit ?? undefined })),
+      tasks,
+      clinicalInterventionNeeded: true,
+      confidence: 0.5,
+      safetyNotes: ['Clinician requested this amendment after the OPD encounter.', 'Assigned clinician approval is required before this version becomes active.', 'The programme start date and 90-day window are preserved.', 'No medication order is created or changed by this draft.'],
+    },
+  });
+  return draft;
+}
+
+function generateAmendmentDraft(snapshot: PatientSnapshot): { source: 'RULES'; provider: undefined; model: undefined; plan: HypertensionCarePlanDraft } {
+  const currentPlan = snapshot.currentCarePlan;
+  const start = currentPlan ? new Date(currentPlan.startDate) : new Date();
+  const now = new Date();
+  const currentDay = Math.max(0, Math.floor((Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()) - Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), start.getUTCDate())) / 86_400_000));
+  const tasks = (snapshot.currentCarePlanTasks ?? []).flatMap((task) => {
+    if (task.status !== 'PENDING' && task.status !== 'OVERDUE') return [];
+    const dueAt = new Date(task.dueAt);
+    const dueDay = Math.max(0, Math.round((Date.UTC(dueAt.getUTCFullYear(), dueAt.getUTCMonth(), dueAt.getUTCDate()) - Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), start.getUTCDate())) / 86_400_000));
+    return dueDay < currentDay ? [] : [{ type: task.type as HypertensionCarePlanDraft['tasks'][number]['type'], title: task.title, dueDay }];
+  });
+  return {
+    source: 'RULES', provider: undefined, model: undefined,
+    plan: {
+      summary: `Proposed amendment based on clinician-approved plan version ${currentPlan?.version ?? 1}. Review the updated dietitian assessment and revise this draft before approval.`,
+      goals: currentPlan?.goals.map((goal) => ({ title: goal.title, ...(goal.target ? { target: goal.target } : {}), ...(goal.unit ? { unit: goal.unit } : {}) })) ?? [],
+      tasks,
+      clinicalInterventionNeeded: true,
+      confidence: 0.5,
+      safetyNotes: ['This amendment preserves the existing 90-day programme start and plan window.', 'Dietitian input is supporting information; only the assigned clinician may approve a new active version.', 'This draft does not prescribe or change medication.'],
+    },
+  };
+}
+
 async function generateWithProvider(snapshot: PatientSnapshot): Promise<{ source: 'AI'; provider: string; model?: string; plan: HypertensionCarePlanDraft }> {
-  if (!env.AI_API_KEY || !env.AI_BASE_URL || !env.AI_MODEL) return { source: 'AI', provider: 'openai-compatible', model: env.AI_MODEL, plan: generateSafeRulesDraft(snapshot).plan };
+  if (!env.EXTERNAL_AI_PROCESSING_ENABLED || !env.AI_API_KEY || !env.AI_BASE_URL || !env.AI_MODEL) return { source: 'AI', provider: env.AI_PROVIDER, model: env.AI_MODEL, plan: generateSafeRulesDraft(snapshot).plan };
 
   const system = [
     'You generate a draft, non-prescriptive hypertension care plan for clinician review.',
@@ -162,8 +270,8 @@ async function generateWithProvider(snapshot: PatientSnapshot): Promise<{ source
     type: 'object', additionalProperties: false,
     properties: {
       summary: { type: 'string', maxLength: 2000 },
-      goals: { type: 'array', maxItems: 10, items: { type: 'object', additionalProperties: false, properties: { title: { type: 'string', maxLength: 180 }, target: { type: 'string', maxLength: 120 }, unit: { type: 'string', maxLength: 32 }, rationale: { type: 'string', maxLength: 500 } }, required: ['title'] } },
-      tasks: { type: 'array', maxItems: 20, items: { type: 'object', additionalProperties: false, properties: { type: { type: 'string', enum: ['OPD_VISIT', 'VITALS', 'LAB', 'FOLLOW_UP', 'DIETITIAN_SESSION'] }, title: { type: 'string', maxLength: 180 }, dueDay: { type: 'integer', minimum: 0, maximum: 90 }, rationale: { type: 'string', maxLength: 500 } }, required: ['type', 'title', 'dueDay'] } },
+      goals: { type: 'array', maxItems: 10, items: { type: 'object', additionalProperties: false, properties: { title: { type: 'string', maxLength: 180 }, target: { anyOf: [{ type: 'string', maxLength: 120 }, { type: 'null' }] }, unit: { anyOf: [{ type: 'string', maxLength: 32 }, { type: 'null' }] }, rationale: { anyOf: [{ type: 'string', maxLength: 500 }, { type: 'null' }] } }, required: ['title', 'target', 'unit', 'rationale'] } },
+      tasks: { type: 'array', maxItems: 20, items: { type: 'object', additionalProperties: false, properties: { type: { type: 'string', enum: ['OPD_VISIT', 'VITALS', 'LAB', 'FOLLOW_UP', 'DIETITIAN_SESSION'] }, title: { type: 'string', maxLength: 180 }, dueDay: { type: 'integer', minimum: 0, maximum: 90 }, rationale: { anyOf: [{ type: 'string', maxLength: 500 }, { type: 'null' }] } }, required: ['type', 'title', 'dueDay', 'rationale'] } },
       clinicalInterventionNeeded: { type: 'boolean' },
       confidence: { type: 'number', minimum: 0, maximum: 1 },
       safetyNotes: { type: 'array', maxItems: 10, items: { type: 'string', maxLength: 500 } },
@@ -176,18 +284,20 @@ async function generateWithProvider(snapshot: PatientSnapshot): Promise<{ source
     body: JSON.stringify({
       model: env.AI_MODEL,
       temperature: 0.1,
+      max_completion_tokens: 2048,
+      ...(env.AI_PROVIDER === 'groq-compatible' ? { reasoning_effort: 'medium' } : {}),
       response_format: { type: 'json_schema', json_schema: { name: 'hypertension_care_plan', strict: true, schema } },
       messages: [{ role: 'system', content: system }, { role: 'user', content: JSON.stringify(snapshot) }],
     }),
     signal: AbortSignal.timeout(12000),
   });
-  if (!response.ok) return { source: 'AI', provider: 'openai-compatible', model: env.AI_MODEL, plan: generateSafeRulesDraft(snapshot).plan };
+  if (!response.ok) return { source: 'AI', provider: env.AI_PROVIDER, model: env.AI_MODEL, plan: generateSafeRulesDraft(snapshot).plan };
   const body = await response.json() as { choices?: Array<{ message?: { content?: string } }> };
   try {
     const parsed = JSON.parse(body.choices?.[0]?.message?.content ?? '');
-    return { source: 'AI', provider: 'openai-compatible', model: env.AI_MODEL, plan: normalizeDraft(parsed) };
+    return { source: 'AI', provider: env.AI_PROVIDER, model: env.AI_MODEL, plan: normalizeDraft(parsed) };
   } catch {
-    return { source: 'AI', provider: 'openai-compatible', model: env.AI_MODEL, plan: generateSafeRulesDraft(snapshot).plan };
+    return { source: 'AI', provider: env.AI_PROVIDER, model: env.AI_MODEL, plan: generateSafeRulesDraft(snapshot).plan };
   }
 }
 
@@ -241,13 +351,20 @@ function generateSafeRulesDraft(snapshot: PatientSnapshot): { source: 'RULES'; p
 }
 
 export async function approveHypertensionCarePlanDraft(organizationId: string, patientId: string, draftId: string, clinicianId: string) {
-  const existingActivePlan = await CarePlan.exists({ organizationId, patientId, condition: 'HYPERTENSION', status: 'ACTIVE' });
-  if (existingActivePlan) return { error: 'ACTIVE_PLAN_EXISTS' as const };
   const draft = await CarePlanDraft.findOne({ _id: draftId, organizationId, patientId, condition: 'HYPERTENSION', status: { $in: ['GENERATED', 'CLINICIAN_REVIEW'] } });
   if (!draft) return null;
 
-  const draftPlan = draft.plan;
-  if (!draftPlan) return { error: 'INVALID_CARE_PLAN_DRAFT' as const };
+  if (!draft.plan) return { error: 'INVALID_CARE_PLAN_DRAFT' as const };
+  const draftPlan = normalizeDraft(draft.plan);
+
+  const existingActivePlan = await CarePlan.findOne({ organizationId, patientId, condition: 'HYPERTENSION', status: 'ACTIVE' });
+  if (draft.draftType === 'AMENDMENT') {
+    if (!existingActivePlan || String(existingActivePlan._id) !== String(draft.basedOnCarePlanId) || (existingActivePlan.version ?? 1) !== draft.basedOnVersion) {
+      return { error: 'STALE_CARE_PLAN_AMENDMENT' as const };
+    }
+    return approveCarePlanAmendment({ organizationId, patientId, clinicianId, draft, plan: existingActivePlan, draftPlan });
+  }
+  if (existingActivePlan) return { error: 'ACTIVE_PLAN_EXISTS' as const };
 
   const startDate = new Date();
   const endDate = new Date(startDate);
@@ -259,7 +376,9 @@ export async function approveHypertensionCarePlanDraft(organizationId: string, p
     status: 'ACTIVE',
     startDate,
     endDate,
+    summary: draftPlan.summary,
     goals: draftPlan.goals.map((goal) => ({ title: goal.title, target: goal.target, unit: goal.unit })),
+    sourceDraftId: draft._id,
     createdByUserId: draft.generatedByUserId,
     approvedByUserId: clinicianId,
     approvedAt: new Date(),
@@ -269,7 +388,7 @@ export async function approveHypertensionCarePlanDraft(organizationId: string, p
     const tasks = draftPlan.tasks.map((task) => {
       const dueAt = new Date(startDate);
       dueAt.setUTCDate(dueAt.getUTCDate() + task.dueDay);
-      return { type: task.type, title: task.title, dueAt, organizationId, patientId, carePlanId: plan._id };
+      return { type: task.type, title: task.title, dueAt, organizationId, patientId, carePlanId: plan._id, planVersion: 1 };
     });
     const createdTasks = await CareTask.insertMany(tasks);
     await ensureCarePlanExecution({ organizationId, patientId, carePlanId: String(plan._id) });
@@ -286,14 +405,112 @@ export async function approveHypertensionCarePlanDraft(organizationId: string, p
   }
 }
 
+async function approveCarePlanAmendment(input: {
+  organizationId: string;
+  patientId: string;
+  clinicianId: string;
+  draft: { _id: import('mongoose').Types.ObjectId; basedOnCarePlanId?: import('mongoose').Types.ObjectId | null; basedOnVersion?: number | null };
+  plan: {
+    _id: import('mongoose').Types.ObjectId;
+    version?: number | null;
+    summary?: string | null;
+    goals: Array<{ title: string; target?: string | null; unit?: string | null }>;
+    startDate: Date;
+    sourceDraftId?: import('mongoose').Types.ObjectId | null;
+    approvedByUserId?: import('mongoose').Types.ObjectId | null;
+    approvedAt?: Date | null;
+    lastAdjustedByUserId?: import('mongoose').Types.ObjectId | null;
+    lastAdjustedAt?: Date | null;
+  };
+  draftPlan: HypertensionCarePlanDraft;
+}) {
+  const { organizationId, patientId, clinicianId, draft, plan, draftPlan } = input;
+  const baseVersion = plan.version ?? 1;
+  const nextVersion = baseVersion + 1;
+  const oldTasks = await CareTask.find({ organizationId, patientId, carePlanId: plan._id, planVersion: baseVersion }).lean();
+  const snapshot = {
+    version: baseVersion,
+    summary: plan.summary,
+    goals: plan.goals.map((goal) => ({ title: goal.title, target: goal.target, unit: goal.unit })),
+    tasks: oldTasks.map((task) => ({ type: task.type, title: task.title, dueAt: task.dueAt, status: task.status })),
+    sourceDraftId: plan.sourceDraftId,
+    approvedByUserId: plan.approvedByUserId,
+    approvedAt: plan.approvedAt,
+    capturedAt: new Date(),
+  };
+  const now = new Date();
+  const startDate = plan.startDate;
+  const currentDay = Math.max(0, Math.floor((Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()) - Date.UTC(startDate.getUTCFullYear(), startDate.getUTCMonth(), startDate.getUTCDate())) / 86_400_000));
+  const taskDocuments = draftPlan.tasks.flatMap((task, index) => {
+    if (task.dueDay < currentDay) return [];
+    const dueAt = new Date(startDate);
+    dueAt.setUTCDate(dueAt.getUTCDate() + task.dueDay);
+    return [{
+      type: task.type,
+      title: task.title,
+      dueAt,
+      organizationId,
+      patientId,
+      carePlanId: plan._id,
+      planVersion: nextVersion,
+      taskKey: `v${nextVersion}:${task.dueDay}:${task.type}:${index + 1}`,
+    }];
+  });
+  const createdTasks = taskDocuments.length ? await CareTask.insertMany(taskDocuments) : [];
+  let updatedPlan;
+  try {
+    updatedPlan = await CarePlan.findOneAndUpdate(
+      { _id: plan._id, organizationId, patientId, condition: 'HYPERTENSION', status: 'ACTIVE', version: baseVersion },
+      {
+        $push: { versionHistory: snapshot },
+        $set: { summary: draftPlan.summary, goals: draftPlan.goals.map(({ title, target, unit }) => ({ title, target, unit })), sourceDraftId: draft._id, lastAdjustedByUserId: clinicianId, lastAdjustedAt: now, approvedByUserId: clinicianId, approvedAt: now },
+        $inc: { version: 1 },
+      },
+      { new: true, runValidators: true },
+    );
+    if (!updatedPlan) {
+      await CareTask.deleteMany({ _id: { $in: createdTasks.map((task) => task._id) }, organizationId, patientId, carePlanId: plan._id });
+      return { error: 'STALE_CARE_PLAN_AMENDMENT' as const };
+    }
+
+    await CareTask.updateMany(
+      { organizationId, patientId, carePlanId: plan._id, planVersion: baseVersion, status: { $in: ['PENDING', 'OVERDUE'] } },
+      { $set: { status: 'SKIPPED' } },
+    );
+    if (createdTasks.length) {
+      await attachCarePlanTasksToExecution({ organizationId, patientId, carePlanId: String(plan._id), tasks: createdTasks });
+    }
+    const approved = await CarePlanDraft.findOneAndUpdate(
+      { _id: draft._id, organizationId, patientId, status: { $in: ['GENERATED', 'CLINICIAN_REVIEW'] }, basedOnCarePlanId: plan._id, basedOnVersion: baseVersion },
+      { $set: { status: 'APPROVED', approvedByUserId: clinicianId, approvedAt: now } },
+      { new: true },
+    );
+    if (!approved) throw new Error('CARE_PLAN_AMENDMENT_REVIEW_STATE_CHANGED');
+    return updatedPlan;
+  } catch (error) {
+    if (updatedPlan) {
+      await CarePlan.updateOne(
+        { _id: plan._id, organizationId, patientId, version: nextVersion },
+        { $set: { summary: plan.summary, goals: plan.goals, sourceDraftId: plan.sourceDraftId, approvedByUserId: plan.approvedByUserId, approvedAt: plan.approvedAt, lastAdjustedByUserId: plan.lastAdjustedByUserId, lastAdjustedAt: plan.lastAdjustedAt }, $inc: { version: -1 }, $pop: { versionHistory: 1 } },
+      );
+      await Promise.all(oldTasks.map((task) => CareTask.updateOne({ _id: task._id }, { $set: { status: task.status } })));
+    }
+    await CareTask.deleteMany({ _id: { $in: createdTasks.map((task) => task._id) }, organizationId, patientId, carePlanId: plan._id });
+    throw error;
+  }
+}
+
 
 export async function approveHypertensionCarePlanDraftAsApexCare(organizationId: string, patientId: string, draftId: string, apexcareDoctorId: string) {
   const enrollment = await ApexCareEnrollment.findOne({ patientId, clinicOrganizationId: organizationId, status: 'ACTIVE' }).lean();
   if (!enrollment) return { error: 'APEXCARE_ENROLLMENT_NOT_FOUND' as const };
-  const existingActivePlan = await CarePlan.exists({ organizationId, patientId, condition: 'HYPERTENSION', status: 'ACTIVE' });
-  if (existingActivePlan) return { error: 'ACTIVE_PLAN_EXISTS' as const };
   const draft = await CarePlanDraft.findOne({ _id: draftId, organizationId, patientId, condition: 'HYPERTENSION', status: { $in: ['GENERATED', 'CLINICIAN_REVIEW'] } });
   if (!draft) return null;
+  if (draft.draftType === 'AMENDMENT') return { error: 'CLINICIAN_APPROVAL_REQUIRED' as const };
+  if (!draft.plan) return { error: 'INVALID_CARE_PLAN_DRAFT' as const };
+  const draftPlan = normalizeDraft(draft.plan);
+  const existingActivePlan = await CarePlan.exists({ organizationId, patientId, condition: 'HYPERTENSION', status: 'ACTIVE' });
+  if (existingActivePlan) return { error: 'ACTIVE_PLAN_EXISTS' as const };
   if (!draft.fallbackEligibleAt || draft.fallbackEligibleAt.getTime() > Date.now()) return { error: 'CLINICIAN_REVIEW_WINDOW_ACTIVE' as const };
   const startDate = new Date();
   const endDate = new Date(startDate);
@@ -305,16 +522,18 @@ export async function approveHypertensionCarePlanDraftAsApexCare(organizationId:
     status: 'ACTIVE',
     startDate,
     endDate,
-    goals: draft.plan.goals.map((goal) => ({ title: goal.title, target: goal.target, unit: goal.unit })),
+    summary: draftPlan.summary,
+    goals: draftPlan.goals.map(({ title, target, unit }) => ({ title, target, unit })),
+    sourceDraftId: draft._id,
     createdByUserId: draft.generatedByUserId,
     approvedByUserId: apexcareDoctorId,
     approvedAt: new Date(),
   });
   try {
-    const tasks = draft.plan.tasks.map((task) => {
+    const tasks = draftPlan.tasks.map((task) => {
       const dueAt = new Date(startDate);
       dueAt.setUTCDate(dueAt.getUTCDate() + task.dueDay);
-      return { type: task.type, title: task.title, dueAt, organizationId, patientId, carePlanId: plan._id };
+      return { type: task.type, title: task.title, dueAt, organizationId, patientId, carePlanId: plan._id, planVersion: 1 };
     });
     const createdTasks = await CareTask.insertMany(tasks);
     await ensureCarePlanExecution({ organizationId, patientId, carePlanId: String(plan._id) });

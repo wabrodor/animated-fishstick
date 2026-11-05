@@ -32,8 +32,10 @@ import {
   serviceCases,
   coordinatorReviews,
   subscription,
+  todayAppointments,
 } from '@/lib/api';
 import type {
+  Appointment,
   CareQueue,
   ClinicalReviewCase,
   ClinicalSignal,
@@ -78,8 +80,9 @@ function ClinicAdminDashboard() {
   const utilization = data.subscription.activePatientLimit
     ? Math.round((data.subscription.activePatientCount / data.subscription.activePatientLimit) * 100)
     : 0;
-  const openWork = data.queue.counts.overdueVisits + data.queue.counts.incompleteLabs + data.queue.counts.missedCareTasks;
-  const planningPatientValue = data.subscription.activePatientCount * 100;
+  const enrolledPatients = data.patients.filter((patient) =>
+    Boolean(patient.programmeConsent?.acceptedAt) && ['ENROLLED', 'CARE_PLAN_REVIEW', 'ACTIVE_CARE'].includes(patient.enrollmentStatus || ''),
+  ).length;
 
   return (
     <>
@@ -96,27 +99,17 @@ function ClinicAdminDashboard() {
       </section>
 
       <section className="grid g4 section">
-        <Stat icon={Users} label="Active patients" value={data.subscription.activePatientCount} detail={`${data.subscription.availablePatientSlots} slots available`} />
+        <Stat icon={Users} label="Active patient records" value={data.patients.length} detail={`${data.subscription.availablePatientSlots} slots available`} />
         <Stat icon={Activity} label="Capacity used" value={`${utilization}%`} detail={`Limit ${data.subscription.activePatientLimit}`} />
-        <Stat icon={ClipboardList} label="Open operations" value={openWork} tone="warn" detail="Visits, labs and tasks" />
+        <Stat icon={ClipboardList} label="Patients in follow-up" value={enrolledPatients} detail={`${data.patients.length} active clinic patients`} />
         <Stat icon={ShieldCheck} label="Team members" value={data.team.length} detail={`${data.team.filter((x) => x.status === 'ACTIVE').length} active`} />
       </section>
 
       <section className="grid g2 section">
-        <div className="card glass page-enter">
-          <div className="section-head"><div><div className="eyebrow">Live workload snapshot</div><h2>Operational workload</h2><span className="muted">Current open counts from the care queue, not historical trends.</span></div><Activity size={20} /></div>
-          <div className="admin-chart-bars">
-            {[
-              { label: 'Overdue visits', value: data.queue.counts.overdueVisits },
-              { label: 'Incomplete labs', value: data.queue.counts.incompleteLabs },
-              { label: 'Missed care tasks', value: data.queue.counts.missedCareTasks },
-              { label: 'Pending reviews', value: data.queue.counts.pendingReviews },
-            ].map((item) => {
-              const maxValue = Math.max(1, data.queue.counts.overdueVisits, data.queue.counts.incompleteLabs, data.queue.counts.missedCareTasks, data.queue.counts.pendingReviews);
-              return <div className="admin-chart-row" key={item.label}><div className="admin-chart-label"><span>{item.label}</span><b>{item.value}</b></div><div className="admin-chart-track"><div className="admin-chart-fill" style={{ width: `${Math.max(item.value > 0 ? 4 : 0, (item.value / maxValue) * 100)}%` }} /></div></div>;
-            })}
-          </div>
-          <Link className="secondary full-action" href="/operations">Open operations overview <ArrowUpRight size={14} /></Link>
+        <div className="card glass page-enter admin-revenue-teaser">
+          <div className="section-head"><div><div className="eyebrow">Financial planning</div><h2>Patient follow-up projections</h2><span className="muted">Estimate gross billing by patient using your OP, lab and medicine charges.</span></div><WalletCards size={20} /></div>
+          <div className="revenue-card"><span>Patients currently in follow-up</span><strong>{enrolledPatients}</strong><small>Set clinic-specific charges and view a 12-month projection for each patient.</small></div>
+          <Link className="secondary full-action" href="/clinic-revenue">Open revenue projection <ArrowUpRight size={14} /></Link>
         </div>
         <div className="card glass page-enter">
           <div className="section-head"><div><div className="eyebrow">Capacity</div><h2>Patient capacity</h2><span className="muted">Current subscription utilization.</span></div><Users size={20} /></div>
@@ -126,12 +119,7 @@ function ClinicAdminDashboard() {
 
       <section className="grid g2 section">
         <div className="card glass page-enter">
-          <div className="section-head"><div><div className="eyebrow">Financial planning</div><h2>Patient revenue projection</h2><span className="muted">Planning estimate only; not an accounting ledger.</span></div><WalletCards size={20} /></div>
-          <div className="revenue-card">
-            <span>Current patient-linked planning value</span>
-            <strong>₹{planningPatientValue.toLocaleString('en-IN')}</strong>
-            <small>Based on the current V1 planning assumption of ₹100 per active patient. Change this centrally when commercial pricing is finalized.</small>
-          </div>
+          <div className="section-head"><div><div className="eyebrow">Subscription capacity</div><h2>Clinic plan</h2><span className="muted">Current subscription details.</span></div><WalletCards size={20} /></div>
           <div className="mini-grid">
             <div><small>Subscription</small><b>{data.subscription.planCode}</b></div>
             <div><small>Status</small><Badge value={data.subscription.status} tone={data.subscription.status === 'ACTIVE' ? 'success' : 'warn'} /></div>
@@ -168,21 +156,26 @@ function ClinicAdminDashboard() {
 }
 
 function ClinicalDashboard() {
-  const [data, setData] = useState<{ patients: Patient[]; signals: ClinicalSignal[]; reviews: ClinicalReviewCase[] } | null>(null);
+  const [data, setData] = useState<{ patients: Patient[]; signals: ClinicalSignal[]; reviews: ClinicalReviewCase[]; appointments: Appointment[] } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [filter, setFilter] = useState<'ALL' | 'URGENT' | 'SIGNALS' | 'MEDICATION' | 'CARE_PLANS'>('ALL');
+  const [filter, setFilter] = useState<'ALL' | 'URGENT' | 'SIGNALS' | 'MEDICATION' | 'CARE_PLANS' | 'APPOINTMENTS'>('ALL');
   const [refreshing, setRefreshing] = useState(false);
 
   async function loadWorkspace() {
     setRefreshing(true);
     setError(null);
     try {
-      const [patientList, signalList, reviewList] = await Promise.all([
+      const start = new Date();
+      start.setHours(0, 0, 0, 0);
+      const end = new Date(start);
+      end.setDate(end.getDate() + 1);
+      const [patientList, signalList, reviewList, appointmentList] = await Promise.all([
         patients(),
         clinicalSignals(),
         clinicalReviewQueue(),
+        todayAppointments(start.toISOString(), end.toISOString()),
       ]);
-      setData({ patients: patientList, signals: signalList, reviews: reviewList });
+      setData({ patients: patientList, signals: signalList, reviews: reviewList, appointments: appointmentList });
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Unable to load clinical worklist.');
     } finally {
@@ -199,7 +192,7 @@ function ClinicalDashboard() {
 
   type WorklistTask = {
     id: string;
-    category: 'SIGNALS' | 'MEDICATION' | 'CARE_PLANS';
+    category: 'SIGNALS' | 'MEDICATION' | 'CARE_PLANS' | 'APPOINTMENTS';
     priority: 'HIGH' | 'MEDIUM' | 'LOW';
     title: string;
     description: string;
@@ -216,6 +209,22 @@ function ClinicalDashboard() {
   );
   const openSignals = data.signals.filter((signal) => signal.status === 'OPEN' || signal.status === 'ACTION_REQUIRED');
   const tasks: WorklistTask[] = [
+    ...data.appointments.map((appointment) => {
+      const patient = typeof appointment.patientId === 'object' ? appointment.patientId : patientById.get(appointment.patientId);
+      const patientId = typeof appointment.patientId === 'object' ? appointment.patientId._id : appointment.patientId;
+      return {
+        id: `appointment-${appointment._id}`,
+        category: 'APPOINTMENTS' as const,
+        priority: 'MEDIUM' as const,
+        title: appointment.status === 'NEEDS_RESCHEDULE' ? 'Follow-up needs scheduling' : 'Today’s appointment',
+        description: `${appointment.type.replaceAll('_', ' ')}${appointment.reason ? ` · ${appointment.reason}` : ''}`,
+        patientId,
+        patientName: patient ? `${patient.name.first} ${patient.name.last || ''}`.trim() : `Patient ${patientId.slice(-6)}`,
+        mrn: patient?.medicalRecordNumber,
+        href: `/patients/${patientId}`,
+        dueAt: appointment.startsAt,
+      };
+    }),
     ...openSignals.map((signal) => {
       const patient = patientById.get(signal.patientId);
       return {
@@ -281,6 +290,7 @@ function ClinicalDashboard() {
     if (filter === 'SIGNALS') return task.category === 'SIGNALS';
     if (filter === 'MEDICATION') return task.category === 'MEDICATION';
     if (filter === 'CARE_PLANS') return task.category === 'CARE_PLANS';
+    if (filter === 'APPOINTMENTS') return task.category === 'APPOINTMENTS';
     return true;
   });
   const urgentCount = tasks.filter((task) => task.priority === 'HIGH').length;
@@ -288,7 +298,7 @@ function ClinicalDashboard() {
   const carePlanCount = tasks.filter((task) => task.category === 'CARE_PLANS').length;
 
   const categoryLabel = (category: WorklistTask['category']) =>
-    category === 'SIGNALS' ? 'Clinical signal' : category === 'MEDICATION' ? 'Medication review' : 'Care plan';
+    category === 'SIGNALS' ? 'Clinical signal' : category === 'MEDICATION' ? 'Medication review' : category === 'APPOINTMENTS' ? 'Appointment' : 'Care plan';
   const priorityTone = (priority: WorklistTask['priority']): 'danger' | 'warn' | 'blue' =>
     priority === 'HIGH' ? 'danger' : priority === 'MEDIUM' ? 'warn' : 'blue';
 
@@ -307,7 +317,8 @@ function ClinicalDashboard() {
 
       {error && <div className="card glass alert-error section"><b>Some worklist data could not be refreshed.</b><p>{error}</p></div>}
 
-      <section className="grid g3 section clinical-stats-row">
+      <section className="grid g4 section clinical-stats-row">
+        <Stat icon={Users} label="My patients" value={data.patients.length} detail="Active patients assigned to your account" />
         <div className="card glass stat page-enter">
           <ClipboardList size={19} />
           <small>Tasks needing action</small>
@@ -345,6 +356,7 @@ function ClinicalDashboard() {
             ['SIGNALS', 'Clinical signals'],
             ['MEDICATION', 'Medication'],
             ['CARE_PLANS', 'Care plans'],
+            ['APPOINTMENTS', 'Today’s appointments'],
           ] as const).map(([value, label]) => (
             <button
               key={value}
@@ -372,7 +384,7 @@ function ClinicalDashboard() {
                     <Badge value={categoryLabel(task.category)} />
                     {task.dueAt && (
                       <span className="muted" style={{ fontSize: 12 }}>
-                        Due {new Date(task.dueAt).toLocaleDateString()}
+                        Due {task.category === 'APPOINTMENTS' ? new Date(task.dueAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : new Date(task.dueAt).toLocaleDateString()}
                       </span>
                     )}
                   </div>

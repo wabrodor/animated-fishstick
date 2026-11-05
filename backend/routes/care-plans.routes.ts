@@ -50,9 +50,14 @@ protectedRouter.patch('/patients/:patientId/care-plans/:carePlanId', requireRole
     const patient = await Patient.findOne({ _id: routeParam(req.params.patientId, 'patientId'), organizationId: auth.organizationId, status: 'ACTIVE' }).select('assignedClinicianId').lean();
     if (!patient) { res.status(404).json({ error: { code: 'PATIENT_NOT_FOUND', message: 'Patient not found.' } }); return; }
     if (String(patient.assignedClinicianId) !== auth.userId) { res.status(403).json({ error: { code: 'PATIENT_NOT_ASSIGNED', message: 'Only the assigned clinician can adjust this care plan.' } }); return; }
+    const currentPlan = await CarePlan.findOne({ _id: routeParam(req.params.carePlanId, 'carePlanId'), patientId: routeParam(req.params.patientId, 'patientId'), organizationId: auth.organizationId, condition: 'HYPERTENSION' }).select('status version').lean();
+    if (!currentPlan) { res.status(404).json({ error: { code: 'CARE_PLAN_NOT_FOUND', message: 'Care plan not found.' } }); return; }
+    if (currentPlan.status === 'ACTIVE' && input.goals !== undefined) {
+      res.status(409).json({ error: { code: 'CARE_PLAN_AMENDMENT_REVIEW_REQUIRED', message: 'Active plan goals must be changed through a clinician-reviewed amendment draft.' } }); return;
+    }
     const plan = await CarePlan.findOneAndUpdate(
-      { _id: routeParam(req.params.carePlanId, 'carePlanId'), patientId: routeParam(req.params.patientId, 'patientId'), organizationId: auth.organizationId, condition: 'HYPERTENSION' },
-      { $set: { ...(input.goals !== undefined ? { goals: input.goals } : {}), ...(input.status ? { status: input.status } : {}), lastAdjustedByUserId: auth.userId, lastAdjustedAt: new Date() }, $inc: { version: 1 } },
+      { _id: currentPlan._id, patientId: routeParam(req.params.patientId, 'patientId'), organizationId: auth.organizationId, condition: 'HYPERTENSION', version: currentPlan.version ?? 1 },
+      { $set: { ...(input.goals !== undefined ? { goals: input.goals } : {}), ...(input.status ? { status: input.status } : {}), lastAdjustedByUserId: auth.userId, lastAdjustedAt: new Date() }, ...(input.goals !== undefined ? { $inc: { version: 1 } } : {}) },
       { new: true },
     );
     if (!plan) { res.status(404).json({ error: { code: 'CARE_PLAN_NOT_FOUND', message: 'Care plan not found.' } }); return; }
@@ -283,14 +288,16 @@ protectedRouter.patch('/patients/:patientId/hypertension/care-plan-drafts/:draft
       const status = plan.error === 'INVALID_CARE_PLAN_DRAFT' ? 422 : 409;
       const message = plan.error === 'INVALID_CARE_PLAN_DRAFT'
         ? 'The care-plan draft is incomplete and cannot be approved.'
-        : 'An active hypertension care plan already exists for this patient.';
+        : plan.error === 'STALE_CARE_PLAN_AMENDMENT'
+          ? 'The active care plan changed after this amendment was generated. Generate a fresh draft from the current version.'
+          : 'An active hypertension care plan already exists for this patient.';
       res.status(status).json({ error: { code: plan.error, message } });
       return;
     }
-    const tasks = await CareTask.find({ organizationId: auth.organizationId, patientId: routeParam(req.params.patientId, 'patientId'), carePlanId: plan._id }).lean();
+    const tasks = await CareTask.find({ organizationId: auth.organizationId, patientId: routeParam(req.params.patientId, 'patientId'), carePlanId: plan._id, planVersion: plan.version ?? 1, status: { $in: ['PENDING', 'OVERDUE'] } }).lean();
     const reminderResults = await Promise.allSettled(tasks.map((task) => scheduleCareTaskReminder(String(task._id), task.dueAt, { organizationId: auth.organizationId, patientId: String(task.patientId) })));
     if (reminderResults.some((result) => result.status === 'rejected')) console.error('One or more care-task reminders could not be scheduled.');
-    res.status(201).json({ data: { plan, tasks } });
+    res.status((plan.version ?? 1) > 1 ? 200 : 201).json({ data: { plan, tasks } });
   } catch (error) { next(error); }
 });
 

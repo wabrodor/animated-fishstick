@@ -18,7 +18,7 @@ function summaryKey(reviewId: string, version = 1) {
 }
 
 async function callReviewSummaryAi(input: Record<string, unknown>): Promise<GeneratedSummary | null> {
-  if (!env.AI_ENABLED || env.AI_PROVIDER !== 'openai-compatible' || !env.AI_API_KEY || !env.AI_BASE_URL || !env.AI_MODEL) return null;
+  if (!env.AI_ENABLED || !env.EXTERNAL_AI_PROCESSING_ENABLED || !env.AI_API_KEY || !env.AI_BASE_URL || !env.AI_MODEL) return null;
 
   const response = await fetch(`${env.AI_BASE_URL.replace(/\/$/, '')}/chat/completions`, {
     method: 'POST',

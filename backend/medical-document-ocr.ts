@@ -32,7 +32,9 @@ export async function runMedicalDocumentOcr(buffer: Buffer, mimeType: string): P
         'Content-Type': 'application/json',
         Authorization: `Bearer ${env.PRESCRIPTION_OCR_API_KEY}`,
       },
-      body: JSON.stringify({ file: buffer.toString('base64'), fileType: mimeType === 'application/pdf' ? 2 : 1, visualize: false }),
+      // Preserve the standard OCR file markers; the FastAPI wrapper verifies
+      // the actual format from the decoded bytes.
+      body: JSON.stringify({ file: buffer.toString('base64'), fileType: mimeType === 'application/pdf' ? 0 : 1, visualize: false }),
     });
     const payload = await response.json().catch(() => null) as {
       errorCode?: number;
@@ -42,9 +44,13 @@ export async function runMedicalDocumentOcr(buffer: Buffer, mimeType: string): P
       return { status: 'FAILED', reason: `PaddleOCR request failed (code ${payload?.errorCode ?? response.status}).` };
     }
 
+    if (!Array.isArray(payload.result?.ocrResults) || payload.result.ocrResults.some((page) => !page?.prunedResult || !Array.isArray(page.prunedResult.rec_texts))) {
+      return { status: 'FAILED', reason: 'PaddleOCR returned an unexpected response format.' };
+    }
+
     const lines: MedicalOcrLine[] = [];
     let characterCount = 0;
-    for (const [pageIndex, page] of (payload.result?.ocrResults ?? []).entries()) {
+    for (const [pageIndex, page] of payload.result.ocrResults.entries()) {
       const result = page.prunedResult;
       const texts = Array.isArray(result?.rec_texts) ? result.rec_texts : [];
       const scores = Array.isArray(result?.rec_scores) ? result.rec_scores : [];

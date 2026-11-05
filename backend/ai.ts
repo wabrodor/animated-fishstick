@@ -60,7 +60,7 @@ export async function buildHypertensionProgressSummary(organizationId: string, p
   if (weightChangeKg !== null && weightChangeKg > 2) observations.push(`Recorded weight has increased by ${weightChangeKg} kg across the available readings.`);
   if (!activePlan) observations.push('No active hypertension care plan was found.');
 
-  const generatedText = env.AI_ENABLED && env.AI_PROVIDER === 'openai-compatible'
+  const generatedText = env.AI_ENABLED
     ? await generateAiNarrative({ condition: 'HYPERTENSION', latest, average, latestWeightKg, weightChangeKg, completionRate, overdue, visits: visits.length, observations })
     : null;
 
@@ -81,7 +81,7 @@ export async function buildHypertensionProgressSummary(organizationId: string, p
 }
 
 async function generateAiNarrative(input: Record<string, unknown>): Promise<string | null> {
-  if (!env.AI_API_KEY || !env.AI_BASE_URL || !env.AI_MODEL) return null;
+  if (!env.EXTERNAL_AI_PROCESSING_ENABLED || !env.AI_API_KEY || !env.AI_BASE_URL || !env.AI_MODEL) return null;
   const response = await fetch(`${env.AI_BASE_URL.replace(/\/$/, '')}/chat/completions`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${env.AI_API_KEY}` },

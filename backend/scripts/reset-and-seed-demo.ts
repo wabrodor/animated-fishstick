@@ -14,6 +14,8 @@ import { env } from '../config.js';
 
 const CONFIRM = 'DELETE_ALL_PATIENTS';
 const DEMO_COUNT = 20;
+const CLINIC_NAME = 'ApexCare Demo Clinic';
+const APEXCARE_NAME = 'ApexCare Demo Team';
 const LOCAL_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
 const relationFields = [
   'patientId', 'carePlanId', 'executionId', 'milestoneId', 'reviewId', 'enrollmentId',
@@ -262,9 +264,15 @@ async function main() {
   await removePatientLinkedData(partialDemoPatients);
   const oldPatients = await Patient.find({}).select('_id organizationId').lean();
   const oldPatientUsers = await User.find({ roles: 'PATIENT' }).select('_id').lean();
-  const clinic = await Organization.findOneAndUpdate({ name: 'Apex Demo Clinic', type: 'CLINIC' }, { $set: { status: 'ACTIVE' }, $setOnInsert: { name: 'Apex Demo Clinic', type: 'CLINIC' } }, { upsert: true, new: true });
-  const apexcare = await Organization.findOneAndUpdate({ name: 'ApexCare Demo', type: 'APEXCARE' }, { $set: { status: 'ACTIVE' }, $setOnInsert: { name: 'ApexCare Demo', type: 'APEXCARE' } }, { upsert: true, new: true });
+  const clinic = await Organization.findOneAndUpdate({ name: CLINIC_NAME, type: 'CLINIC' }, { $set: { status: 'ACTIVE' }, $setOnInsert: { name: CLINIC_NAME, type: 'CLINIC' } }, { upsert: true, new: true });
+  const apexcare = await Organization.findOneAndUpdate({ name: APEXCARE_NAME, type: 'APEXCARE' }, { $set: { status: 'ACTIVE' }, $setOnInsert: { name: APEXCARE_NAME, type: 'APEXCARE' } }, { upsert: true, new: true });
   const passwordHash = await bcrypt.hash('DemoStaff@2026!', 10);
+  const clinicAdminPasswordHash = await bcrypt.hash('ApexClinic!2026', 10);
+  const clinicAdmin = await User.findOneAndUpdate(
+    { email: 'admin@demo.apexcare.local' },
+    { $set: { organizationId: clinic._id, name: 'Dr. Clinic Admin', roles: ['CLINIC_ADMIN'], status: 'ACTIVE', mustChangePassword: false }, $setOnInsert: { email: 'admin@demo.apexcare.local', passwordHash: clinicAdminPasswordHash } },
+    { upsert: true, new: true },
+  );
   const clinician = await User.findOneAndUpdate({ email: 'clinician@demo.apexcare.local' }, { $set: { organizationId: clinic._id, name: 'Demo Clinician', roles: ['CLINICIAN'], status: 'ACTIVE', mustChangePassword: false }, $setOnInsert: { email: 'clinician@demo.apexcare.local', passwordHash } }, { upsert: true, new: true });
   const coordinator = await User.findOneAndUpdate({ email: 'coordinator@demo.apexcare.local' }, { $set: { organizationId: clinic._id, name: 'Demo Coordinator', roles: ['CLINIC_COORDINATOR'], status: 'ACTIVE', mustChangePassword: false }, $setOnInsert: { email: 'coordinator@demo.apexcare.local', passwordHash } }, { upsert: true, new: true });
   const apexCoordinator = await User.findOneAndUpdate({ email: 'apex-coordinator@demo.apexcare.local' }, { $set: { organizationId: apexcare._id, name: 'Demo ApexCare Coordinator', roles: ['APEXCARE_COORDINATOR'], status: 'ACTIVE', mustChangePassword: false }, $setOnInsert: { email: 'apex-coordinator@demo.apexcare.local', passwordHash } }, { upsert: true, new: true });
@@ -284,6 +292,7 @@ async function main() {
       { $set: { organizationId: clinic._id, planCode: 'TRIAL_100', status: 'TRIAL', activePatientLimit: 100, activePatientCount: DEMO_COUNT, currentPeriodStart: periodStart, currentPeriodEnd: periodEnd, billingInterval: 'MONTHLY' } },
       { upsert: true, new: true, runValidators: true },
     );
+    clinic.adminUserId = clinicAdmin._id;
     clinic.subscriptionId = subscription._id;
     await clinic.save();
     console.log(JSON.stringify({ result: 'success', database: databaseName, removedExistingPatients: oldPatients.length, seededPatients: seededIds.length, stages: stageCounts, contactConsent: 'disabled for all demo patients', demoOnly: true }));

@@ -177,12 +177,58 @@ export async function clinicTeam() {
   return request<ClinicTeamMember[]>('/clinic-team');
 }
 
+export async function createClinicTeamMember(input: { name: string; email: string; role: 'CLINICIAN' | 'CLINIC_COORDINATOR'; temporaryPassword: string }) {
+  const created = await request<Omit<ClinicTeamMember, '_id'> & { id: string }>('/clinic-team', { method: 'POST', body: JSON.stringify(input) });
+  return { ...created, _id: created.id };
+}
+
+export async function updateClinicTeamMemberStatus(userId: string, status: 'ACTIVE' | 'SUSPENDED') {
+  return request<ClinicTeamMember>(`/clinic-team/${encodeURIComponent(userId)}/status`, { method: 'PATCH', body: JSON.stringify({ status }) });
+}
+
 export async function apexCoordinatorQueue() {
   return request<ApexCareEnrollment[]>('/apexcare/coordinator-queue');
 }
 
 export async function apexDietitianQueue() {
   return request<ApexCareEnrollment[]>('/apexcare/dietitian-queue');
+}
+
+export async function apexCarePlanFallbackQueue() {
+  return request<import('@/types/api').ApexCareFallbackDraft[]>('/apexcare/care-plan-review-queue');
+}
+
+export async function fallbackApproveCarePlan(patientId: string, draftId: string) {
+  return request(`/apexcare/patients/${encodeURIComponent(patientId)}/hypertension/care-plan-drafts/${encodeURIComponent(draftId)}/fallback-approve`, { method: 'PATCH' });
+}
+
+export async function apexClinicalReviewQueue() {
+  return request<import('@/types/api').ApexCareMedicationReviewCase[]>('/apexcare/clinical-review-queue');
+}
+
+export async function claimApexClinicalReview(caseId: string) {
+  return request<import('@/types/api').ApexCareMedicationReviewCase>(`/apexcare/clinical-review-cases/${encodeURIComponent(caseId)}/claim`, { method: 'PATCH' });
+}
+
+export async function apexClinicalReviewCase(caseId: string) {
+  return request<import('@/types/api').ApexCareMedicationReviewDetail>(`/apexcare/clinical-review-cases/${encodeURIComponent(caseId)}`);
+}
+
+export async function decideApexClinicalReview(caseId: string, input: { decision: 'APPROVE' | 'REJECT'; reason?: string }) {
+  return request(`/apexcare/clinical-review-cases/${encodeURIComponent(caseId)}/decision`, { method: 'PATCH', body: JSON.stringify(input) });
+}
+
+export async function fetchApexCarePrescriptionImage(patientId: string, documentId: string): Promise<Blob> {
+  const token = typeof window !== 'undefined' ? localStorage.getItem('apexcare_token') : null;
+  const response = await fetch(`${API}/apexcare/patients/${encodeURIComponent(patientId)}/prescription-documents/${encodeURIComponent(documentId)}/image`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    cache: 'no-store',
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({}));
+    throw new Error(payload?.error?.message || 'Unable to open the prescription image.');
+  }
+  return response.blob();
 }
 
 export async function submitDietitianAssessment(
@@ -389,6 +435,14 @@ export async function opd(id: string) {
   return request<OpdVisit[]>(`/patients/${encodeURIComponent(id)}/opd-visits`);
 }
 
+export async function createOpdVisit(patientId: string, input: { reason: string; onset?: string; symptoms?: string[]; vitals?: { source: 'OPD'; recordedAt: string; bloodPressure?: { systolic: number; diastolic: number; pulse?: number; unit: 'MMHG' }; measurementContext?: string } }) {
+  return request<{ _id: string; status: string }>(`/patients/${encodeURIComponent(patientId)}/opd-visits`, { method: 'POST', body: JSON.stringify(input) });
+}
+
+export async function completeOpdVisit(patientId: string, visitId: string, input: { assessment: string; outcome: 'NO_PLAN_CHANGE' | 'PLAN_UPDATE_REQUIRED'; planAdjustment?: string }) {
+  return request(`/patients/${encodeURIComponent(patientId)}/opd-visits/${encodeURIComponent(visitId)}/complete`, { method: 'PATCH', body: JSON.stringify(input) });
+}
+
 export async function patientCases(id: string) {
   if (MOCK) return wait(mockCases);
   return request<ServiceCase[]>(`/patients/${encodeURIComponent(id)}/service-cases`);
@@ -533,6 +587,30 @@ export async function labDocuments(id: string) {
   return request<import('@/types/api').LabDocument[]>(`/patients/${encodeURIComponent(id)}/lab-documents`);
 }
 
+export async function updateLabAiConsent(patientId: string, status: 'GRANTED' | 'DECLINED') {
+  return request<NonNullable<import('@/types/api').Patient['labAiProcessingConsent']>>(`/patients/${encodeURIComponent(patientId)}/lab-ai-consent`, { method: 'PATCH', body: JSON.stringify({ status }) });
+}
+
+export async function patientAppointments(patientId: string) {
+  if (MOCK) return wait<import('@/types/api').Appointment[]>([]);
+  return request<import('@/types/api').Appointment[]>(`/patients/${encodeURIComponent(patientId)}/appointments`);
+}
+
+export async function todayAppointments(from: string, to: string) {
+  if (MOCK) return wait<import('@/types/api').Appointment[]>([]);
+  return request<import('@/types/api').Appointment[]>(`/appointments/today?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`);
+}
+
+export async function bookPatientAppointment(patientId: string, input: { startsAt: string; type: import('@/types/api').Appointment['type']; reason?: string }) {
+  if (MOCK) return wait<import('@/types/api').Appointment>({ _id: crypto.randomUUID(), patientId, clinicianId: 'demo-clinician', startsAt: input.startsAt, endsAt: new Date(new Date(input.startsAt).getTime() + 30 * 60_000).toISOString(), type: input.type, reason: input.reason, status: 'SCHEDULED' });
+  return request<import('@/types/api').Appointment>(`/patients/${encodeURIComponent(patientId)}/appointments`, { method: 'POST', body: JSON.stringify(input) });
+}
+
+export async function updatePatientAppointment(patientId: string, appointmentId: string, input: { startsAt?: string; status?: 'CANCELLED' | 'NO_SHOW'; rescheduleNote?: string }) {
+  if (MOCK) return wait<import('@/types/api').Appointment>({ _id: appointmentId, patientId, clinicianId: 'demo-clinician', startsAt: new Date().toISOString(), endsAt: new Date(Date.now() + 30 * 60_000).toISOString(), type: 'FOLLOW_UP', status: input.status || 'SCHEDULED' });
+  return request<import('@/types/api').Appointment>(`/patients/${encodeURIComponent(patientId)}/appointments/${encodeURIComponent(appointmentId)}`, { method: 'PATCH', body: JSON.stringify(input) });
+}
+
 export async function uploadLabDocument(patientId: string, file: File) {
   return uploadBinary<{ document: import('@/types/api').LabDocument; idempotent: boolean }>(
     `/patients/${encodeURIComponent(patientId)}/lab-documents`,
@@ -541,7 +619,7 @@ export async function uploadLabDocument(patientId: string, file: File) {
   );
 }
 
-export async function retryLabDocument(patientId: string, documentId: string, stage?: 'OCR' | 'AI_EXTRACTION') {
+export async function retryLabDocument(patientId: string, documentId: string, stage?: 'OCR' | 'AI_EXTRACTION' | 'INTERPRETATION') {
   return request<{ documentId: string; processingVersion: number; stage: string; jobId: string }>(
     `/patients/${encodeURIComponent(patientId)}/lab-documents/${encodeURIComponent(documentId)}/retry`,
     { method: 'POST', body: JSON.stringify(stage ? { stage } : {}) },
@@ -586,6 +664,10 @@ export async function medications(id: string) {
   return request<import('@/types/api').Medication[]>(`/patients/${encodeURIComponent(id)}/medications`);
 }
 
+export async function medicationHistory(id: string) {
+  return request<import('@/types/api').MedicationHistoryRecord[]>(`/patients/${encodeURIComponent(id)}/medication-history`);
+}
+
 export async function carePlanExecution(id: string, carePlanId: string) {
   return request<import('@/types/api').CarePlanExecution>(`/patients/${encodeURIComponent(id)}/care-plans/${encodeURIComponent(carePlanId)}/execution`);
 }
@@ -625,7 +707,7 @@ async function uploadBinary<T>(path: string, body: BodyInit, headers: Record<str
   return payload.data as T;
 }
 
-export async function uploadPrescription(patientId: string, file: File) {
+export async function uploadPrescription(patientId: string, file: File, opdVisitId?: string) {
   const dataUrl = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result));
@@ -634,7 +716,7 @@ export async function uploadPrescription(patientId: string, file: File) {
   });
   return request<{ prescriptionDocument: import('@/types/api').PrescriptionDocument; medicationDraft: import('@/types/api').MedicationDraft; analysisStatus: string; jobId: string }>(
     `/patients/${encodeURIComponent(patientId)}/prescription-documents/upload`,
-    { method: 'POST', body: JSON.stringify({ source: 'IMAGE', fileName: file.name || 'prescription.jpg', mimeType: file.type, imageBase64: dataUrl }) },
+    { method: 'POST', body: JSON.stringify({ source: 'IMAGE', fileName: file.name || 'prescription.jpg', mimeType: file.type, imageBase64: dataUrl, ...(opdVisitId ? { opdVisitId } : {}) }) },
   );
 }
 
@@ -651,7 +733,14 @@ export async function clinicalReviewQueue() {
 }
 
 export async function clinicalReviewCase(caseId: string) {
-  return request<Record<string, unknown>>(`/clinical-review-cases/${encodeURIComponent(caseId)}`);
+  return request<import('@/types/api').ClinicalReviewDetail>(`/clinical-review-cases/${encodeURIComponent(caseId)}`);
+}
+
+export async function fetchClinicPrescriptionImage(patientId: string, documentId: string): Promise<Blob> {
+  const token = typeof window !== 'undefined' ? localStorage.getItem('apexcare_token') : null;
+  const response = await fetch(`${API}/patients/${encodeURIComponent(patientId)}/prescription-documents/${encodeURIComponent(documentId)}/image`, { headers: token ? { Authorization: `Bearer ${token}` } : {}, cache: 'no-store' });
+  if (!response.ok) { const payload = await response.json().catch(() => ({})); throw new Error(payload?.error?.message || 'Unable to open the prescription image.'); }
+  return response.blob();
 }
 
 export async function decideClinicalReview(caseId: string, input: { decision: 'APPROVE' | 'REJECT' | 'ESCALATE_TO_APEXCARE'; reason?: string }) {

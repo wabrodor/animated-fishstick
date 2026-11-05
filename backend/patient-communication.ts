@@ -10,15 +10,16 @@ export function preferredChannel(patient: { preferredContactChannel?: string; wh
 }
 
 async function generatePatientMessage(input: { language: string; patientName: string; condition: string; summary: string; goals: Array<{ title: string; target?: string; unit?: string }>; tasks: Array<{ title: string; dueAt: Date; type: string }> }): Promise<string> {
-  if (!env.AI_ENABLED || env.AI_PROVIDER !== 'openai-compatible' || !env.AI_API_KEY || !env.AI_BASE_URL || !env.AI_MODEL) {
+  if (!env.AI_ENABLED || !env.EXTERNAL_AI_PROCESSING_ENABLED || !env.AI_API_KEY || !env.AI_BASE_URL || !env.AI_MODEL) {
     const tasks = input.tasks.slice(0, 5).map((task) => `• ${task.title}`).join('\n');
     return `Hello ${input.patientName},\n\nYour ${input.condition.toLowerCase().replaceAll('_', ' ')} care plan is now active.\n\n${input.summary}\n\nYour first steps:\n${tasks || 'Please follow the care plan discussed with your clinic.'}\n\nPlease contact your clinic if you have questions.`;
   }
+  const providerInput = { ...input, patientName: 'there' };
   const response = await fetch(`${env.AI_BASE_URL.replace(/\/$/, '')}/chat/completions`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${env.AI_API_KEY}` },
     body: JSON.stringify({ model: env.AI_MODEL, temperature: 0.2, messages: [
       { role: 'system', content: 'You write patient-facing care-plan messages. Translate and simplify the supplied clinical plan into the requested language. Do not add diagnoses, medication changes, medical advice, or facts not supplied. Preserve dates/tasks. Keep it concise, warm, and actionable.' },
-      { role: 'user', content: JSON.stringify(input) },
+      { role: 'user', content: JSON.stringify(providerInput) },
     ] }),
     signal: AbortSignal.timeout(10000),
   });

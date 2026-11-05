@@ -24,6 +24,10 @@ yarn-error.log*
 *.pem
 *.key
 
+# Patient uploads and generated test documents must stay outside Git.
+/backend/storage/
+/backend/test-prescriptions/
+
 # IDE / Editor folders
 .vscode/
 .idea/

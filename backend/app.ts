@@ -3,16 +3,19 @@ import express from 'express';
 import helmet from 'helmet';
 import { pinoHttp } from 'pino-http';
 import rateLimit from 'express-rate-limit';
+import mongoose from 'mongoose';
 import { allowedOrigins, env } from './config.js';
 import { requireAuth } from './auth.js';
 import { isKnownValidationError, protectedRouter, publicRouter } from './routes.js';
+import { redisConnection } from './queues.js';
+import { WORKER_HEARTBEAT_KEY, WORKER_HEARTBEAT_TTL_SECONDS } from './health.js';
 
 export const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', env.TRUST_PROXY);
 app.use(helmet({ contentSecurityPolicy: false }));
 app.use((_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
-app.use(cors({ origin: (origin, callback) => callback(null, !origin || allowedOrigins.includes(origin)), methods: ['GET', 'POST',    'PUT', 'PATCH'], allowedHeaders: ['Content-Type', 'Authorization'] }));
+app.use(cors({ origin: (origin, callback) => callback(null, !origin || allowedOrigins.includes(origin)), methods: ['GET', 'POST', 'PUT', 'PATCH'], allowedHeaders: ['Content-Type', 'Authorization', 'Idempotency-Key', 'X-File-Name'] }));
 app.use(express.json({ limit: '8mb', strict: true }));
 
 const authRateLimit = rateLimit({
@@ -25,6 +28,28 @@ const authRateLimit = rateLimit({
 app.use(pinoHttp({ redact: ['req.headers.authorization', 'req.body.password'] }));
 
 app.get('/health', (_req, res) => res.status(200).json({ status: 'ok' }));
+app.get('/ready', async (_req, res) => {
+  const database = mongoose.connection.readyState === 1;
+  let redis = false;
+  let worker = false;
+  const timeout = (ms: number) => new Promise<null>((resolve) => {
+    const timer = setTimeout(() => resolve(null), ms);
+    timer.unref?.();
+  });
+  try {
+    redis = (await Promise.race([redisConnection.ping(), timeout(2000)])) === 'PONG';
+    if (redis) {
+      const cutoff = Date.now() - WORKER_HEARTBEAT_TTL_SECONDS * 1000;
+      const activeWorkers = await Promise.race([redisConnection.zcount(WORKER_HEARTBEAT_KEY, cutoff, '+inf'), timeout(2000)]);
+      worker = typeof activeWorkers === 'number' && activeWorkers > 0;
+    }
+  } catch {
+    redis = false;
+  }
+  const dependencies = { database, redis, worker };
+  const ready = Object.values(dependencies).every(Boolean);
+  res.status(ready ? 200 : 503).json({ status: ready ? 'ready' : 'not_ready', dependencies });
+});
 app.use('/api/v1/auth/login', authRateLimit);
 app.use('/api/v1/auth/register-organization', authRateLimit);
 app.use('/api/v1', publicRouter);

@@ -130,6 +130,7 @@ def _recognize(page: np.ndarray) -> dict[str, Any]:
 def run_ocr(body: OcrRequest, authorization: str | None = Header(default=None)) -> dict[str, Any]:
     _authorize(authorization)
     raw = _decode_file(body.file)
-    pages = _image_pages(raw)
-    results = [_recognize(page) for page in pages]
+    # Process PDFs incrementally so a multi-page request does not keep every
+    # rendered page in memory while inference runs.
+    results = [_recognize(page) for page in _image_pages(raw)]
     return {"errorCode": 0, "result": {"ocrResults": results}}

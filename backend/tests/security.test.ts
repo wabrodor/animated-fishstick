@@ -25,6 +25,8 @@ let User: typeof import('../models.js')['User'];
 let Patient: typeof import('../models.js')['Patient'];
 let Diagnosis: typeof import('../models.js')['Diagnosis'];
 let CarePlan: typeof import('../models.js')['CarePlan'];
+let CarePlanDraft: typeof import('../models.js')['CarePlanDraft'];
+let CareTask: typeof import('../models.js')['CareTask'];
 let CarePlanExecution: typeof import('../models.js')['CarePlanExecution'];
 let CarePlanMilestone: typeof import('../models.js')['CarePlanMilestone'];
 let ServiceCase: typeof import('../models.js')['ServiceCase'];
@@ -103,6 +105,8 @@ beforeAll(async () => {
     Patient,
     Diagnosis,
     CarePlan,
+    CarePlanDraft,
+    CareTask,
     CarePlanExecution,
     CarePlanMilestone,
     ServiceCase,
@@ -138,6 +142,8 @@ beforeEach(async () => {
     Patient.deleteMany({}),
     Diagnosis.deleteMany({}),
     CarePlan.deleteMany({}),
+    CarePlanDraft.deleteMany({}),
+    CareTask.deleteMany({}),
     CarePlanExecution.deleteMany({}),
     CarePlanMilestone.deleteMany({}),
     ServiceCase.deleteMany({}),
@@ -461,6 +467,70 @@ beforeEach(async () => {
  */
 
 describe('security boundaries', () => {
+  it('returns the authenticated clinic name and only that clinic’s configured admin identity', async () => {
+    const clinicAdmin = await User.create({
+      organizationId,
+      name: 'Clinic Admin A',
+      email: 'clinic-admin-a@test.local',
+      passwordHash: await bcrypt.hash('AdminPassword@123', 4),
+      roles: ['CLINIC_ADMIN'],
+      status: 'ACTIVE',
+    });
+    await Organization.updateOne({ _id: organizationId }, { $set: { adminUserId: clinicAdmin._id } });
+
+    const clinicAdminToken = issueAccessToken({
+      userId: String(clinicAdmin._id),
+      organizationId,
+      roles: ['CLINIC_ADMIN'],
+    });
+    const clinicResponse = await request(app)
+      .get('/api/v1/me')
+      .set('Authorization', `Bearer ${clinicAdminToken}`)
+      .expect(200);
+
+    expect(clinicResponse.body.data.organizationName).toBe('Security Test Clinic A');
+    expect(clinicResponse.body.data.clinicAdminUser).toEqual({
+      id: String(clinicAdmin._id),
+      name: 'Clinic Admin A',
+      username: 'clinic-admin-a@test.local',
+    });
+
+    const clinicStaffResponse = await request(app)
+      .get('/api/v1/me')
+      .set('Authorization', `Bearer ${clinicianAToken}`)
+      .expect(200);
+    expect(clinicStaffResponse.body.data.organizationName).toBeNull();
+    expect(clinicStaffResponse.body.data.clinicAdminUser).toBeNull();
+
+    const otherClinicResponse = await request(app)
+      .get('/api/v1/me')
+      .set('Authorization', `Bearer ${clinicianCToken}`)
+      .expect(200);
+
+    expect(otherClinicResponse.body.data.organizationName).toBeNull();
+    expect(otherClinicResponse.body.data.clinicAdminUser).toBeNull();
+
+    const clinicPatient = await User.create({
+      organizationId,
+      name: 'Clinic Patient',
+      email: 'clinic-patient@test.local',
+      passwordHash: await bcrypt.hash('PatientPassword@123', 4),
+      roles: ['PATIENT'],
+      status: 'ACTIVE',
+    });
+    const patientToken = issueAccessToken({
+      userId: String(clinicPatient._id),
+      organizationId,
+      roles: ['PATIENT'],
+    });
+    const patientResponse = await request(app)
+      .get('/api/v1/me')
+      .set('Authorization', `Bearer ${patientToken}`)
+      .expect(200);
+    expect(patientResponse.body.data.organizationName).toBeNull();
+    expect(patientResponse.body.data.clinicAdminUser).toBeNull();
+  });
+
   it('blocks a clinic coordinator from fetching another clinic lab source file', async () => {
     const foreignPatient = await Patient.findById(patientBId).lean();
     expect(foreignPatient).toBeTruthy();
@@ -2028,5 +2098,214 @@ describe('ApexCare organization isolation', () => {
 
     expect(response.status).toBe(422);
     expect(response.body.error.code).toBe('INVALID_APEXCARE_ASSIGNEE');
+  });
+
+  it('allows only the assigned clinician to approve a care-plan amendment and preserves the original version and programme dates', async () => {
+    const startDate = new Date();
+    startDate.setUTCDate(startDate.getUTCDate() - 5);
+    const endDate = new Date(startDate);
+    endDate.setUTCDate(endDate.getUTCDate() + 90);
+    const plan = await CarePlan.create({
+      organizationId,
+      patientId,
+      condition: 'HYPERTENSION',
+      status: 'ACTIVE',
+      startDate,
+      endDate,
+      version: 1,
+      summary: 'Initial approved plan',
+      goals: [{ title: 'Initial goal', target: 'Initial target' }],
+      createdByUserId: clinicianAId,
+      approvedByUserId: clinicianAId,
+      approvedAt: startDate,
+    });
+    const execution = await CarePlanExecution.create({
+      organizationId,
+      patientId,
+      carePlanId: plan._id,
+      condition: 'HYPERTENSION',
+      protocolKey: 'HYPERTENSION',
+      protocolVersion: '1.0',
+      status: 'ACTIVE',
+      startDate,
+      endDate,
+      activationKey: `test-execution:${plan._id}`,
+    });
+    const dueAt = new Date(startDate);
+    dueAt.setUTCDate(dueAt.getUTCDate() + 30);
+    await CarePlanMilestone.create({ organizationId, patientId, carePlanId: plan._id, executionId: execution._id, key: 'DAY_30', offsetDays: 30, day: 30, dueAt });
+    const oldTask = await CareTask.create({ organizationId, patientId, carePlanId: plan._id, executionId: execution._id, taskKey: 'DAY_30:OPD_VISIT:1', planVersion: 1, type: 'OPD_VISIT', title: 'Initial review', dueAt, status: 'PENDING' });
+    const draft = await CarePlanDraft.create({
+      organizationId,
+      patientId,
+      condition: 'HYPERTENSION',
+      status: 'CLINICIAN_REVIEW',
+      draftType: 'AMENDMENT',
+      basedOnCarePlanId: plan._id,
+      basedOnVersion: 1,
+      generatedByUserId: clinicianAId,
+      source: 'RULES',
+      inputSnapshot: { reason: 'Dietitian assessment update' },
+      changeSummary: 'Dietitian update requires clinician review.',
+      plan: { summary: 'Proposed updated plan', goals: [{ title: 'Updated goal', target: 'Updated target' }], tasks: [{ type: 'OPD_VISIT', title: 'Updated review', dueDay: 30 }], clinicalInterventionNeeded: true, confidence: 0.5, safetyNotes: [] },
+    });
+
+    const forbidden = await request(app)
+      .patch(`/api/v1/patients/${patientId}/hypertension/care-plan-drafts/${draft._id}/approve`)
+      .set('Authorization', `Bearer ${coordinatorToken}`);
+    expect(forbidden.status).toBe(403);
+
+    const approved = await request(app)
+      .patch(`/api/v1/patients/${patientId}/hypertension/care-plan-drafts/${draft._id}/approve`)
+      .set('Authorization', `Bearer ${clinicianAToken}`);
+    expect(approved.status).toBe(200);
+    expect(approved.body.data.plan.version).toBe(2);
+    expect(new Date(approved.body.data.plan.startDate).getTime()).toBe(startDate.getTime());
+    expect(new Date(approved.body.data.plan.endDate).getTime()).toBe(endDate.getTime());
+    expect(approved.body.data.plan.versionHistory).toHaveLength(1);
+    expect(approved.body.data.plan.versionHistory[0].summary).toBe('Initial approved plan');
+    expect(approved.body.data.plan.versionHistory[0].tasks).toHaveLength(1);
+    expect(String(approved.body.data.plan.versionHistory[0].sourceDraftId)).toBe('undefined');
+
+    const retainedTask = await CareTask.findById(oldTask._id).lean();
+    expect(retainedTask?.status).toBe('SKIPPED');
+    const nextTask = await CareTask.findOne({ carePlanId: plan._id, planVersion: 2 }).lean();
+    expect(nextTask?.status).toBe('PENDING');
+    expect(nextTask?.taskKey).toContain('v2:');
+    const history = await CarePlan.findOne({ _id: plan._id }).lean();
+    expect(history?.version).toBe(2);
+    expect(history?.versionHistory?.[0]?.version).toBe(1);
+  });
+
+  it('blocks a stale care-plan amendment after the active plan version changes', async () => {
+    const startDate = new Date();
+    const endDate = new Date(startDate);
+    endDate.setUTCDate(endDate.getUTCDate() + 90);
+    const plan = await CarePlan.create({ organizationId, patientId, condition: 'HYPERTENSION', status: 'ACTIVE', startDate, endDate, version: 2, goals: [{ title: 'Current goal' }], createdByUserId: clinicianAId });
+    const draft = await CarePlanDraft.create({ organizationId, patientId, condition: 'HYPERTENSION', status: 'CLINICIAN_REVIEW', draftType: 'AMENDMENT', basedOnCarePlanId: plan._id, basedOnVersion: 1, generatedByUserId: clinicianAId, source: 'RULES', inputSnapshot: {}, plan: { summary: 'Stale', goals: [], tasks: [], clinicalInterventionNeeded: true, confidence: 0.5, safetyNotes: [] } });
+
+    const response = await request(app)
+      .patch(`/api/v1/patients/${patientId}/hypertension/care-plan-drafts/${draft._id}/approve`)
+      .set('Authorization', `Bearer ${clinicianAToken}`);
+
+    expect(response.status).toBe(409);
+    expect(response.body.error.code).toBe('STALE_CARE_PLAN_AMENDMENT');
+    expect((await CarePlan.findById(plan._id).lean())?.version).toBe(2);
+    expect((await CarePlanDraft.findById(draft._id).lean())?.status).toBe('CLINICIAN_REVIEW');
+  });
+
+  it('blocks direct active-plan edits that would bypass amendment review', async () => {
+    const startDate = new Date();
+    const endDate = new Date(startDate);
+    endDate.setUTCDate(endDate.getUTCDate() + 90);
+    const plan = await CarePlan.create({ organizationId, patientId, condition: 'HYPERTENSION', status: 'ACTIVE', startDate, endDate, version: 1, goals: [{ title: 'Approved goal' }], createdByUserId: clinicianAId });
+
+    const response = await request(app)
+      .patch(`/api/v1/patients/${patientId}/care-plans/${plan._id}`)
+      .set('Authorization', `Bearer ${clinicianAToken}`)
+      .send({ goals: [{ title: 'Unreviewed replacement goal' }] });
+
+    expect(response.status).toBe(409);
+    expect(response.body.error.code).toBe('CARE_PLAN_AMENDMENT_REVIEW_REQUIRED');
+    const unchanged = await CarePlan.findById(plan._id).lean();
+    expect(unchanged?.version).toBe(1);
+    expect(unchanged?.goals[0].title).toBe('Approved goal');
+  });
+
+  it('lets a coordinator open a new OPD encounter and only the assigned clinician complete it', async () => {
+    const opened = await request(app)
+      .post(`/api/v1/patients/${patientId}/opd-visits`)
+      .set('Authorization', `Bearer ${coordinatorToken}`)
+      .send({
+        reason: 'New headache complaint',
+        onset: 'Since yesterday',
+        symptoms: ['Headache'],
+        vitals: { source: 'OPD', recordedAt: new Date().toISOString(), bloodPressure: { systolic: 138, diastolic: 84 }, measurementContext: 'Seated; clinic measurement' },
+      });
+    expect(opened.status).toBe(201);
+    expect(opened.body.data.status).toBe('OPEN');
+    expect(opened.body.data.reason).toBe('New headache complaint');
+    expect(opened.body.data.symptoms).toContain('Headache');
+    const visitId = opened.body.data._id;
+    const vital = await VitalRecord.findById(opened.body.data.vitalsRecordId).lean();
+    expect(String(vital?.opdVisitId)).toBe(visitId);
+    expect(vital?.bloodPressure?.unit).toBe('MMHG');
+    expect(vital?.measurementContext).toBe('Seated; clinic measurement');
+
+    const coordinatorAttempt = await request(app)
+      .patch(`/api/v1/patients/${patientId}/opd-visits/${visitId}/complete`)
+      .set('Authorization', `Bearer ${coordinatorToken}`)
+      .send({ assessment: 'Coordinator assessment', outcome: 'NO_PLAN_CHANGE' });
+    expect(coordinatorAttempt.status).toBe(403);
+
+    const completed = await request(app)
+      .patch(`/api/v1/patients/${patientId}/opd-visits/${visitId}/complete`)
+      .set('Authorization', `Bearer ${clinicianAToken}`)
+      .send({ assessment: 'Clinician reviewed the patient.', outcome: 'NO_PLAN_CHANGE' });
+    expect(completed.status).toBe(200);
+    expect(completed.body.data.status).toBe('COMPLETED');
+    expect(completed.body.data.outcome).toBe('NO_PLAN_CHANGE');
+    expect(completed.body.data.chronicPlanChangeConfirmed).toBe(false);
+  });
+
+  it('creates an OPD amendment only on assigned-clinician request and links the signed prescription to that encounter', async () => {
+    const startDate = new Date();
+    startDate.setUTCDate(startDate.getUTCDate() - 3);
+    const endDate = new Date(startDate);
+    endDate.setUTCDate(endDate.getUTCDate() + 90);
+    await CarePlan.create({ organizationId, patientId, condition: 'HYPERTENSION', status: 'ACTIVE', startDate, endDate, version: 1, summary: 'Current plan', goals: [{ title: 'Keep current plan goal' }], createdByUserId: clinicianAId, approvedByUserId: clinicianAId, approvedAt: startDate });
+    const opened = await request(app)
+      .post(`/api/v1/patients/${patientId}/opd-visits`)
+      .set('Authorization', `Bearer ${coordinatorToken}`)
+      .send({ reason: 'Uncontrolled readings', onset: 'Three days', symptoms: ['Dizziness'] });
+    expect(opened.status).toBe(201);
+    const visitId = opened.body.data._id;
+
+    const updated = await request(app)
+      .patch(`/api/v1/patients/${patientId}/opd-visits/${visitId}/complete`)
+      .set('Authorization', `Bearer ${clinicianAToken}`)
+      .send({ assessment: 'Encounter reviewed by assigned clinician.', outcome: 'PLAN_UPDATE_REQUIRED', planAdjustment: 'Reassess the monitoring schedule at clinician follow-up.' });
+    expect(updated.status).toBe(201);
+    expect(updated.body.data.visit.status).toBe('PLAN_UPDATE_REQUESTED');
+    expect(updated.body.data.carePlanDraft.draftType).toBe('AMENDMENT');
+    expect(String(updated.body.data.carePlanDraft.sourceOpdVisitId)).toBe(visitId);
+    expect(updated.body.data.carePlanDraft.basedOnVersion).toBe(1);
+    const draftId = String(updated.body.data.carePlanDraft._id);
+
+    const uploaded = await request(app)
+      .post(`/api/v1/patients/${patientId}/prescription-documents/upload`)
+      .set('Authorization', `Bearer ${coordinatorToken}`)
+      .send({ opdVisitId: visitId, fileName: 'return-visit.png', mimeType: 'image/png', imageBase64: testPrescriptionImageBase64 });
+    expect(uploaded.status).toBe(202);
+    const savedDocument = await PrescriptionDocument.findOne({ opdVisitId: visitId, patientId, clinicOrganizationId: organizationId }).lean();
+    expect(savedDocument).toBeTruthy();
+    expect(String(savedDocument?.opdVisitId)).toBe(visitId);
+    expect(String((await OpdVisit.findById(visitId).lean())?.prescriptionDocumentId)).toBe(String(savedDocument?._id));
+    expect((await CarePlanDraft.findById(draftId).lean())?.status).toBe('CLINICIAN_REVIEW');
+
+    const duplicateUpload = await request(app)
+      .post(`/api/v1/patients/${patientId}/prescription-documents/upload`)
+      .set('Authorization', `Bearer ${coordinatorToken}`)
+      .send({ opdVisitId: visitId, fileName: 'return-visit-duplicate.png', mimeType: 'image/png', imageBase64: testPrescriptionImageBase64 });
+    expect(duplicateUpload.status).toBe(409);
+    expect(duplicateUpload.body.error.code).toBe('OPD_PRESCRIPTION_ALREADY_LINKED');
+
+    if (savedDocument) {
+      const { deletePrescriptionImage } = await import('../storage.js');
+      await deletePrescriptionImage(savedDocument.storageKey, savedDocument.storageProvider);
+      await PrescriptionDocument.deleteOne({ _id: savedDocument._id });
+      await MedicationDraft.deleteMany({ prescriptionDocumentId: savedDocument._id });
+      await OpdVisit.updateOne({ _id: visitId }, { $unset: { prescriptionDocumentId: 1 } });
+    }
+  });
+
+  it('does not let a coordinator enter a clinical OPD assessment', async () => {
+    const response = await request(app)
+      .post(`/api/v1/patients/${patientId}/opd-visits`)
+      .set('Authorization', `Bearer ${coordinatorToken}`)
+      .send({ reason: 'Chest discomfort', assessment: 'Coordinator assessment' });
+    expect(response.status).toBe(403);
+    expect(response.body.error.code).toBe('CLINICIAN_DOCUMENTATION_ONLY');
+    expect(await OpdVisit.countDocuments({ patientId, organizationId })).toBe(0);
   });
 });

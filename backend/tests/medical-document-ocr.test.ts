@@ -32,4 +32,17 @@ describe('PaddleOCR service client', () => {
 
     expect(result).toMatchObject({ status: 'FAILED', reason: 'PaddleOCR request failed (code 1).' });
   });
+
+  it('uses PaddleX fileType 0 for PDFs and rejects an incompatible response shape', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ result: {} }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await runMedicalDocumentOcr(Buffer.from('%PDF-1.7'), 'application/pdf');
+
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({ fileType: 0 });
+    expect(result).toEqual({ status: 'FAILED', reason: 'PaddleOCR returned an unexpected response format.' });
+  });
 });

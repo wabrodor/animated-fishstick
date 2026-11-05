@@ -174,7 +174,7 @@ export async function generateHypertensionVisitAssist(
 
   if (
     env.AI_ENABLED &&
-    env.AI_PROVIDER === 'openai-compatible' &&
+    env.EXTERNAL_AI_PROCESSING_ENABLED &&
     env.AI_API_KEY &&
     env.AI_BASE_URL &&
     env.AI_MODEL
@@ -205,6 +205,7 @@ async function generateWithProvider(
   missingInformation: VisitAssistResponse['missingInformation'];
   questions: VisitAssistQuestion[];
 } | null> {
+  if (!env.EXTERNAL_AI_PROCESSING_ENABLED || !env.AI_API_KEY || !env.AI_BASE_URL || !env.AI_MODEL) return null;
   const system = [
     'You are an information-gap assistant used by a clinic care coordinator during a hypertension follow-up visit.',
     'Your ONLY purpose is to identify missing patient information and generate concise questions the coordinator can ask.',
@@ -268,9 +269,10 @@ async function generateWithProvider(
               enum: ['TEXT', 'YES_NO', 'CHOICE'],
             },
             choices: {
-              type: 'array',
-              maxItems: 6,
-              items: { type: 'string', maxLength: 100 },
+              anyOf: [
+                { type: 'array', maxItems: 6, items: { type: 'string', maxLength: 100 } },
+                { type: 'null' },
+              ],
             },
             reason: { type: 'string', maxLength: 300 },
           },
@@ -279,6 +281,7 @@ async function generateWithProvider(
             'topic',
             'question',
             'answerType',
+            'choices',
             'reason',
           ],
         },
@@ -298,6 +301,8 @@ async function generateWithProvider(
       body: JSON.stringify({
         model: env.AI_MODEL,
         temperature: 0,
+        max_completion_tokens: 2048,
+        ...(env.AI_PROVIDER === 'groq-compatible' ? { reasoning_effort: 'medium' } : {}),
         response_format: {
           type: 'json_schema',
           json_schema: {
@@ -349,7 +354,10 @@ async function generateWithProvider(
 
     return {
       missingInformation: parsed.missingInformation,
-      questions: parsed.questions,
+      questions: parsed.questions.map((question) => ({
+        ...question,
+        choices: Array.isArray(question.choices) ? question.choices : undefined,
+      })),
     };
   } catch {
     return null;

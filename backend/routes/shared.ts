@@ -119,6 +119,7 @@ export const medicationDraftItemSchema = z.object({
 
 export const prescriptionDocumentSchema = z.object({
   source: z.enum(['IMAGE', 'PAPER_IMAGE', 'EMR_DOCUMENT']).default('IMAGE'),
+  opdVisitId: objectIdSchema.optional(),
   fileName: z.string().trim().min(1).max(255),
   mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp']),
   imageBase64: z.string().min(1).max(8_000_000),
@@ -229,6 +230,7 @@ export const vitalRecordSchema = z.object({
   bloodPressure: z.object({
     systolic: z.coerce.number().min(40).max(300),
     diastolic: z.coerce.number().min(20).max(200),
+    unit: z.enum(['MMHG']).default('MMHG'),
     pulse: z.coerce.number().min(20).max(250).optional(),
   }).optional(),
   bloodSugar: z.object({
@@ -237,6 +239,7 @@ export const vitalRecordSchema = z.object({
     unit: z.enum(['MG_DL', 'PERCENT']).default('MG_DL'),
   }).optional(),
   weightKg: z.coerce.number().min(1).max(500).optional(),
+  measurementContext: z.string().trim().max(500).optional(),
   symptoms: z.array(z.string().trim().min(1).max(120)).max(20).default([]),
   notes: z.string().trim().max(2000).optional(),
 }).refine((value) => value.bloodPressure || value.bloodSugar || value.weightKg || value.symptoms.length > 0, {
@@ -245,12 +248,24 @@ export const vitalRecordSchema = z.object({
 
 export const opdVisitSchema = z.object({
   visitAt: z.coerce.date().default(() => new Date()),
-  clinicianId: objectIdSchema,
-  reason: z.string().trim().max(500).optional(),
+  clinicianId: objectIdSchema.optional(),
+  reason: z.string().trim().min(1).max(500).optional(),
+  onset: z.string().trim().max(200).optional(),
+  symptoms: z.array(z.string().trim().min(1).max(120)).max(20).default([]),
   assessment: z.string().trim().max(5000).optional(),
   planAdjustment: z.string().trim().max(5000).optional(),
   carePlanId: objectIdSchema.optional(),
   vitals: vitalRecordSchema.optional(),
+});
+
+export const opdVisitCompletionSchema = z.object({
+  assessment: z.string().trim().min(1).max(5000),
+  outcome: z.enum(['NO_PLAN_CHANGE', 'PLAN_UPDATE_REQUIRED']),
+  planAdjustment: z.string().trim().max(5000).optional(),
+}).superRefine((value, context) => {
+  if (value.outcome === 'PLAN_UPDATE_REQUIRED' && !value.planAdjustment?.trim()) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ['planAdjustment'], message: 'Record the clinician-confirmed care-plan change.' });
+  }
 });
 
 export const carePlanAdjustmentSchema = z.object({
@@ -333,7 +348,7 @@ export async function findAccessiblePatient(patientId: string, organizationId: s
 export const publicRouter = Router();
 export const protectedRouter = Router();
 
-for (const parameter of ['userId', 'patientId', 'carePlanId', 'taskId', 'caseId', 'draftId', 'enrollmentId', 'documentId', 'milestoneId', 'reviewId']) {
+for (const parameter of ['userId', 'patientId', 'carePlanId', 'taskId', 'caseId', 'draftId', 'enrollmentId', 'documentId', 'milestoneId', 'reviewId', 'appointmentId']) {
   protectedRouter.param(parameter, (req, res, next, value) => {
     if (!objectIdSchema.safeParse(value).success) {
       res.status(400).json({ error: { code: 'INVALID_ID', message: `Invalid ${parameter}.` } });

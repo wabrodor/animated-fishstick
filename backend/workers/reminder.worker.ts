@@ -15,6 +15,8 @@ import { processCarePlanMilestone } from '../milestone-orchestrator.js';
 import { processLabDocumentExtraction } from '../lab-pdf-extraction.js';
 import { processLabResultStructuring } from '../lab-result-structuring.js';
 import { processLabInterpretation } from '../lab-interpretation.js';
+import { hostname } from 'node:os';
+import { WORKER_HEARTBEAT_KEY, WORKER_HEARTBEAT_TTL_SECONDS } from '../health.js';
 
 async function startWorkers() {
   await connectDatabase();
@@ -530,10 +532,26 @@ async function startWorkers() {
 
   void runOutboxCycle();
 
+  const heartbeatId = `${hostname()}:${process.pid}`;
+  await Promise.all([worker, operationalWorker, aiWorker, prescriptionWorker, labWorker].map((instance) => instance.waitUntilReady()));
+  const updateHeartbeat = async () => {
+    const now = Date.now();
+    await redisConnection.zadd(WORKER_HEARTBEAT_KEY, now, heartbeatId);
+    await redisConnection.expire(WORKER_HEARTBEAT_KEY, WORKER_HEARTBEAT_TTL_SECONDS * 2);
+  };
+  await updateHeartbeat();
+  const heartbeatTimer = setInterval(() => {
+    void updateHeartbeat()
+      .catch((error) => console.error('[WORKER] Heartbeat update failed:', error));
+  }, 10_000);
+
   const shutdown = async () => {
     console.log('[WORKER] Shutting down...');
     outboxStopped = true;
+    clearInterval(heartbeatTimer);
     if (outboxTimer) clearTimeout(outboxTimer);
+
+    await redisConnection.zrem(WORKER_HEARTBEAT_KEY, heartbeatId);
 
     await worker.close();
     await operationalWorker.close();

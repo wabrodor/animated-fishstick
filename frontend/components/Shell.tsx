@@ -34,7 +34,7 @@ function linksForRole(roles: Role[]) {
     return [
       ['/dashboard', 'Overview', LayoutDashboard],
       ['/patients', 'Patients', Users],
-      ['/care-queue', 'Operations', ClipboardList],
+      ['/clinic-revenue', 'Revenue', WalletCards],
       ['/team', 'Care team', HeartPulse],
       ['/admin/subscription', 'Subscription', WalletCards],
     ] as const;
@@ -162,8 +162,8 @@ export function Shell({
         </nav>
 
         <div className="sidebar-profile">
-          <b>{role}</b>
-          <small>{contextLabel}</small>
+          <b>{isAdmin ? user?.name || role : role}</b>
+          <small>{isAdmin ? user?.organizationName || `Clinic ID ${user?.organizationId || 'unavailable'}` : contextLabel}</small>
         </div>
 
         <button className="nav logout" onClick={logout}>
@@ -189,9 +189,10 @@ export function Shell({
       <main className="main">
         <header className="top">
           <div>
-            <div className="eyebrow">ApexCare Clinic</div>
+            <div className="eyebrow">{isAdmin ? user?.organizationName || 'Clinic name unavailable' : 'ApexCare Clinic'}</div>
             <h1>{title}</h1>
             {subtitle && <p>{subtitle}</p>}
+            {isAdmin && <p className="clinic-context-line"><b>Signed in as {user?.name || 'admin'}</b><span>Clinic admin username: {user?.clinicAdminUser?.username || user?.email || 'Not configured'}</span></p>}
           </div>
           <NotificationCenter />
         </header>

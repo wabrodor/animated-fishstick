@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { CarePlan, CarePlanExecution, CarePlanMilestone, CareTask } from './models.js';
 import { resolveCareProtocol, type ChronicCondition } from './care-protocol.js';
 import { enqueueOutboxEvent } from './outbox.js';
+import { ensureCarePlanAppointment } from './appointment-scheduling.js';
 
 export type MilestoneAction = 'COMPLETE' | 'SKIP';
 
@@ -284,6 +285,7 @@ export async function attachCarePlanTasksToExecution(
         { $set: { executionId: execution._id, milestoneId: undefined } },
         { session },
       );
+      if (task.type === 'OPD_VISIT') await ensureCarePlanAppointment(String(task._id), session);
       continue;
     }
 
@@ -303,5 +305,6 @@ export async function attachCarePlanTasksToExecution(
       },
       { session },
     );
+    if (task.type === 'OPD_VISIT') await ensureCarePlanAppointment(String(task._id), session);
   }
 }

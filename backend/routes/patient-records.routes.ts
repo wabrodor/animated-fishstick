@@ -8,10 +8,10 @@ import { env } from '../config.js';
 import { issueAccessToken, requireOrganizationType, requireRoles, type AuthenticatedRequest } from '../auth.js';
 import { enqueueOutboxEvent } from '../outbox.js';
 import { listNotifications, markAllNotificationsRead, markNotificationRead } from '../notifications.js';
-import { scheduleApexCareReferralEscalation, scheduleCarePlanReviewSla, scheduleCareTaskReminder, scheduleCoordinatorCallSla, scheduleHypertensionDraftGeneration, schedulePrescriptionAnalysis, schedulePrescriptionVerification, scheduleLabDocumentExtraction, scheduleLabResultStructuring } from '../queues.js';
+import { scheduleApexCareReferralEscalation, scheduleCarePlanReviewSla, scheduleCareTaskReminder, scheduleCoordinatorCallSla, scheduleHypertensionDraftGeneration, schedulePrescriptionAnalysis, schedulePrescriptionVerification, scheduleLabDocumentExtraction, scheduleLabResultStructuring, scheduleLabInterpretation } from '../queues.js';
 import { buildHypertensionProgressSummary } from '../ai.js';
 import { generateHypertensionVisitAssist } from '../visit-assist.js';
-import { approveHypertensionCarePlanDraft, approveHypertensionCarePlanDraftAsApexCare, generateHypertensionCarePlanDraft } from '../ai-care-plan.js';
+import { approveHypertensionCarePlanDraft, approveHypertensionCarePlanDraftAsApexCare, createHypertensionOpdAmendmentDraft, generateHypertensionCarePlanDraft } from '../ai-care-plan.js';
 import { type MedicationCandidate } from '../prescription-analysis.js';
 import { approveMedicationClinicalReview, escalateMedicationClinicalReview, openMedicationClinicalReview, rejectMedicationClinicalReview } from '../clinical-review.js';
 import { completePatientReview, getPatientReview } from '../patient-review.js';
@@ -20,11 +20,18 @@ import { listCoordinatorEscalations, resolveCoordinatorEscalation } from '../coo
 import { ensureLabClinicalSignals, listClinicalSignals, reviewClinicalSignal } from '../clinical-signal.js';
 import { deletePrescriptionImage, readLabPdf, readPrescriptionImage, savePrescriptionImage } from '../storage.js';
 import { createLabDocument } from '../lab-document.js';
-import { ApexCareEnrollment, ApexCareGeneralHistory, ApexCareReferral, CarePlan, CarePlanDraft, CarePlanMilestone, CareTask, PatientCommunication, Diagnosis, DietitianAssessment, Organization, Patient, PatientClinicRelationship, PrescriptionDocument, MedicationDraft, MedicationRecord, MedicationHistory, ClinicalReviewCase, ClinicalReviewEvent, LabResult, ProgramConsent, Subscription, User, VitalRecord, OpdVisit, ServiceCase, VisitReview, PatientReview, LabDocument, LabInterpretation, type Role } from '../models.js';
+import { ApexCareEnrollment, ApexCareGeneralHistory, ApexCareReferral, Appointment, CarePlan, CarePlanDraft, CarePlanMilestone, CareTask, PatientCommunication, Diagnosis, DietitianAssessment, Organization, Patient, PatientClinicRelationship, PrescriptionDocument, MedicationDraft, MedicationRecord, MedicationHistory, ClinicalReviewCase, ClinicalReviewEvent, LabResult, ProgramConsent, Subscription, User, VitalRecord, OpdVisit, ServiceCase, VisitReview, PatientReview, LabDocument, LabInterpretation, type Role } from '../models.js';
 import { APEX_GENERAL_HISTORY_QUESTIONNAIRE_VERSION, APEX_GENERAL_HISTORY_QUESTIONS } from '../apexcare-general-history-questionnaire.js';
 
 import * as Common from './shared.js';
-const { conditionCodes, objectIdSchema, registerSchema, visitReviewSchema, patientReviewCompletionSchema, coordinatorEscalationResolutionSchema, coordinatorReviewContactSchema, loginSchema, passwordChangeSchema, clinicianPatientSchema, enrolPatientSchema, enrollmentProfileSchema, medicationDraftItemSchema, prescriptionDocumentSchema, medicationSubmitSchema, medicationFinalizeSchema, clinicalReviewDecisionSchema, apexCareClinicalReviewDecisionSchema, coordinatorCallSchema, apexGeneralHistoryAnswerSchema, apexGeneralHistorySaveSchema, medicationDraftCreateSchema, medicationDraftReviewSchema, dietitianAssessmentSchema, diagnosisRecordSchema, staffCreateSchema, staffStatusSchema, vitalRecordSchema, opdVisitSchema, carePlanAdjustmentSchema, taskCompleteSchema, serviceCaseSchema, serviceCaseQuerySchema, deactivatePatientSchema, carePlanSchema, hypertensionDraftPlanSchema, parseOrReply, authContext, findApexCareOrganization, routeParam, findAccessiblePatient, publicRouter, protectedRouter, careTaskPriority, isDuplicateKey, reservePatientSlot, isKnownValidationError } = Common;
+const { conditionCodes, objectIdSchema, registerSchema, visitReviewSchema, patientReviewCompletionSchema, coordinatorEscalationResolutionSchema, coordinatorReviewContactSchema, loginSchema, passwordChangeSchema, clinicianPatientSchema, enrolPatientSchema, enrollmentProfileSchema, medicationDraftItemSchema, prescriptionDocumentSchema, medicationSubmitSchema, medicationFinalizeSchema, clinicalReviewDecisionSchema, apexCareClinicalReviewDecisionSchema, coordinatorCallSchema, apexGeneralHistoryAnswerSchema, apexGeneralHistorySaveSchema, medicationDraftCreateSchema, medicationDraftReviewSchema, dietitianAssessmentSchema, diagnosisRecordSchema, staffCreateSchema, staffStatusSchema, vitalRecordSchema, opdVisitSchema, opdVisitCompletionSchema, carePlanAdjustmentSchema, taskCompleteSchema, serviceCaseSchema, serviceCaseQuerySchema, deactivatePatientSchema, carePlanSchema, hypertensionDraftPlanSchema, parseOrReply, authContext, findApexCareOrganization, routeParam, findAccessiblePatient, publicRouter, protectedRouter, careTaskPriority, isDuplicateKey, reservePatientSlot, isKnownValidationError } = Common;
+
+async function completeLinkedAppointment(appointmentId: mongoose.Types.ObjectId | null | undefined, organizationId: string, clinicianId: string, completedAt: Date) {
+  if (!appointmentId) return;
+  await Appointment.updateOne({ _id: appointmentId, organizationId }, { $set: { status: 'COMPLETED', statusUpdatedByUserId: clinicianId, statusUpdatedAt: completedAt } });
+  const appointment = await Appointment.findById(appointmentId).select('careTaskId').lean();
+  if (appointment?.careTaskId) await CareTask.updateOne({ _id: appointment.careTaskId, status: 'PENDING' }, { $set: { status: 'COMPLETED', completedAt, completedByUserId: clinicianId } });
+}
 
 protectedRouter.get('/patients', requireRoles('CLINIC_ADMIN', 'CLINICIAN', 'CLINIC_COORDINATOR'), async (req: Request, res, next) => {
   try {
@@ -186,14 +193,22 @@ protectedRouter.post('/patients/:patientId/prescription-documents/upload', requi
     if (!patient) { res.status(404).json({ error: { code: 'PATIENT_NOT_FOUND', message: 'Patient not found.' } }); return; }
     const input = parseOrReply(prescriptionDocumentSchema, req.body, res);
     if (!input) return;
-    const referral = await ApexCareReferral.findOne({ patientId, clinicOrganizationId: auth.organizationId, status: 'PENDING_STAFF' }).select('_id').lean();
-    if (!referral) { res.status(409).json({ error: { code: 'APEXCARE_REFERRAL_REQUIRED', message: 'An active clinician referral is required before prescription capture.' } }); return; }
+    let linkedVisit: { _id: mongoose.Types.ObjectId; status: string; prescriptionDocumentId?: mongoose.Types.ObjectId | null } | null = null;
+    if (input.opdVisitId) {
+      linkedVisit = await OpdVisit.findOne({ _id: input.opdVisitId, patientId, organizationId: auth.organizationId }).select('_id status prescriptionDocumentId').lean();
+      if (!linkedVisit) { res.status(404).json({ error: { code: 'OPD_VISIT_NOT_FOUND', message: 'The OPD encounter was not found for this patient.' } }); return; }
+      if (!['COMPLETED', 'PLAN_UPDATE_REQUESTED'].includes(linkedVisit.status)) { res.status(409).json({ error: { code: 'OPD_VISIT_NOT_COMPLETED', message: 'A signed prescription can only be linked after clinician documentation is complete.' } }); return; }
+      if (linkedVisit.prescriptionDocumentId) { res.status(409).json({ error: { code: 'OPD_PRESCRIPTION_ALREADY_LINKED', message: 'A prescription is already linked to this OPD encounter.' } }); return; }
+    } else {
+      const referral = await ApexCareReferral.findOne({ patientId, clinicOrganizationId: auth.organizationId, status: 'PENDING_STAFF' }).select('_id').lean();
+      if (!referral) { res.status(409).json({ error: { code: 'APEXCARE_REFERRAL_REQUIRED', message: 'An active clinician referral is required before initial prescription capture.' } }); return; }
+    }
     const apexcareOrganization = await findApexCareOrganization();
     if (!apexcareOrganization) { res.status(503).json({ error: { code: 'APEXCARE_NOT_CONFIGURED', message: 'ApexCare organization is not configured.' } }); return; }
     const encodedImage = input.imageBase64.replace(/^data:[^;]+;base64,/, '');
     const buffer = Buffer.from(encodedImage, 'base64');
     const stored = await savePrescriptionImage(buffer, input.mimeType, auth.organizationId, patientId);
-    const document = await PrescriptionDocument.create({ patientId, clinicOrganizationId: auth.organizationId, apexcareOrganizationId: apexcareOrganization._id, source: 'IMAGE', status: 'ANALYZING', fileName: input.fileName, originalFileName: input.fileName, mimeType: input.mimeType, storageKey: stored.storageKey, storageProvider: stored.storageProvider, sizeBytes: stored.sizeBytes, sha256: stored.sha256, analysisStatus: 'PENDING', processingStage: 'QUEUED', capturedByUserId: auth.userId }).catch(async (error) => {
+    const document = await PrescriptionDocument.create({ patientId, ...(input.opdVisitId ? { opdVisitId: input.opdVisitId } : {}), clinicOrganizationId: auth.organizationId, apexcareOrganizationId: apexcareOrganization._id, source: 'IMAGE', status: 'ANALYZING', fileName: input.fileName, originalFileName: input.fileName, mimeType: input.mimeType, storageKey: stored.storageKey, storageProvider: stored.storageProvider, sizeBytes: stored.sizeBytes, sha256: stored.sha256, analysisStatus: 'PENDING', processingStage: 'QUEUED', capturedByUserId: auth.userId }).catch(async (error) => {
       try {
         await deletePrescriptionImage(stored.storageKey, stored.storageProvider);
       } catch (cleanupError) {
@@ -202,6 +217,14 @@ protectedRouter.post('/patients/:patientId/prescription-documents/upload', requi
       }
       throw error;
     });
+    if (linkedVisit) {
+      const visitLink = await OpdVisit.updateOne({ _id: linkedVisit._id, patientId, organizationId: auth.organizationId, prescriptionDocumentId: { $exists: false } }, { $set: { prescriptionDocumentId: document._id } });
+      if (visitLink.modifiedCount !== 1) {
+        await PrescriptionDocument.deleteOne({ _id: document._id, patientId, clinicOrganizationId: auth.organizationId });
+        await deletePrescriptionImage(stored.storageKey, stored.storageProvider);
+        res.status(409).json({ error: { code: 'OPD_PRESCRIPTION_ALREADY_LINKED', message: 'A prescription is already linked to this OPD encounter.' } }); return;
+      }
+    }
     const draft = await MedicationDraft.create({
       patientId,
       clinicOrganizationId: auth.organizationId,
@@ -360,6 +383,20 @@ protectedRouter.get('/patients/:patientId', requireRoles('CLINIC_ADMIN', 'CLINIC
   } catch (error) { next(error); }
 });
 
+protectedRouter.patch('/patients/:patientId/lab-ai-consent', requireRoles('CLINIC_ADMIN', 'CLINICIAN', 'CLINIC_COORDINATOR'), async (req: Request, res, next) => {
+  try {
+    const auth = authContext(req);
+    const patientId = routeParam(req.params.patientId, 'patientId');
+    const patient = await findAccessiblePatient(patientId, auth.organizationId, auth.roles, auth.userId);
+    if (!patient) { res.status(404).json({ error: { code: 'PATIENT_NOT_FOUND', message: 'Patient not found.' } }); return; }
+    const parsed = z.object({ status: z.enum(['GRANTED', 'DECLINED']) }).safeParse(req.body);
+    if (!parsed.success) { res.status(422).json({ error: { code: 'INVALID_LAB_AI_CONSENT', message: 'Record whether the patient granted or declined external lab AI processing.' } }); return; }
+    const consent = { ...parsed.data, policyVersion: 'lab-ai-minimized-data-v1', recordedAt: new Date(), recordedByUserId: auth.userId };
+    await Patient.updateOne({ _id: patientId, organizationId: auth.organizationId, status: 'ACTIVE' }, { $set: { labAiProcessingConsent: consent } });
+    res.json({ data: consent });
+  } catch (error) { next(error); }
+});
+
 
 //visit ai
 
@@ -489,24 +526,108 @@ protectedRouter.get('/patients/:patientId/vitals', requireRoles('CLINIC_ADMIN', 
   } catch (error) { next(error); }
 });
 
-protectedRouter.post('/patients/:patientId/opd-visits', requireRoles('CLINICIAN'), async (req: Request, res, next) => {
+protectedRouter.post('/patients/:patientId/opd-visits', requireRoles('CLINICIAN', 'CLINIC_COORDINATOR'), async (req: Request, res, next) => {
   try {
     const auth = authContext(req);
     const input = parseOrReply(opdVisitSchema, req.body, res);
     if (!input) return;
-    const patient = await findAccessiblePatient(routeParam(req.params.patientId, 'patientId'), auth.organizationId, auth.roles, auth.userId);
+    const patientId = routeParam(req.params.patientId, 'patientId');
+    const patient = await findAccessiblePatient(patientId, auth.organizationId, auth.roles, auth.userId);
     if (!patient) { res.status(404).json({ error: { code: 'PATIENT_NOT_FOUND', message: 'Patient not found.' } }); return; }
-    if (String(patient.assignedClinicianId) !== auth.userId) { res.status(403).json({ error: { code: 'PATIENT_NOT_ASSIGNED', message: 'Only the assigned clinician can record an OPD visit.' } }); return; }
-    const clinician = await User.exists({ _id: input.clinicianId, organizationId: auth.organizationId, status: 'ACTIVE', roles: 'CLINICIAN' });
-    if (!clinician) { res.status(422).json({ error: { code: 'INVALID_CLINICIAN', message: 'Visit clinician is not active in this clinic.' } }); return; }
-    if (input.clinicianId !== auth.userId) { res.status(403).json({ error: { code: 'CLINICIAN_MISMATCH', message: 'The OPD visit clinician must be the authenticated assigned clinician.' } }); return; }
-    let vitalsRecordId;
-    if (input.vitals) {
-      const vital = await VitalRecord.create({ ...input.vitals, organizationId: auth.organizationId, patientId: routeParam(req.params.patientId, 'patientId'), recordedByUserId: auth.userId });
-      vitalsRecordId = vital._id;
+    if (!input.reason?.trim()) { res.status(422).json({ error: { code: 'OPD_COMPLAINT_REQUIRED', message: 'Record the reason for this OPD encounter.' } }); return; }
+    const visitAt = input.visitAt ?? new Date();
+    const isCoordinator = auth.roles.includes('CLINIC_COORDINATOR');
+    if (isCoordinator && (input.assessment || input.planAdjustment || input.carePlanId)) { res.status(403).json({ error: { code: 'CLINICIAN_DOCUMENTATION_ONLY', message: 'Coordinators may capture encounter intake and vitals, but cannot enter clinical assessment or alter the care plan.' } }); return; }
+    if (isCoordinator && input.clinicianId && input.clinicianId !== String(patient.assignedClinicianId)) { res.status(403).json({ error: { code: 'CLINICIAN_MISMATCH', message: 'The encounter must be routed to the patient’s assigned clinician.' } }); return; }
+    if (!isCoordinator) {
+      if (String(patient.assignedClinicianId) !== auth.userId) { res.status(403).json({ error: { code: 'PATIENT_NOT_ASSIGNED', message: 'Only the assigned clinician can document this OPD visit.' } }); return; }
+      if (input.clinicianId && input.clinicianId !== auth.userId) { res.status(403).json({ error: { code: 'CLINICIAN_MISMATCH', message: 'The OPD visit clinician must be the authenticated assigned clinician.' } }); return; }
+      if (!input.assessment?.trim()) { res.status(422).json({ error: { code: 'CLINICIAN_ASSESSMENT_REQUIRED', message: 'The clinician must record an assessment for a completed OPD visit.' } }); return; }
     }
-    const visit = await OpdVisit.create({ organizationId: auth.organizationId, patientId: routeParam(req.params.patientId, 'patientId'), visitAt: input.visitAt, recordedByUserId: auth.userId, clinicianId: input.clinicianId, reason: input.reason, assessment: input.assessment, planAdjustment: input.planAdjustment, carePlanId: input.carePlanId, vitalsRecordId });
-    res.status(201).json({ data: visit });
+    const encounterId = new mongoose.Types.ObjectId();
+    const linkedAppointment = await Appointment.findOne({ organizationId: auth.organizationId, patientId, clinicianId: patient.assignedClinicianId, status: { $in: ['SCHEDULED', 'NEEDS_RESCHEDULE'] }, startsAt: { $gte: new Date(visitAt.getTime() - 12 * 60 * 60_000), $lte: new Date(visitAt.getTime() + 12 * 60 * 60_000) } }).sort({ startsAt: 1 }).select('_id careTaskId').lean();
+    try {
+      const visit = await OpdVisit.create({
+        _id: encounterId,
+        organizationId: auth.organizationId,
+        patientId,
+        visitAt,
+        recordedByUserId: auth.userId,
+        clinicianId: patient.assignedClinicianId,
+        ...(linkedAppointment ? { appointmentId: linkedAppointment._id } : {}),
+        status: isCoordinator ? 'OPEN' : 'COMPLETED',
+        reason: input.reason,
+        onset: input.onset,
+        symptoms: input.symptoms,
+        ...(isCoordinator ? {} : { assessment: input.assessment, planAdjustment: input.planAdjustment, clinicianReviewedAt: new Date() }),
+        carePlanId: input.carePlanId,
+      });
+      if (input.vitals) {
+        const vital = await VitalRecord.create({ ...input.vitals, source: 'OPD', organizationId: auth.organizationId, patientId, opdVisitId: encounterId, recordedByUserId: auth.userId });
+        visit.vitalsRecordId = vital._id;
+        await visit.save();
+      }
+      if (!isCoordinator && linkedAppointment) {
+        const completedAt = new Date();
+        await Appointment.updateOne({ _id: linkedAppointment._id, organizationId: auth.organizationId }, { $set: { status: 'COMPLETED', statusUpdatedByUserId: auth.userId, statusUpdatedAt: completedAt } });
+        if (linkedAppointment.careTaskId) await CareTask.updateOne({ _id: linkedAppointment.careTaskId, status: 'PENDING' }, { $set: { status: 'COMPLETED', completedAt, completedByUserId: auth.userId } });
+      }
+      res.status(201).json({ data: visit });
+    } catch (error) {
+      await Promise.all([
+        OpdVisit.deleteOne({ _id: encounterId, organizationId: auth.organizationId, patientId }),
+        VitalRecord.deleteMany({ opdVisitId: encounterId, organizationId: auth.organizationId, patientId }),
+      ]);
+      throw error;
+    }
+  } catch (error) { next(error); }
+});
+
+protectedRouter.patch('/patients/:patientId/opd-visits/:visitId/complete', requireRoles('CLINICIAN'), async (req: Request, res, next) => {
+  try {
+    const auth = authContext(req);
+    const patientId = routeParam(req.params.patientId, 'patientId');
+    const visitId = routeParam(req.params.visitId, 'visitId');
+    const input = parseOrReply(opdVisitCompletionSchema, req.body, res);
+    if (!input) return;
+    const patient = await findAccessiblePatient(patientId, auth.organizationId, auth.roles, auth.userId);
+    if (!patient) { res.status(404).json({ error: { code: 'PATIENT_NOT_FOUND', message: 'Patient not found.' } }); return; }
+    if (String(patient.assignedClinicianId) !== auth.userId) { res.status(403).json({ error: { code: 'PATIENT_NOT_ASSIGNED', message: 'Only the assigned clinician can complete this OPD encounter.' } }); return; }
+    const visit = await OpdVisit.findOne({ _id: visitId, patientId, organizationId: auth.organizationId, clinicianId: auth.userId, status: 'OPEN' });
+    if (!visit) { res.status(404).json({ error: { code: 'OPEN_OPD_VISIT_NOT_FOUND', message: 'Open OPD encounter not found.' } }); return; }
+    const now = new Date();
+    if (input.outcome === 'NO_PLAN_CHANGE') {
+      visit.assessment = input.assessment;
+      visit.outcome = input.outcome;
+      visit.chronicPlanChangeConfirmed = false;
+      visit.status = 'COMPLETED';
+      visit.clinicianReviewedAt = now;
+      await visit.save();
+      await completeLinkedAppointment(visit.appointmentId, auth.organizationId, auth.userId, now);
+      res.json({ data: visit });
+      return;
+    }
+    const draft = await createHypertensionOpdAmendmentDraft({ organizationId: auth.organizationId, patientId, clinicianId: auth.userId, opdVisitId: visitId, assessment: input.assessment, planAdjustment: input.planAdjustment! });
+    if ('error' in draft) {
+      const status = draft.error === 'ACTIVE_CARE_PLAN_REQUIRED' ? 409 : 409;
+      res.status(status).json({ error: { code: draft.error, message: draft.error === 'ACTIVE_CARE_PLAN_REQUIRED' ? 'An active care plan is required before creating an OPD amendment.' : 'A care-plan amendment is already awaiting clinician review.' } });
+      return;
+    }
+    try {
+      visit.assessment = input.assessment;
+      visit.planAdjustment = input.planAdjustment;
+      visit.outcome = input.outcome;
+      visit.chronicPlanChangeConfirmed = true;
+      visit.status = 'PLAN_UPDATE_REQUESTED';
+      visit.planUpdateDraftId = draft._id;
+      visit.clinicianReviewedAt = now;
+      await visit.save();
+      await completeLinkedAppointment(visit.appointmentId, auth.organizationId, auth.userId, now);
+    } catch (error) {
+      await CarePlanDraft.deleteOne({ _id: draft._id, status: 'CLINICIAN_REVIEW', sourceOpdVisitId: visitId });
+      throw error;
+    }
+    res.status(201).json({ data: { visit, carePlanDraft: draft } });
   } catch (error) { next(error); }
 });
 
@@ -638,30 +759,33 @@ protectedRouter.post(
       const documentId = routeParam(req.params.documentId, 'documentId');
       const patient = await findAccessiblePatient(patientId, auth.organizationId, auth.roles, auth.userId);
       if (!patient) { res.status(404).json({ error: { code: 'PATIENT_NOT_FOUND', message: 'Patient not found.' } }); return; }
-      const parsed = z.object({ stage: z.enum(['OCR', 'AI_EXTRACTION']).optional() }).safeParse(req.body ?? {});
-      if (!parsed.success) { res.status(422).json({ error: { code: 'INVALID_RETRY_STAGE', message: 'Retry stage must be OCR or AI_EXTRACTION.' } }); return; }
+      const parsed = z.object({ stage: z.enum(['OCR', 'AI_EXTRACTION', 'INTERPRETATION']).optional() }).safeParse(req.body ?? {});
+      if (!parsed.success) { res.status(422).json({ error: { code: 'INVALID_RETRY_STAGE', message: 'Retry stage must be OCR, AI_EXTRACTION or INTERPRETATION.' } }); return; }
       const document = await LabDocument.findOne({ _id: documentId, patientId, clinicOrganizationId: auth.organizationId });
       if (!document) { res.status(404).json({ error: { code: 'LAB_DOCUMENT_NOT_FOUND', message: 'Lab document not found.' } }); return; }
       const stage = parsed.data.stage ?? (document.extractionStatus === 'FAILED' ? 'OCR' : 'AI_EXTRACTION');
       if (stage === 'OCR' && document.extractionStatus !== 'FAILED') {
         res.status(409).json({ error: { code: 'OCR_RETRY_NOT_ALLOWED', message: 'OCR can be retried only after an extraction failure.' } }); return;
       }
-      if (stage === 'AI_EXTRACTION' && (document.extractionStatus !== 'COMPLETED' || document.structuringStatus !== 'FAILED')) {
-        res.status(409).json({ error: { code: 'AI_RETRY_NOT_ALLOWED', message: 'AI extraction can be retried only after OCR completes and structuring fails.' } }); return;
+      if (stage === 'AI_EXTRACTION' && (document.extractionStatus !== 'COMPLETED' || !(document.structuringStatus === 'FAILED' || (document.structuringStatus === 'COMPLETED' && document.structuredResultCount === 0)))) {
+        res.status(409).json({ error: { code: 'AI_RETRY_NOT_ALLOWED', message: 'AI extraction can be retried after OCR completes when structuring fails or finds no lab results.' } }); return;
+      }
+      if (stage === 'INTERPRETATION' && (document.extractionStatus !== 'COMPLETED' || document.structuringStatus !== 'COMPLETED' || document.interpretationStatus !== 'FAILED')) {
+        res.status(409).json({ error: { code: 'INTERPRETATION_RETRY_NOT_ALLOWED', message: 'Interpretation can be retried only after extraction and structuring complete and interpretation fails.' } }); return;
       }
       const nextVersion = document.processingVersion + 1;
       const updated = await LabDocument.findOneAndUpdate(
-        { _id: document._id, clinicOrganizationId: auth.organizationId, processingVersion: document.processingVersion, ...(stage === 'OCR' ? { extractionStatus: 'FAILED' } : { extractionStatus: 'COMPLETED', structuringStatus: 'FAILED' }) },
-        { $set: { processingVersion: nextVersion, processingStage: stage, safeLastErrorCode: undefined, ...(stage === 'OCR' ? { extractionStatus: 'QUEUED', status: 'UPLOADED', extractionError: undefined, structuringStatus: 'NOT_STARTED', structuringError: undefined } : { structuringStatus: 'NOT_STARTED', structuringError: undefined }) } },
+        { _id: document._id, clinicOrganizationId: auth.organizationId, processingVersion: document.processingVersion, ...(stage === 'OCR' ? { extractionStatus: 'FAILED' } : stage === 'AI_EXTRACTION' ? { extractionStatus: 'COMPLETED', $or: [{ structuringStatus: 'FAILED' }, { structuringStatus: 'COMPLETED', structuredResultCount: 0 }] } : { extractionStatus: 'COMPLETED', structuringStatus: 'COMPLETED', interpretationStatus: 'FAILED' }) },
+        { $set: { processingVersion: nextVersion, processingStage: stage, safeLastErrorCode: undefined, ...(stage === 'OCR' ? { extractionStatus: 'QUEUED', status: 'UPLOADED', extractionError: undefined, structuringStatus: 'NOT_STARTED', structuringError: undefined } : stage === 'AI_EXTRACTION' ? { structuringStatus: 'NOT_STARTED', structuringError: undefined, interpretationStatus: 'NOT_STARTED', interpretationError: undefined } : { interpretationStatus: 'NOT_STARTED', interpretationError: undefined }) } },
         { new: true },
       );
       if (!updated) { res.status(409).json({ error: { code: 'DOCUMENT_RETRY_CONFLICT', message: 'Document processing changed. Refresh and retry if needed.' } }); return; }
       try {
         const input = { documentId: String(updated._id), organizationId: String(updated.clinicOrganizationId), patientId: String(updated.patientId), apexcareOrganizationId: String(updated.apexcareOrganizationId), processingVersion: nextVersion };
-        const jobId = stage === 'OCR' ? await scheduleLabDocumentExtraction(input) : await scheduleLabResultStructuring(input);
+        const jobId = stage === 'OCR' ? await scheduleLabDocumentExtraction(input) : stage === 'AI_EXTRACTION' ? await scheduleLabResultStructuring(input) : await scheduleLabInterpretation(input);
         res.status(202).json({ data: { documentId: String(updated._id), processingVersion: nextVersion, stage, jobId } });
       } catch {
-        await LabDocument.updateOne({ _id: updated._id, processingVersion: nextVersion }, { $set: { ...(stage === 'OCR' ? { extractionStatus: 'FAILED', extractionError: 'LAB_EXTRACTION_QUEUE_UNAVAILABLE' } : { structuringStatus: 'FAILED', structuringError: 'LAB_STRUCTURING_QUEUE_UNAVAILABLE' }), processingStage: 'FAILED', safeLastErrorCode: 'LAB_QUEUE_UNAVAILABLE' } });
+        await LabDocument.updateOne({ _id: updated._id, processingVersion: nextVersion }, { $set: { ...(stage === 'OCR' ? { extractionStatus: 'FAILED', extractionError: 'LAB_EXTRACTION_QUEUE_UNAVAILABLE' } : stage === 'AI_EXTRACTION' ? { structuringStatus: 'FAILED', structuringError: 'LAB_STRUCTURING_QUEUE_UNAVAILABLE' } : { interpretationStatus: 'FAILED', interpretationError: 'LAB_INTERPRETATION_QUEUE_UNAVAILABLE' }), processingStage: 'FAILED', safeLastErrorCode: 'LAB_QUEUE_UNAVAILABLE' } });
         res.status(503).json({ error: { code: 'LAB_QUEUE_UNAVAILABLE', message: 'Document retry could not be queued. The original file is retained; try again later.' } });
       }
     } catch (error) { next(error); }
