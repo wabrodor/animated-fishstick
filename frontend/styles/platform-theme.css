@@ -1,0 +1,23 @@
+/* Platform workspace maps its component tokens to the application-wide palette. */
+.platform-frame {
+  --pa-ink: var(--color-ink);
+  --pa-muted: var(--color-muted);
+  --pa-line: var(--color-line);
+  --pa-teal: var(--color-primary-hover);
+  --pa-bg: var(--color-page);
+}
+.platform-brand > span,
+.platform-metrics article > span i,
+.platform-status.good { color: var(--color-primary-hover); }
+.platform-brand > span,
+.platform-metrics article > span i { background: var(--color-primary-soft); }
+.platform-primary { background: var(--color-primary); border-color: var(--color-primary); }
+.platform-primary:hover { background: var(--color-primary-hover); border-color: var(--color-primary-hover); }
+.platform-status.good { background: var(--color-primary-soft); }
+.platform-status.good i { background: var(--color-primary); }
+.platform-status.bad { color: var(--color-danger); background: var(--color-danger-soft); }
+.platform-status.bad i { background: var(--color-danger); }
+.platform-error { color: var(--color-danger); background: var(--color-danger-soft); }
+.platform-field input:focus, .platform-field select:focus, .platform-field textarea:focus,
+.platform-table-tools label:focus-within { outline: 3px solid var(--color-focus); border-color: var(--color-primary); }
+.platform-table-tools select { width: 100%; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--color-ink); font: inherit; font-size: 12px; }

@@ -5,7 +5,7 @@ describe('condition-keyed OPD protocol registry', () => {
   it('keeps the supplied hypertension protocol inactive until medical-director approval', () => {
     expect(getOpdProtocol('hypertension')).toMatchObject({
       protocolId: 'APEX_HTN_OPD_ADULT',
-      version: '1.0.0',
+      version: '1.1',
       status: 'DISABLED_PENDING_CLINICAL_APPROVAL',
     });
   });

@@ -3,6 +3,7 @@
 import React from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
+import { logoutSession } from '@/lib/auth-session';
 import { Activity, CalendarDays, CheckCircle2, Home, LogOut, Pill, UserRound } from 'lucide-react';
 
 const links = [
@@ -15,9 +16,8 @@ const links = [
 export function PatientShell({ children, title, subtitle }: { children: React.ReactNode; title: string; subtitle?: string }) {
   const pathname = usePathname();
   const router = useRouter();
-  function logout() {
-    localStorage.removeItem('apexcare_token');
-    localStorage.removeItem('apexcare_user');
+  async function logout() {
+    await logoutSession();
     router.replace('/patient/login');
   }
   return <>

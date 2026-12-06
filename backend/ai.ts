@@ -53,11 +53,7 @@ export async function buildHypertensionProgressSummary(organizationId: string, p
   const completionRate = tasks.length ? Math.round((completed / tasks.length) * 100) : 0;
 
   const observations: string[] = [];
-  if (latest && (latest.systolic >= 140 || latest.diastolic >= 90)) observations.push('Latest recorded blood pressure is above the commonly used clinic threshold of 140/90 mmHg; clinician review is required.');
-  if (average && (average.systolic >= 140 || average.diastolic >= 90)) observations.push('The average of the five most recent blood-pressure readings remains above 140/90 mmHg.');
   if (overdue > 0) observations.push(`${overdue} care task${overdue === 1 ? '' : 's'} ${overdue === 1 ? 'is' : 'are'} overdue or still pending after the due time.`);
-  if (weightChangeKg !== null && weightChangeKg < -2) observations.push(`Recorded weight has decreased by ${Math.abs(weightChangeKg)} kg across the available readings.`);
-  if (weightChangeKg !== null && weightChangeKg > 2) observations.push(`Recorded weight has increased by ${weightChangeKg} kg across the available readings.`);
   if (!activePlan) observations.push('No active hypertension care plan was found.');
 
   const generatedText = env.AI_ENABLED
@@ -75,7 +71,9 @@ export async function buildHypertensionProgressSummary(organizationId: string, p
     careTasks: { total: tasks.length, completed, overdue, completionRate },
     opdVisits: visits.length,
     observations,
-    clinicianReviewRequired: Boolean(latest && (latest.systolic >= 140 || latest.diastolic >= 90)) || overdue > 0 || !activePlan,
+    // Blood-pressure and weight values are displayed as measured facts. This
+    // summary must not apply unconfigured clinical thresholds or escalation rules.
+    clinicianReviewRequired: overdue > 0 || !activePlan,
     ai: { enabled: Boolean(generatedText), provider: generatedText ? env.AI_PROVIDER : null, generatedText },
   };
 }
@@ -89,7 +87,7 @@ async function generateAiNarrative(input: Record<string, unknown>): Promise<stri
       model: env.AI_MODEL,
       temperature: 0.1,
       messages: [
-        { role: 'system', content: 'You are a clinical documentation assistant. Summarize structured hypertension follow-up data for a licensed clinician. Do not diagnose, prescribe, change medication, or invent missing facts. Clearly label uncertainty and advise clinician review when appropriate. Keep the summary concise.' },
+        { role: 'system', content: 'You are a clinical documentation assistant. Summarize structured hypertension follow-up data for a licensed clinician using only supplied facts. Report blood-pressure and weight values descriptively; do not compare them with thresholds, label them normal or abnormal, infer urgency, or create escalation rules. No clinic-approved threshold is supplied. Do not diagnose, prescribe, change medication, infer a cause, or invent missing facts. Keep the summary concise.' },
         { role: 'user', content: JSON.stringify(input) },
       ],
     }),

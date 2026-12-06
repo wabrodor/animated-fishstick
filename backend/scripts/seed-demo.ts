@@ -208,7 +208,7 @@ async function main() {
   const dietitian = await createUser(apex._id, 'Dr. Neha Varma — Dietitian', DEMO_EMAILS.dietitian, DEMO_PASSWORDS.dietitian, ['APEXCARE_DIETITIAN']);
   const specialist = await createUser(apex._id, 'Dr. Rahul Iyer — Specialist', DEMO_EMAILS.specialist, DEMO_PASSWORDS.specialist, ['APEXCARE_SPECIALIST']);
   const apexDoctor = await createUser(apex._id, 'Dr. Arjun Rao — ApexCare Doctor', DEMO_EMAILS.apexDoctor, DEMO_PASSWORDS.apexDoctor, ['APEXCARE_DOCTOR']);
-  await createUser(apex._id, 'ApexCare Superadmin (Demo)', DEMO_EMAILS.platformAdmin, DEMO_PASSWORDS.platformAdmin, ['PLATFORM_ADMIN']);
+  await createUser(apex._id, 'Super Admin (Demo)', DEMO_EMAILS.platformAdmin, DEMO_PASSWORDS.platformAdmin, ['PLATFORM_ADMIN']);
 
   const patient1 = await Patient.create({
     organizationId: clinic._id,

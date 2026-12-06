@@ -63,7 +63,7 @@ protectedRouter.get('/appointments/today', requireRoles('CLINICIAN'), async (req
   } catch (error) { next(error); }
 });
 
-protectedRouter.post('/patients/:patientId/appointments', requireRoles('CLINIC_ADMIN', 'CLINIC_COORDINATOR'), async (req: Request, res, next) => {
+protectedRouter.post('/patients/:patientId/appointments', requireRoles('CLINIC_ADMIN', 'CLINIC_COORDINATOR', 'CLINICIAN'), async (req: Request, res, next) => {
   try {
     const auth = authContext(req);
     const patientId = routeParam(req.params.patientId, 'patientId');

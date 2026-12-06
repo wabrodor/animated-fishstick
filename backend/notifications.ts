@@ -24,6 +24,48 @@ async function resolveRecipients(event: NotificationEvent): Promise<{ userId: st
     case 'PATIENT_REFERRAL_CREATED':
       return (await User.find({ organizationId: event.organizationId, status: 'ACTIVE', roles: 'CLINIC_COORDINATOR' }).select('_id').lean())
         .map((u) => ({ userId: String(u._id), template: { ...common, title: 'New patient ready for enrollment', body: `${patientName} was referred by the clinician and is waiting for coordinator enrollment.`, href: '/care-queue', priority: 'HIGH' as const } }));
+    case 'APEXCARE_PATIENT_ENROLLED': {
+      const staff = await User.find({ organizationId: event.organizationId, status: 'ACTIVE', roles: { $in: ['APEXCARE_COORDINATOR', 'APEXCARE_DIETITIAN'] } }).select('_id roles').lean();
+      return staff.map((user) => ({
+        userId: String(user._id),
+        template: user.roles.includes('APEXCARE_COORDINATOR')
+          ? { title: 'Patient enrolled in ApexCare', body: `${patientName} is ready for coordinator contact and general history intake.`, href: '/apex/queue', priority: 'HIGH' as const }
+          : { title: 'New ApexCare nutrition handoff', body: `${patientName} is enrolled and ready for dietitian assessment.`, href: '/apex/dietitian', priority: 'MEDIUM' as const },
+      }));
+    }
+    case 'CARE_PLAN_DRAFT_REJECTED':
+      return p.recipientUserId ? [{ userId: String(p.recipientUserId), template: {
+        title: 'Care plan returned for revision',
+        body: `${patientName}'s care-plan draft was returned by the clinician: ${String(p.reason ?? 'Please review the intake.')}`.slice(0, 500),
+        href: String(p.href ?? '/apex/queue'),
+        priority: 'HIGH',
+      } }] : [];
+    case 'CARE_PLAN_DRAFT_READY':
+      return p.recipientUserId ? [{ userId: String(p.recipientUserId), template: {
+        title: 'Care-plan draft ready for review',
+        body: `${patientName}'s ApexCare care-plan draft is ready for clinician review.`,
+        href: String(p.href ?? '/patients'),
+        priority: 'HIGH',
+      } }] : [];
+    case 'APEXCARE_SERVICE_CASE_REQUESTED':
+      return (await User.find({ organizationId: event.organizationId, status: 'ACTIVE', roles: 'APEXCARE_COORDINATOR' }).select('_id').lean())
+        .map((user) => ({ userId: String(user._id), template: { title: 'Clinician requested ApexCare support', body: `${patientName} has a dietitian referral waiting for assignment.`, href: '/apex/services', priority: 'HIGH' as const } }));
+    case 'APEXCARE_SERVICE_CASE_ASSIGNED':
+      return p.recipientUserId ? [{ userId: String(p.recipientUserId), template: { title: 'New clinician dietitian referral', body: `${patientName} was referred for dietitian support: ${String(p.reason ?? 'See service case for details.')}`.slice(0, 500), href: '/apex/services', priority: 'HIGH' } }] : [];
+    case 'APEXCARE_SERVICE_CASE_COMPLETED':
+      return p.recipientUserId ? [{ userId: String(p.recipientUserId), template: { title: 'Dietitian referral completed', body: `${patientName}'s dietitian referral is complete. The nutrition plan is available in Patient 360.`, href: `/patients/${String(p.patientId)}?section=care`, priority: 'MEDIUM' } }] : [];
+    case 'APEXCARE_EXPERT_OPINION_REQUESTED':
+      return (await User.find({ organizationId: event.organizationId, status: 'ACTIVE', roles: 'APEXCARE_COORDINATOR' }).select('_id').lean())
+        .map((user) => ({ userId: String(user._id), template: { title: 'Lab expert opinion requested', body: `${patientName} has a lab report waiting for ApexCare review.`, href: '/apex/queue', priority: 'HIGH' as const } }));
+    case 'APEXCARE_EXPERT_OPINION_RETURNED':
+      return p.recipientUserId ? [{ userId: String(p.recipientUserId), template: { title: 'ApexCare opinion returned', body: `${patientName}'s lab opinion is ready for clinician review.`, href: `/patients/${String(p.patientId)}?section=labs`, priority: 'HIGH' } }] : [];
+    case 'NUTRITION_PLAN_REVIEW_DUE':
+      return p.recipientUserId ? [{ userId: String(p.recipientUserId), template: {
+        title: 'Nutrition plan review due',
+        body: `${patientName}'s 90-day nutrition review is due.`,
+        href: '/apex/dietitian',
+        priority: 'MEDIUM',
+      } }] : [];
     case 'PRESCRIPTION_UPLOADED':
       return p.clinicianId ? [{ userId: String(p.clinicianId), template: { title: 'Prescription uploaded', body: `${patientName}'s prescription is ready for OCR review and clinical verification.`, href: `/patients/${String(p.patientId)}`, priority: 'HIGH' } }] : [];
     case 'PRESCRIPTION_OCR_COMPLETED':
@@ -37,9 +79,15 @@ async function resolveRecipients(event: NotificationEvent): Promise<{ userId: st
       return (await User.find({ organizationId: event.organizationId, status: 'ACTIVE', roles: 'CLINIC_COORDINATOR' }).select('_id').lean())
         .map((u) => ({ userId: String(u._id), template: { title: 'Patient review due', body: `${patientName} has a care-plan review ready for coordinator follow-up.`, href: '/reviews', priority: 'HIGH' } }));
     case 'CLINICAL_SIGNAL_ACTION_REQUIRED': {
-      const patient = await Patient.findOne({ _id: String(p.patientId), organizationId: event.organizationId }).select('assignedClinicianId').lean();
-      return patient?.assignedClinicianId ? [{ userId: String(patient.assignedClinicianId), template: { title: 'Clinical action required', body: `${patientName} has a clinical signal requiring review.`, href: '/clinical-inbox', priority: 'HIGH' } }] : [];
+      return (await User.find({ organizationId: event.organizationId, status: 'ACTIVE', roles: 'CLINIC_COORDINATOR' }).select('_id').lean())
+        .map((user) => ({ userId: String(user._id), template: { title: 'Patient follow-up requested', body: `Please contact ${patientName} about a clinician-referred clinical signal.`, href: '/care-queue?filter=CARE_TASKS', priority: 'HIGH' as const } }));
     }
+    case 'OPD_TRIAGE_ACTION_REQUIRED': {
+      const patient = await Patient.findOne({ _id: String(p.patientId), organizationId: event.organizationId }).select('assignedClinicianId').lean();
+      return patient?.assignedClinicianId ? [{ userId: String(patient.assignedClinicianId), template: { title: `Urgent OPD triage: ${String(p.triageLevel ?? 'review')}`, body: `${patientName} has an OPD triage result requiring prompt clinician acknowledgement.`, href: `/patients/${String(p.patientId)}?section=opd`, priority: 'HIGH' } }] : [];
+    }
+    case 'OPD_TRIAGE_BACKUP_ESCALATION':
+      return p.recipientUserId ? [{ userId: String(p.recipientUserId), template: { title: 'Unacknowledged urgent OPD triage', body: `${patientName} has an urgent OPD triage awaiting acknowledgement after the configured clinic response window.`, href: `/patients/${String(p.patientId)}?section=opd`, priority: 'HIGH' } }] : [];
     case 'COORDINATOR_ESCALATION_OPENED':
       return (await User.find({ organizationId: event.organizationId, status: 'ACTIVE', roles: 'CLINIC_COORDINATOR' }).select('_id').lean())
         .map((u) => ({ userId: String(u._id), template: { title: 'Coordinator escalation opened', body: `${patientName} has an operational escalation requiring attention.`, href: '/care-queue', priority: 'HIGH' } }));

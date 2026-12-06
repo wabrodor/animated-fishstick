@@ -232,6 +232,14 @@ export const vitalRecordSchema = z.object({
     diastolic: z.coerce.number().min(20).max(200),
     unit: z.enum(['MMHG']).default('MMHG'),
     pulse: z.coerce.number().min(20).max(250).optional(),
+    readingKind: z.enum(['SCREENING', 'STANDARDIZED_REPEAT']).optional(),
+    sequence: z.coerce.number().int().min(1).max(3).optional(),
+    arm: z.enum(['LEFT', 'RIGHT', 'NOT_RECORDED']).optional(),
+    position: z.enum(['SEATED', 'SUPINE', 'STANDING', 'OTHER', 'UNKNOWN']).optional(),
+    cuffSize: z.string().trim().max(80).optional(),
+    deviceIdentifier: z.string().trim().max(120).optional(),
+    deviceType: z.string().trim().max(120).optional(),
+    quality: z.enum(['VALID', 'QUESTIONABLE', 'INVALID']).default('VALID'),
   }).optional(),
   bloodSugar: z.object({
     value: z.coerce.number().min(10).max(1000),
@@ -246,8 +254,76 @@ export const vitalRecordSchema = z.object({
   message: 'At least one vital or symptom is required.',
 });
 
+const opdScreenAnswerSchema = z.enum(['YES', 'NO', 'UNKNOWN']).default('UNKNOWN');
+const opdBpMeasurementSchema = z.object({
+  recordedAt: z.coerce.date().default(() => new Date()),
+  systolic: z.coerce.number().min(40).max(300),
+  diastolic: z.coerce.number().min(20).max(200),
+  pulse: z.coerce.number().min(20).max(250).optional(),
+  arm: z.enum(['LEFT', 'RIGHT', 'NOT_RECORDED']).default('NOT_RECORDED'),
+  position: z.enum(['SEATED', 'SUPINE', 'STANDING', 'OTHER', 'UNKNOWN']).default('UNKNOWN'),
+  cuffSize: z.string().trim().max(80).optional(),
+  deviceIdentifier: z.string().trim().max(120).optional(),
+  deviceType: z.string().trim().max(120).optional(),
+  quality: z.enum(['VALID', 'QUESTIONABLE', 'INVALID']).default('VALID'),
+  contextNotes: z.string().trim().max(500).optional(),
+}).refine((reading) => reading.systolic > reading.diastolic, 'Systolic pressure must be greater than diastolic pressure.');
+
+export const opdTriageIntakeSchema = z.object({
+  pregnancyStatus: z.enum(['NO', 'YES', 'POSSIBLE', 'UNKNOWN']).default('UNKNOWN'),
+  postpartumWithinSixWeeks: z.enum(['NO', 'YES', 'UNKNOWN']).default('UNKNOWN'),
+  emergencyScreen: z.object({
+    focalNeurologicalDeficit: opdScreenAnswerSchema,
+    alteredConsciousness: opdScreenAnswerSchema,
+    seizure: opdScreenAnswerSchema,
+    suddenSevereHeadache: opdScreenAnswerSchema,
+    acuteVisualLoss: opdScreenAnswerSchema,
+    chestPain: opdScreenAnswerSchema,
+    severeBreathlessness: opdScreenAnswerSchema,
+    aorticSyndromeConcern: opdScreenAnswerSchema,
+    syncopeOrInstability: opdScreenAnswerSchema,
+  }).default({}),
+  nonRedSymptoms: z.object({
+    isolatedHeadache: opdScreenAnswerSchema,
+    nosebleed: opdScreenAnswerSchema,
+    anxietyPanic: opdScreenAnswerSchema,
+    dizziness: opdScreenAnswerSchema,
+    palpitations: opdScreenAnswerSchema,
+    mildBreathlessness: opdScreenAnswerSchema,
+  }).default({}),
+  screeningReadings: z.array(opdBpMeasurementSchema).max(2).default([]),
+  repeatReadings: z.array(opdBpMeasurementSchema).max(3).default([]),
+  measurementQuestionableReason: z.enum(['DEVICE_ERROR', 'INCORRECT_CUFF', 'ARRHYTHMIA', 'UNABLE_TO_FOLLOW_PROCEDURE', 'OTHER']).optional(),
+  measurementQuestionableNotes: z.string().trim().max(500).optional(),
+  medicationContext: z.object({
+    currentListConfirmed: opdScreenAnswerSchema,
+    lastDoseAt: z.coerce.date().optional(),
+    missedDoses: opdScreenAnswerSchema,
+    recentTreatmentChange: opdScreenAnswerSchema,
+    suspectedAdverseEffect: opdScreenAnswerSchema,
+    notes: z.string().trim().max(1000).optional(),
+  }).default({}),
+  relevantHistory: z.object({
+    coronaryDisease: opdScreenAnswerSchema,
+    priorMi: opdScreenAnswerSchema,
+    strokeOrTia: opdScreenAnswerSchema,
+    heartFailure: opdScreenAnswerSchema,
+    peripheralArterialDisease: opdScreenAnswerSchema,
+    aorticDisease: opdScreenAnswerSchema,
+    chronicKidneyDisease: opdScreenAnswerSchema,
+    proteinuria: opdScreenAnswerSchema,
+    diabetes: opdScreenAnswerSchema,
+    priorHypertensiveEmergency: opdScreenAnswerSchema,
+    recentBpAdmission: opdScreenAnswerSchema,
+    resistantHypertension: opdScreenAnswerSchema,
+    frailtyOrFalls: opdScreenAnswerSchema,
+    posturalDizziness: opdScreenAnswerSchema,
+  }).default({}),
+});
+
 export const opdVisitSchema = z.object({
   visitAt: z.coerce.date().default(() => new Date()),
+  appointmentId: objectIdSchema.optional(),
   clinicianId: objectIdSchema.optional(),
   reason: z.string().trim().min(1).max(500).optional(),
   onset: z.string().trim().max(200).optional(),
@@ -256,16 +332,44 @@ export const opdVisitSchema = z.object({
   planAdjustment: z.string().trim().max(5000).optional(),
   carePlanId: objectIdSchema.optional(),
   vitals: vitalRecordSchema.optional(),
+  triageIntake: opdTriageIntakeSchema.optional(),
 });
 
 export const opdVisitCompletionSchema = z.object({
   assessment: z.string().trim().min(1).max(5000),
   outcome: z.enum(['NO_PLAN_CHANGE', 'PLAN_UPDATE_REQUIRED']),
   planAdjustment: z.string().trim().max(5000).optional(),
+  clinicianSuspectsAcuteOrganInjury: z.enum(['YES', 'NO', 'UNKNOWN']).optional(),
+  clinicianSignificantRise: z.boolean().optional(),
+  clinicianApprovedPriorityModifier: z.boolean().optional(),
+  clinicianPriorityReason: z.string().trim().max(1000).optional(),
+  disposition: z.enum(['NO_CHRONIC_PLAN_CHANGE', 'REQUEST_CARE_PLAN_REVISION', 'REFER_OR_TRANSFER']).optional(),
+  referralDestination: z.string().trim().max(240).optional(),
+  referralMethod: z.string().trim().max(120).optional(),
+  receivingFacilityContact: z.string().trim().max(240).optional(),
+  handoverAt: z.coerce.date().optional(),
 }).superRefine((value, context) => {
   if (value.outcome === 'PLAN_UPDATE_REQUIRED' && !value.planAdjustment?.trim()) {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ['planAdjustment'], message: 'Record the clinician-confirmed care-plan change.' });
   }
+  if (value.clinicianApprovedPriorityModifier && !value.clinicianPriorityReason?.trim()) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ['clinicianPriorityReason'], message: 'Record the clinician-approved priority reason.' });
+  }
+  if (value.disposition === 'REFER_OR_TRANSFER' && !value.referralDestination?.trim()) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ['referralDestination'], message: 'Record the referral or transfer destination.' });
+  }
+});
+
+export const opdTriageAcknowledgeSchema = z.object({ comment: z.string().trim().max(500).optional() });
+export const opdTriageOverrideSchema = z.object({
+  triageLevel: z.enum(['RED', 'ORANGE', 'YELLOW', 'BLUE', 'GREEN', 'NEEDS_CLINICIAN_REVIEW']),
+  reason: z.string().trim().min(1).max(1000),
+});
+
+export const opdRoutingConfigSchema = z.object({
+  backupClinicianId: objectIdSchema,
+  redAcknowledgementTimeoutSeconds: z.number().int().positive().max(86400),
+  orangeAcknowledgementTimeoutSeconds: z.number().int().positive().max(86400),
 });
 
 export const carePlanAdjustmentSchema = z.object({
@@ -284,6 +388,7 @@ export const taskCompleteSchema = z.object({
 export const serviceCaseSchema = z.object({
   service: z.enum(['DIETITIAN', 'ENDOCRINOLOGY']),
   reason: z.string().trim().max(1000).refine((value) => value.length > 0, { message: 'Reason is required.' }),
+  sourceOpdVisitId: objectIdSchema.optional(),
 });
 
 export const serviceCaseQuerySchema = z.object({

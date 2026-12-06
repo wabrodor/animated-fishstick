@@ -1,4 +1,5 @@
-import type { CarePlan, CareQueue, CareQueueTask, Diagnosis, Me, OpdVisit, Patient, ServiceCase, VitalRecord, VisitAssist, VisitReview, VisitReviewAnswer, CreatePatientInput, NewDiagnosisQueueItem, ClinicalSignal, SubscriptionSummary, ClinicTeamMember, ApexCareReferral, ApexCareEnrollment, DietitianServiceCase, CoordinatorReview, PatientReviewAnswer, ApexCareCoordinatorCallOutcome, ApexCareGeneralHistory, ApexCareGeneralHistoryPatientSnapshot, SaveApexCareGeneralHistoryInput } from '@/types/api';
+import type { CarePlan, CareQueue, CareQueueTask, Diagnosis, Me, OpdVisit, Patient, ServiceCase, VitalRecord, VisitAssist, VisitReview, VisitReviewAnswer, CreatePatientInput, NewDiagnosisQueueItem, ClinicalSignal, SubscriptionSummary, ClinicTeamMember, ApexCareReferral, ApexCareEnrollment, DietitianServiceCase, CoordinatorReview, PatientReviewAnswer, ApexCareCoordinatorCallOutcome, ApexCareGeneralHistory, ApexCareGeneralHistoryPatientSnapshot, SaveApexCareGeneralHistoryInput, ApexCareDietitianOverview, ApexCareActiveNutritionPlanPage } from '@/types/api';
+import { getAccessToken, refreshAccessToken, setAccessToken } from '@/lib/auth-session';
 
 export const API = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api/v1').replace(/\/$/, '');
 export const SOCKET_URL = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api/v1').replace(/\/api\/v1\/?$/, '');
@@ -44,74 +45,60 @@ async function wait<T>(value: T, delay = 150) {
   return value;
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+function isPublicAuthPath(path: string) { return path.startsWith('/auth/login') || path.startsWith('/auth/register-organization'); }
+function canReplay(init?: RequestInit) {
+  if (!init?.body) return true;
+  return typeof ReadableStream === 'undefined' || !(init.body instanceof ReadableStream);
+}
+async function fetchOnce(path: string, init: RequestInit | undefined, token?: string) {
+  const headers = new Headers(init?.headers);
+  if (init?.body && typeof init.body === 'string' && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
+  if (token) headers.set('Authorization', `Bearer ${token}`);
+  else headers.delete('Authorization');
+  return fetch(`${API}${path}`, { ...init, headers, credentials: 'include' });
+}
+
+export async function authenticatedFetch(path: string, init?: RequestInit): Promise<Response> {
+  if (isPublicAuthPath(path)) return fetchOnce(path, init);
+  let token = getAccessToken();
+  if (!token) token = await refreshAccessToken();
+  let response = await fetchOnce(path, init, token);
+  if (response.status !== 401 || !canReplay(init) || init?.method?.toUpperCase() === 'GET' && path.startsWith('/auth/')) return response;
+  const authError = await response.clone().json().catch(() => ({}));
+  if (!['AUTH_INVALID', 'AUTH_REQUIRED'].includes(authError?.error?.code)) return response;
+  token = await refreshAccessToken();
+  response = await fetchOnce(path, init, token);
+  return response;
+}
+
+export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const isMutation = Boolean(init?.method && !['GET', 'HEAD', 'OPTIONS'].includes(init.method.toUpperCase()));
   const notify = (ok: boolean) => { if (isMutation && typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('apexcare:feedback', { detail: { ok } })); };
-  const token =
-    typeof window !== 'undefined'
-      ? localStorage.getItem('apexcare_token')
-      : null;
-
   let response: Response;
-
-  try {
-    response = await fetch(`${API}${path}`, {
-      ...init,
-      headers: {
-        'Content-Type': 'application/json',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        ...(init?.headers || {}),
-      },
-    });
-  } catch {
+  try { response = await authenticatedFetch(path, init); }
+  catch (cause) {
     notify(false);
-    const error = new Error(
-      'Unable to connect to the ApexCare server. Please try again after sometime.'
-    ) as Error & {
-      code?: string;
-      status?: number;
-    };
-
-    error.code = 'API_UNAVAILABLE';
-    error.status = 0;
-
-    throw error;
+    if ((cause as { code?: string })?.code) throw cause;
+    const error = new Error('Unable to connect to the ApexCare server. Please try again after sometime.') as Error & { code?: string; status?: number };
+    error.code = 'API_UNAVAILABLE'; error.status = 0; throw error;
   }
-
   const body = await response.json().catch(() => ({}));
-
   if (!response.ok) {
     notify(false);
     const error = body?.error;
-
-    if (
-      typeof window !== 'undefined' &&
-      error?.code === 'PASSWORD_CHANGE_REQUIRED'
-    ) {
-      window.location.replace('/account/password');
-      throw new Error('PASSWORD_CHANGE_REQUIRED');
-    }
-
-    const err = new Error(
-      error?.message || 'Request failed.'
-    ) as Error & {
-      code?: string;
-      status?: number;
-    };
-
-    err.code = error?.code;
-    err.status = response.status;
-
-    throw err;
+    if (typeof window !== 'undefined' && error?.code === 'PASSWORD_CHANGE_REQUIRED') { window.location.replace('/account/password'); throw new Error('PASSWORD_CHANGE_REQUIRED'); }
+    const err = new Error(error?.message || 'Request failed.') as Error & { code?: string; status?: number };
+    err.code = error?.code; err.status = response.status; throw err;
   }
-
   notify(true);
   return body.data as T;
 }
 
 export async function login(email: string, password: string) {
-  if (MOCK) return wait({ accessToken: 'demo-token', user: { id: 'demo', name: 'Dr. Maya Nair', email, roles: ['CLINICIAN'], organizationId: 'demo-org', mustChangePassword: false } satisfies Me & { organizationId: string; mustChangePassword?: boolean } });
-  return request<{ accessToken: string; user: Me }>('/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) });
+  if (MOCK) { const result = await wait({ accessToken: 'demo-token', user: { id: 'demo', name: 'Dr. Maya Nair', email, roles: ['CLINICIAN'], organizationId: 'demo-org', mustChangePassword: false } satisfies Me & { organizationId: string; mustChangePassword?: boolean } }); setAccessToken(result.accessToken); return result; }
+  const result = await request<{ accessToken: string; user: Me }>('/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) });
+  setAccessToken(result.accessToken);
+  return result;
 }
 
 export async function updateEnrollmentProfile(patientId: string, input: { phone: string; dateOfBirth: string; whatsapp?: string; preferredLanguage?: string; preferredContactChannel?: 'PHONE' | 'SMS' | 'WHATSAPP' | 'APP' }) {
@@ -190,8 +177,21 @@ export async function apexCoordinatorQueue() {
   return request<ApexCareEnrollment[]>('/apexcare/coordinator-queue');
 }
 
+export async function reviseReturnedCarePlan(enrollmentId: string, draftId: string, input: Record<string, unknown>) {
+  return request<{ status: string; jobId: string }>(`/apexcare/enrollments/${encodeURIComponent(enrollmentId)}/care-plan-drafts/${encodeURIComponent(draftId)}/revise`, { method: 'POST', body: JSON.stringify(input) });
+}
+
 export async function apexDietitianQueue() {
   return request<ApexCareEnrollment[]>('/apexcare/dietitian-queue');
+}
+
+export async function apexDietitianOverview() {
+  return request<ApexCareDietitianOverview>('/apexcare/dietitian-overview');
+}
+
+export async function searchApexDietitianActivePlans(search: string, page = 1, limit = 20) {
+  const params = new URLSearchParams({ search, page: String(page), limit: String(limit) });
+  return request<ApexCareActiveNutritionPlanPage>(`/apexcare/dietitian-active-plans?${params.toString()}`);
 }
 
 export async function apexCarePlanFallbackQueue() {
@@ -219,9 +219,7 @@ export async function decideApexClinicalReview(caseId: string, input: { decision
 }
 
 export async function fetchApexCarePrescriptionImage(patientId: string, documentId: string): Promise<Blob> {
-  const token = typeof window !== 'undefined' ? localStorage.getItem('apexcare_token') : null;
-  const response = await fetch(`${API}/apexcare/patients/${encodeURIComponent(patientId)}/prescription-documents/${encodeURIComponent(documentId)}/image`, {
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  const response = await authenticatedFetch(`/apexcare/patients/${encodeURIComponent(patientId)}/prescription-documents/${encodeURIComponent(documentId)}/image`, {
     cache: 'no-store',
   });
   if (!response.ok) {
@@ -233,14 +231,13 @@ export async function fetchApexCarePrescriptionImage(patientId: string, document
 
 export async function submitDietitianAssessment(
   patientId: string,
-  input: { remarks: string; assessmentData?: Record<string, unknown> },
+  input: { remarks: string; assessmentData?: Record<string, unknown>; reviewReason?: 'ROUTINE_90_DAY' | 'CLINICIAN_REFERRAL'; referralCaseId?: string },
 ) {
   return request<{
     assessment: { _id: string; remarks: string; assessmentData?: Record<string, unknown> };
-    carePlanGenerationStatus: string;
-    jobId?: string | null;
-    carePlanDraftId?: string;
-  }>(`/apexcare/patients/${encodeURIComponent(patientId)}/dietitian-assessment`, {
+    nutritionPlan: import('@/types/api').NutritionPlan;
+    carePlanAttached: boolean;
+  }>(`/apexcare/patients/${encodeURIComponent(patientId)}/nutrition-plan`, {
     method: 'POST', body: JSON.stringify(input),
   });
 }
@@ -435,17 +432,48 @@ export async function opd(id: string) {
   return request<OpdVisit[]>(`/patients/${encodeURIComponent(id)}/opd-visits`);
 }
 
-export async function createOpdVisit(patientId: string, input: { reason: string; onset?: string; symptoms?: string[]; vitals?: { source: 'OPD'; recordedAt: string; bloodPressure?: { systolic: number; diastolic: number; pulse?: number; unit: 'MMHG' }; measurementContext?: string } }) {
+export async function opdTriageStatus() {
+  if (MOCK) return { enabled: false, configured: false, protocolId: 'APEX_HTN_OPD_ADULT', protocolVersion: '1.1' };
+  return request<{ enabled: boolean; configured: boolean; protocolId: string; protocolVersion: string }>('/opd-triage/status');
+}
+
+export type OpdRoutingConfig = {
+  backupClinicianId: string;
+  redAcknowledgementTimeoutSeconds: number;
+  orangeAcknowledgementTimeoutSeconds: number;
+};
+
+export async function opdTriageRouting() {
+  return request<OpdRoutingConfig>('/opd-triage/routing');
+}
+
+export async function updateOpdTriageRouting(input: OpdRoutingConfig) {
+  return request<{ configured: boolean; protocolId: string; protocolVersion: string; approvalReferencePresent: boolean }>('/opd-triage/routing', { method: 'PATCH', body: JSON.stringify(input) });
+}
+
+export async function acknowledgeOpdTriage(patientId: string, visitId: string) {
+  return request(`/patients/${encodeURIComponent(patientId)}/opd-visits/${encodeURIComponent(visitId)}/triage/acknowledge`, { method: 'PATCH', body: JSON.stringify({}) });
+}
+
+export async function overrideOpdTriage(patientId: string, visitId: string, triageLevel: string, reason: string) {
+  return request(`/patients/${encodeURIComponent(patientId)}/opd-visits/${encodeURIComponent(visitId)}/triage/override`, { method: 'PATCH', body: JSON.stringify({ triageLevel, reason }) });
+}
+
+export async function createOpdVisit(patientId: string, input: { reason: string; appointmentId?: string; onset?: string; symptoms?: string[]; vitals?: { source: 'OPD'; recordedAt: string; bloodPressure?: { systolic: number; diastolic: number; pulse?: number; unit: 'MMHG' }; measurementContext?: string }; triageIntake?: Record<string, unknown> }) {
   return request<{ _id: string; status: string }>(`/patients/${encodeURIComponent(patientId)}/opd-visits`, { method: 'POST', body: JSON.stringify(input) });
 }
 
-export async function completeOpdVisit(patientId: string, visitId: string, input: { assessment: string; outcome: 'NO_PLAN_CHANGE' | 'PLAN_UPDATE_REQUIRED'; planAdjustment?: string }) {
+export async function completeOpdVisit(patientId: string, visitId: string, input: { assessment: string; outcome: 'NO_PLAN_CHANGE' | 'PLAN_UPDATE_REQUIRED'; planAdjustment?: string; clinicianSuspectsAcuteOrganInjury?: 'YES' | 'NO' | 'UNKNOWN'; clinicianSignificantRise?: boolean; clinicianApprovedPriorityModifier?: boolean; clinicianPriorityReason?: string; disposition?: 'NO_CHRONIC_PLAN_CHANGE' | 'REQUEST_CARE_PLAN_REVISION' | 'REFER_OR_TRANSFER'; referralDestination?: string; referralMethod?: string; receivingFacilityContact?: string; handoverAt?: string }) {
   return request(`/patients/${encodeURIComponent(patientId)}/opd-visits/${encodeURIComponent(visitId)}/complete`, { method: 'PATCH', body: JSON.stringify(input) });
 }
 
 export async function patientCases(id: string) {
   if (MOCK) return wait(mockCases);
   return request<ServiceCase[]>(`/patients/${encodeURIComponent(id)}/service-cases`);
+}
+
+export async function createPatientServiceCase(patientId: string, input: { service: 'DIETITIAN' | 'ENDOCRINOLOGY'; reason: string; sourceOpdVisitId?: string }) {
+  return request<import('@/types/api').ServiceCase>(`/patients/${encodeURIComponent(patientId)}/service-cases`, { method: 'POST', body: JSON.stringify(input) });
 }
 
 export async function coordinatorReviews(status: 'OPEN' | 'IN_PROGRESS' | 'COMPLETED' = 'OPEN') {
@@ -497,6 +525,26 @@ export async function queue() {
   return request<CareQueue>('/care-queue');
 }
 
+export type CarePlanCallback = {
+  _id: string;
+  patientId: string;
+  status: string;
+  reviewCallbackStatus: 'OPEN' | 'RETRY' | 'ESCALATED' | 'CLOSED';
+  reviewCallbackCreatedAt?: string;
+  reviewCallbackAttempts: Array<{ attemptedAt: string; outcome: string; nextAction: string; nextActionDueAt?: string; notes?: string }>;
+  clinicianReviewDueAt?: string;
+  patient: { _id: string; name: { first: string; last?: string }; medicalRecordNumber?: string };
+};
+
+export async function carePlanCallbacks() {
+  if (MOCK) return wait<CarePlanCallback[]>([]);
+  return request<CarePlanCallback[]>('/coordinator/care-plan-callbacks');
+}
+
+export async function recordCarePlanCallback(draftId: string, input: { outcome: 'REACHED' | 'NO_ANSWER' | 'LEFT_MESSAGE' | 'RETRY_SCHEDULED' | 'ESCALATED'; nextAction: string; notes?: string; nextActionDueAt?: string }) {
+  return request<CarePlanCallback>(`/coordinator/care-plan-callbacks/${encodeURIComponent(draftId)}/attempts`, { method: 'POST', body: JSON.stringify(input) });
+}
+
 export async function completeCoordinatorTask(taskId: string) {
   if (MOCK) return wait<CareQueueTask>({
     _id: taskId, patientId: mockPatient._id, carePlanId: mockPlan._id, type: 'FOLLOW_UP', title: 'Coordinator follow-up',
@@ -540,6 +588,11 @@ export async function drafts(id: string) {
   return request<Array<Record<string, unknown>>>(`/patients/${encodeURIComponent(id)}/hypertension/care-plan-drafts`);
 }
 
+export async function carePlanHistory(id: string) {
+  if (MOCK) return wait({ drafts: [], plans: [], previousVersions: [] });
+  return request<{ drafts: Array<Record<string, unknown>>; plans: import('@/types/api').CarePlan[]; previousVersions: Array<Record<string, unknown>> }>(`/patients/${encodeURIComponent(id)}/hypertension/care-plan-history`);
+}
+
 export async function updateDraftPlan(patientId: string, draftId: string, plan: Record<string, unknown>) {
   if (MOCK) return wait({ _id: draftId, status: 'CLINICIAN_REVIEW', plan });
   return request<Record<string, unknown>>(`/patients/${encodeURIComponent(patientId)}/hypertension/care-plan-drafts/${encodeURIComponent(draftId)}`, { method: 'PATCH', body: JSON.stringify(plan) });
@@ -550,9 +603,13 @@ export async function approveDraft(patientId: string, draftId: string) {
   return request<CarePlan>(`/patients/${encodeURIComponent(patientId)}/hypertension/care-plan-drafts/${encodeURIComponent(draftId)}/approve`, { method: 'PATCH', body: '{}' });
 }
 
-export async function rejectDraft(patientId: string, draftId: string) {
+export async function rejectDraft(patientId: string, draftId: string, reason: string) {
   if (MOCK) return wait({ status: 'REJECTED' });
-  return request(`/patients/${encodeURIComponent(patientId)}/hypertension/care-plan-drafts/${encodeURIComponent(draftId)}/reject`, { method: 'PATCH', body: '{}' });
+  return request(`/patients/${encodeURIComponent(patientId)}/hypertension/care-plan-drafts/${encodeURIComponent(draftId)}/reject`, { method: 'PATCH', body: JSON.stringify({ reason }) });
+}
+
+export async function patientNutritionPlans(patientId: string) {
+  return request<import('@/types/api').NutritionPlan[]>(`/patients/${encodeURIComponent(patientId)}/nutrition-plans`);
 }
 
 export async function saveVisitReview(
@@ -601,6 +658,10 @@ export async function todayAppointments(from: string, to: string) {
   return request<import('@/types/api').Appointment[]>(`/appointments/today?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`);
 }
 
+export async function opdTriageWorklist() {
+  return request<import('@/types/api').OpdTriageWorklistItem[]>('/opd-triage/worklist');
+}
+
 export async function bookPatientAppointment(patientId: string, input: { startsAt: string; type: import('@/types/api').Appointment['type']; reason?: string }) {
   if (MOCK) return wait<import('@/types/api').Appointment>({ _id: crypto.randomUUID(), patientId, clinicianId: 'demo-clinician', startsAt: input.startsAt, endsAt: new Date(new Date(input.startsAt).getTime() + 30 * 60_000).toISOString(), type: input.type, reason: input.reason, status: 'SCHEDULED' });
   return request<import('@/types/api').Appointment>(`/patients/${encodeURIComponent(patientId)}/appointments`, { method: 'POST', body: JSON.stringify(input) });
@@ -627,9 +688,7 @@ export async function retryLabDocument(patientId: string, documentId: string, st
 }
 
 export async function fetchLabDocumentFile(patientId: string, documentId: string): Promise<Blob> {
-  const token = typeof window !== 'undefined' ? localStorage.getItem('apexcare_token') : null;
-  const response = await fetch(`${API}/patients/${encodeURIComponent(patientId)}/lab-documents/${encodeURIComponent(documentId)}/file`, {
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  const response = await authenticatedFetch(`/patients/${encodeURIComponent(patientId)}/lab-documents/${encodeURIComponent(documentId)}/file`, {
     cache: 'no-store',
   });
   if (!response.ok) {
@@ -657,7 +716,33 @@ export async function clinicalSignals(patientId?: string) {
 }
 
 export async function reviewClinicalSignal(signalId: string, input: { decision: 'ACTION_REQUIRED' | 'REVIEWED' | 'DISMISSED'; notes?: string }) {
-  return request<import('@/types/api').ClinicalSignal>(`/clinical-signals/${encodeURIComponent(signalId)}/review`, { method: 'PATCH', body: JSON.stringify(input) });
+  return request<{ signal: import('@/types/api').ClinicalSignal; task: import('@/types/api').CareQueueTask | null }>(`/clinical-signals/${encodeURIComponent(signalId)}/review`, { method: 'PATCH', body: JSON.stringify(input) });
+}
+
+export async function requestApexCareExpertOpinion(patientId: string, documentId: string, clinicalSignalId: string) {
+  return request<import('@/types/api').ApexCareExpertOpinion>(`/patients/${encodeURIComponent(patientId)}/lab-documents/${encodeURIComponent(documentId)}/expert-opinions`, { method: 'POST', body: JSON.stringify({ clinicalSignalId }) });
+}
+
+export async function patientExpertOpinions(patientId: string) {
+  return request<import('@/types/api').ApexCareExpertOpinion[]>(`/patients/${encodeURIComponent(patientId)}/expert-opinions`);
+}
+
+export async function decideApexCareExpertOpinion(patientId: string, caseId: string, input: { decision: 'ACCEPTED' | 'MODIFIED' | 'DECLINED'; notes?: string }) {
+  return request<{ opinion: import('@/types/api').ApexCareExpertOpinion; carePlanDraft: Record<string, unknown> | null }>(`/patients/${encodeURIComponent(patientId)}/expert-opinions/${encodeURIComponent(caseId)}/decision`, { method: 'PATCH', body: JSON.stringify(input) });
+}
+
+export async function apexCareExpertOpinions() {
+  return request<import('@/types/api').ApexCareExpertOpinion[]>('/apexcare/expert-opinions');
+}
+
+export async function submitApexCareExpertOpinion(caseId: string, input: { verdict: string; recommendations: string[] }) {
+  return request<import('@/types/api').ApexCareExpertOpinion>(`/apexcare/expert-opinions/${encodeURIComponent(caseId)}/verdict`, { method: 'PATCH', body: JSON.stringify(input) });
+}
+
+export async function fetchApexCareExpertOpinionFile(caseId: string): Promise<Blob> {
+  const response = await authenticatedFetch(`/apexcare/expert-opinions/${encodeURIComponent(caseId)}/file`, { cache: 'no-store' });
+  if (!response.ok) { const payload = await response.json().catch(() => ({})); throw new Error(payload?.error?.message || 'Unable to open the referred report.'); }
+  return response.blob();
 }
 
 export async function medications(id: string) {
@@ -687,13 +772,12 @@ export async function medicationDrafts(id: string, documentId: string) {
 
 
 async function uploadBinary<T>(path: string, body: BodyInit, headers: Record<string, string> = {}): Promise<T> {
-  const token = typeof window !== 'undefined' ? localStorage.getItem('apexcare_token') : null;
   let response: Response;
   try {
-    response = await fetch(`${API}${path}`, {
+    response = await authenticatedFetch(path, {
       method: 'POST',
       body,
-      headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...headers },
+      headers,
     });
   } catch {
     const error = new Error('Unable to connect to the ApexCare server.') as Error & { code?: string; status?: number };
@@ -737,8 +821,7 @@ export async function clinicalReviewCase(caseId: string) {
 }
 
 export async function fetchClinicPrescriptionImage(patientId: string, documentId: string): Promise<Blob> {
-  const token = typeof window !== 'undefined' ? localStorage.getItem('apexcare_token') : null;
-  const response = await fetch(`${API}/patients/${encodeURIComponent(patientId)}/prescription-documents/${encodeURIComponent(documentId)}/image`, { headers: token ? { Authorization: `Bearer ${token}` } : {}, cache: 'no-store' });
+  const response = await authenticatedFetch(`/patients/${encodeURIComponent(patientId)}/prescription-documents/${encodeURIComponent(documentId)}/image`, { cache: 'no-store' });
   if (!response.ok) { const payload = await response.json().catch(() => ({})); throw new Error(payload?.error?.message || 'Unable to open the prescription image.'); }
   return response.blob();
 }

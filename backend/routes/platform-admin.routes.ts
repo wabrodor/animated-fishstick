@@ -1,0 +1,97 @@
+import bcrypt from 'bcrypt';
+import { Router, type Request, type Response } from 'express';
+import { z } from 'zod';
+import type { AuthenticatedRequest } from '../auth.js';
+import { Organization, Patient, PlatformAudit, PlatformSetting, RefreshSession, Subscription, SubscriptionPlan, User } from '../models.js';
+import { redisConnection } from '../queues.js';
+import { WORKER_HEARTBEAT_KEY, WORKER_HEARTBEAT_TTL_SECONDS } from '../health.js';
+import { isDuplicateKey } from './shared.js';
+
+export const platformRouter = Router();
+platformRouter.use((req, res, next) => {
+  const auth = (req as AuthenticatedRequest).auth;
+  if (!auth || auth.organizationType !== 'APEXCARE' || auth.roles.length !== 1 || auth.roles[0] !== 'PLATFORM_ADMIN') {
+    res.status(403).json({ error: { code: 'PLATFORM_ADMIN_REQUIRED', message: 'A dedicated Super Admin account is required.' } });
+    return;
+  }
+  next();
+});
+
+const actor = (req: Request) => (req as AuthenticatedRequest).auth!.userId;
+const clinicRoles = ['CLINIC_ADMIN', 'CLINICIAN', 'CLINIC_COORDINATOR'] as const;
+const apexRoles = ['APEXCARE_COORDINATOR', 'APEXCARE_DIETITIAN', 'APEXCARE_SPECIALIST', 'APEXCARE_DOCTOR'] as const;
+const roleSchema = z.enum(['CLINIC_ADMIN', ...apexRoles]);
+const clinicSchema = z.object({ name: z.string().trim().min(2).max(160), adminName: z.string().trim().min(2).max(120), adminEmail: z.string().email(), temporaryPassword: z.string().min(12).max(128) });
+const userSchema = z.object({ organizationId: z.string().regex(/^[a-f\d]{24}$/i), name: z.string().trim().min(2).max(120), email: z.string().email(), temporaryPassword: z.string().min(12).max(128), role: roleSchema });
+const audit = (actorUserId: string, action: string, targetType: 'ORGANIZATION'|'USER'|'SUBSCRIPTION'|'SETTINGS', targetId: string, summary: string, changes?: unknown) => PlatformAudit.create({ actorUserId, action, targetType, targetId, summary, changes });
+const fail = (res: Response, status: number, code: string, message: string) => res.status(status).json({ error: { code, message } });
+
+platformRouter.get('/overview', async (_req, res, next) => {
+  try {
+    const [clinics, activeClinics, suspendedClinics, patients, staff, activeSubscriptions, recentClinics, recentActiveClinics, recentPatients, recentSubscriptions, usage] = await Promise.all([
+      Organization.countDocuments({ type: 'CLINIC' }), Organization.countDocuments({ type: 'CLINIC', status: 'ACTIVE' }), Organization.countDocuments({ type: 'CLINIC', status: 'SUSPENDED' }),
+      Patient.countDocuments({ enrollmentStatus: { $in: ['ENROLLED', 'CARE_PLAN_REVIEW', 'ACTIVE_CARE'] } }),
+      User.countDocuments({ status: 'ACTIVE', roles: { $in: [...clinicRoles, ...apexRoles] } }),
+      Subscription.countDocuments({ status: { $in: ['TRIAL', 'ACTIVE'] }, currentPeriodEnd: { $gt: new Date() } }),
+      Organization.aggregate([{ $match: { type: 'CLINIC' } }, { $group: { _id: { $dateToString: { format: '%Y-%m', date: '$createdAt' } }, count: { $sum: 1 } } }, { $sort: { _id: 1 } }, { $limit: 12 }]),
+      Organization.aggregate([{ $match: { type: 'CLINIC', status: 'ACTIVE' } }, { $group: { _id: { $dateToString: { format: '%Y-%m', date: '$createdAt' } }, count: { $sum: 1 } } }, { $sort: { _id: 1 } }, { $limit: 12 }]),
+      Patient.aggregate([{ $match: { enrollmentStatus: { $in: ['ENROLLED', 'CARE_PLAN_REVIEW', 'ACTIVE_CARE'] } } }, { $group: { _id: { $dateToString: { format: '%Y-%m', date: '$createdAt' } }, count: { $sum: 1 } } }, { $sort: { _id: 1 } }, { $limit: 12 }]),
+      Subscription.aggregate([{ $match: { status: { $in: ['TRIAL', 'ACTIVE'] } } }, { $group: { _id: { $dateToString: { format: '%Y-%m', date: '$createdAt' } }, count: { $sum: 1 } } }, { $sort: { _id: 1 } }, { $limit: 12 }]),
+      Subscription.aggregate([{ $group: { _id: null, patientLimit: { $sum: '$activePatientLimit' }, patientsTracked: { $sum: '$activePatientCount' } } }]),
+    ]);
+    res.json({ data: { clinics, activeClinics, suspendedClinics, enrolledPatients: patients, activeStaff: staff, activeSubscriptions, subscriptionRevenue: null, trends: { clinicRegistrations: recentClinics, activeClinics: recentActiveClinics, patientEnrollments: recentPatients, subscriptionGrowth: recentSubscriptions }, usage: usage[0] ?? { patientLimit: 0, patientsTracked: 0 } } });
+  } catch (error) { next(error); }
+});
+
+platformRouter.get('/health', async (_req, res) => {
+  const database = Organization.db.readyState === 1;
+  let redis = false; let worker = false;
+  try {
+    redis = (await Promise.race([redisConnection.ping(), new Promise<null>(resolve => { const t = setTimeout(() => resolve(null), 2000); t.unref?.(); })])) === 'PONG';
+    if (redis) { const count = await redisConnection.zcount(WORKER_HEARTBEAT_KEY, Date.now() - WORKER_HEARTBEAT_TTL_SECONDS * 1000, '+inf'); worker = count > 0; }
+  } catch { redis = false; }
+  const checks = { application: true, database, redis, backgroundWorker: worker };
+  res.status(Object.values(checks).every(Boolean) ? 200 : 503).json({ data: { status: Object.values(checks).every(Boolean) ? 'HEALTHY' : 'DEGRADED', checkedAt: new Date().toISOString(), checks } });
+});
+
+platformRouter.get('/clinics', async (_req, res, next) => {
+  try { const data = await Organization.find({ type: 'CLINIC' }).select('name status adminUserId subscriptionId createdAt').populate({ path: 'adminUserId', select: 'name email status' }).populate({ path: 'subscriptionId', select: 'planCode status activePatientLimit activeStaffLimit activePatientCount currentPeriodEnd' }).sort({ createdAt: -1 }).lean(); res.json({ data }); } catch (e) { next(e); }
+});
+platformRouter.get('/organizations', async (_req, res, next) => { try { const data = await Organization.find({ status: 'ACTIVE' }).select('_id name type').sort({ type: 1, name: 1 }).lean(); res.json({ data }); } catch (e) { next(e); } });
+platformRouter.post('/clinics', async (req, res, next) => {
+  const input = clinicSchema.safeParse(req.body); if (!input.success) return fail(res, 422, 'VALIDATION_ERROR', 'Provide clinic and administrator details, including a temporary password of at least 12 characters.');
+  try {
+    const org = await Organization.create({ name: input.data.name, type: 'CLINIC', status: 'ACTIVE' });
+    const start = new Date(); const end = new Date(start); end.setUTCMonth(end.getUTCMonth() + 1);
+    const sub = await Subscription.create({ organizationId: org._id, planCode: 'TRIAL_50', status: 'TRIAL', activePatientLimit: 50, activeStaffLimit: 10, currentPeriodStart: start, currentPeriodEnd: end });
+    try { const admin = await User.create({ organizationId: org._id, name: input.data.adminName, email: input.data.adminEmail.toLowerCase(), passwordHash: await bcrypt.hash(input.data.temporaryPassword, 12), roles: ['CLINIC_ADMIN'], mustChangePassword: true }); org.adminUserId = admin._id; org.subscriptionId = sub._id; await org.save(); await audit(actor(req), 'CLINIC_CREATED', 'ORGANIZATION', String(org._id), `Created clinic ${org.name}`, { adminUserId: String(admin._id), subscriptionId: String(sub._id) }); res.status(201).json({ data: { clinic: org, administrator: { id: admin.id, name: admin.name, email: admin.email, status: admin.status } } }); }
+    catch (e) { await User.deleteMany({ organizationId: org._id }); await Subscription.deleteOne({ _id: sub._id }); await Organization.deleteOne({ _id: org._id }); throw e; }
+  } catch (e) { if (isDuplicateKey(e)) return fail(res, 409, 'EMAIL_EXISTS', 'An account with this email already exists.'); next(e); }
+});
+platformRouter.patch('/clinics/:id', async (req, res, next) => {
+  const parsed = z.object({ name: z.string().trim().min(2).max(160).optional(), status: z.enum(['ACTIVE','SUSPENDED']).optional() }).refine(v => Object.keys(v).length > 0).safeParse(req.body);
+  if (!parsed.success) return fail(res, 422, 'VALIDATION_ERROR', 'Provide a clinic name or status.');
+  try { const clinic = await Organization.findOneAndUpdate({ _id: req.params.id, type: 'CLINIC' }, { $set: parsed.data }, { new: true, runValidators: true }).lean(); if (!clinic) return fail(res, 404, 'CLINIC_NOT_FOUND', 'Clinic not found.'); if (parsed.data.status === 'SUSPENDED') await RefreshSession.updateMany({ organizationId: clinic._id, revokedAt: null }, { $set: { revokedAt: new Date(), revocationReason: 'ORGANIZATION_SUSPENDED' } }); await audit(actor(req), parsed.data.status ? `CLINIC_${parsed.data.status}` : 'CLINIC_UPDATED', 'ORGANIZATION', String(clinic._id), `${parsed.data.status === 'SUSPENDED' ? 'Suspended' : parsed.data.status === 'ACTIVE' ? 'Reactivated' : 'Updated'} clinic ${clinic.name}`, parsed.data); res.json({ data: clinic }); } catch (e) { next(e); }
+});
+platformRouter.get('/clinics/:id', async (req, res, next) => {
+  try { const clinic = await Organization.findOne({ _id: req.params.id, type: 'CLINIC' }).populate({ path: 'adminUserId', select: 'name email status' }).populate({ path: 'subscriptionId', select: 'planCode status activePatientLimit activeStaffLimit activePatientCount currentPeriodStart currentPeriodEnd' }).lean(); if (!clinic) return fail(res, 404, 'CLINIC_NOT_FOUND', 'Clinic not found.'); const [staff, patients, auditEvents] = await Promise.all([User.find({ organizationId: req.params.id, roles: { $in: clinicRoles } }).select('_id name email roles status createdAt').lean(), Patient.countDocuments({ organizationId: req.params.id, enrollmentStatus: { $in: ['ENROLLED','CARE_PLAN_REVIEW','ACTIVE_CARE'] } }), PlatformAudit.find({ targetId: req.params.id }).sort({ createdAt: -1 }).limit(25).lean()]); res.json({ data: { clinic, staff, usage: { enrolledPatients: patients, staff: staff.filter(u => u.status === 'ACTIVE').length }, audit: auditEvents } }); } catch (e) { next(e); }
+});
+
+platformRouter.get('/users', async (_req, res, next) => { try { const data = await User.find({ roles: { $in: ['CLINIC_ADMIN', ...apexRoles], $nin: ['PLATFORM_ADMIN'] } }).select('_id organizationId name email roles status mustChangePassword createdAt').populate({ path: 'organizationId', select: 'name type status' }).sort({ createdAt: -1 }).lean(); res.json({ data }); } catch (e) { next(e); } });
+platformRouter.post('/users', async (req, res, next) => {
+  const input = userSchema.safeParse(req.body); if (!input.success) return fail(res, 422, 'VALIDATION_ERROR', 'Invalid user details or role.');
+  try { const org = await Organization.findById(input.data.organizationId).select('_id type status name').lean(); if (!org || org.status !== 'ACTIVE') return fail(res, 422, 'ORGANIZATION_INVALID', 'Choose an active organization.'); const isClinicRole = (clinicRoles as readonly string[]).includes(input.data.role); if ((isClinicRole && org.type !== 'CLINIC') || (!isClinicRole && org.type !== 'APEXCARE')) return fail(res, 422, 'ROLE_ORGANIZATION_MISMATCH', 'The selected role does not belong to this organization type.'); const user = await User.create({ ...input.data, email: input.data.email.toLowerCase(), passwordHash: await bcrypt.hash(input.data.temporaryPassword, 12), roles: [input.data.role], mustChangePassword: true }); if (input.data.role === 'CLINIC_ADMIN' && !await Organization.exists({ _id: org._id, adminUserId: { $exists: true } })) await Organization.updateOne({ _id: org._id }, { $set: { adminUserId: user._id } }); await audit(actor(req), 'USER_CREATED', 'USER', String(user._id), `Created ${input.data.role} for ${org.name}`, { organizationId: String(org._id), role: input.data.role }); res.status(201).json({ data: { _id: user.id, organizationId: String(user.organizationId), name: user.name, email: user.email, roles: user.roles, status: user.status, mustChangePassword: true } }); } catch (e) { if (isDuplicateKey(e)) return fail(res, 409, 'EMAIL_EXISTS', 'An account with this email already exists.'); next(e); }
+});
+platformRouter.patch('/users/:id', async (req, res, next) => {
+  const input = z.object({ status: z.enum(['ACTIVE','SUSPENDED']).optional(), role: roleSchema.optional() }).refine(v => Object.keys(v).length > 0).safeParse(req.body); if (!input.success) return fail(res, 422, 'VALIDATION_ERROR', 'Provide a valid account status or role.');
+  try { const user = await User.findOne({ _id: req.params.id, roles: { $in: ['CLINIC_ADMIN', ...apexRoles], $nin: ['PLATFORM_ADMIN'] } }); if (!user) return fail(res, 404, 'USER_NOT_FOUND', 'Managed user not found.'); if (input.data.role) { const org = await Organization.findById(user.organizationId).select('type').lean(); const isClinic = input.data.role === 'CLINIC_ADMIN'; if ((isClinic && org?.type !== 'CLINIC') || (!isClinic && org?.type !== 'APEXCARE')) return fail(res, 422, 'ROLE_ORGANIZATION_MISMATCH', 'The selected role does not belong to this organization.'); user.roles = [input.data.role]; } if (input.data.status) user.status = input.data.status; await user.save(); if (input.data.status === 'SUSPENDED' || input.data.role) await RefreshSession.updateMany({ userId: user._id, revokedAt: null }, { $set: { revokedAt: new Date(), revocationReason: input.data.status === 'SUSPENDED' ? 'ACCOUNT_SUSPENDED' : 'ROLE_CHANGED' } }); const action = input.data.status ? `USER_${input.data.status}` : 'USER_ROLE_CHANGED'; await audit(actor(req), action, 'USER', String(user._id), `${action === 'USER_SUSPENDED' ? 'Suspended' : action === 'USER_ACTIVE' ? 'Reactivated' : 'Changed role for'} ${user.email}`, input.data); res.json({ data: { _id: user.id, organizationId: String(user.organizationId), name: user.name, email: user.email, roles: user.roles, status: user.status } }); } catch (e) { next(e); }
+});
+
+platformRouter.get('/subscriptions', async (_req, res, next) => { try { const data = await Subscription.find().populate({ path: 'organizationId', select: 'name type status' }).sort({ currentPeriodEnd: 1 }).lean(); res.json({ data }); } catch (e) { next(e); } });
+platformRouter.get('/subscription-plans', async (_req, res, next) => { try { const data = await SubscriptionPlan.find().sort({ active: -1, name: 1 }).lean(); res.json({ data }); } catch(e) { next(e); } });
+platformRouter.post('/subscription-plans', async (req, res, next) => { const input = z.object({ code: z.string().trim().regex(/^[A-Za-z0-9_-]{2,80}$/), name: z.string().trim().min(2).max(120), activePatientLimit: z.number().int().min(1), activeStaffLimit: z.number().int().min(1) }).safeParse(req.body); if (!input.success) return fail(res,422,'VALIDATION_ERROR','Provide a plan code, name, and valid usage limits.'); try { const plan = await SubscriptionPlan.create({ ...input.data, code: input.data.code.toUpperCase() }); await audit(actor(req),'SUBSCRIPTION_PLAN_CREATED','SUBSCRIPTION',String(plan._id),`Created subscription plan ${plan.code}`,input.data); res.status(201).json({ data: plan }); } catch(e) { if (isDuplicateKey(e)) return fail(res,409,'PLAN_EXISTS','A plan with this code already exists.'); next(e); } });
+platformRouter.patch('/subscription-plans/:id', async (req,res,next) => { const input = z.object({ name: z.string().trim().min(2).max(120).optional(), activePatientLimit: z.number().int().min(1).optional(), activeStaffLimit: z.number().int().min(1).optional(), active: z.boolean().optional() }).refine(v=>Object.keys(v).length>0).safeParse(req.body); if(!input.success) return fail(res,422,'VALIDATION_ERROR','Invalid plan settings.'); try { const plan=await SubscriptionPlan.findByIdAndUpdate(req.params.id,{$set:input.data},{new:true,runValidators:true}).lean(); if(!plan) return fail(res,404,'PLAN_NOT_FOUND','Plan not found.'); await audit(actor(req),'SUBSCRIPTION_PLAN_UPDATED','SUBSCRIPTION',String(plan._id),`Updated subscription plan ${plan.code}`,input.data); res.json({data:plan}); } catch(e){next(e);} });
+platformRouter.patch('/subscriptions/:id', async (req, res, next) => { const input = z.object({ planCode: z.string().trim().min(1).max(80).optional(), status: z.enum(['TRIAL','ACTIVE','PAST_DUE','SUSPENDED','CANCELLED']).optional(), activePatientLimit: z.number().int().min(1).optional(), activeStaffLimit: z.number().int().min(1).optional(), currentPeriodEnd: z.coerce.date().optional() }).refine(v => Object.keys(v).length > 0).safeParse(req.body); if (!input.success) return fail(res,422,'VALIDATION_ERROR','Invalid subscription update.'); try { const subscription = await Subscription.findByIdAndUpdate(req.params.id, { $set: input.data }, { new: true, runValidators: true }).lean(); if (!subscription) return fail(res,404,'SUBSCRIPTION_NOT_FOUND','Subscription not found.'); await audit(actor(req),'SUBSCRIPTION_UPDATED','SUBSCRIPTION',String(subscription._id),`Updated plan ${subscription.planCode} for organization ${subscription.organizationId}`,input.data); res.json({ data: subscription }); } catch(e) { next(e); } });
+platformRouter.get('/audit', async (_req, res, next) => { try { const data = await PlatformAudit.find().sort({ createdAt: -1 }).limit(200).populate({ path: 'actorUserId', select: 'name email' }).lean(); res.json({ data }); } catch(e) { next(e); } });
+platformRouter.get('/settings', async (_req, res, next) => { try { const data = await PlatformSetting.find().sort({ key: 1 }).lean(); res.json({ data }); } catch(e) { next(e); } });
+platformRouter.put('/settings/:key', async (req, res, next) => { const value = z.unknown().safeParse(req.body?.value); if (!value.success || !/^[a-zA-Z0-9_.-]{1,100}$/.test(String(req.params.key))) return fail(res,422,'VALIDATION_ERROR','Invalid setting.'); try { const setting = await PlatformSetting.findOneAndUpdate({ key: req.params.key }, { $set: { value: value.data, updatedByUserId: actor(req) } }, { upsert: true, new: true, runValidators: true }).lean(); await audit(actor(req),'SETTING_UPDATED','SETTINGS',String(setting._id),`Updated setting ${setting.key}`); res.json({ data: setting }); } catch(e) { next(e); } });

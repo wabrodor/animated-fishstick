@@ -8,7 +8,7 @@ import { env } from '../config.js';
 import { issueAccessToken, requireOrganizationType, requireRoles, type AuthenticatedRequest } from '../auth.js';
 import { enqueueOutboxEvent } from '../outbox.js';
 import { listNotifications, markAllNotificationsRead, markNotificationRead } from '../notifications.js';
-import { scheduleApexCareReferralEscalation, scheduleCarePlanReviewSla, scheduleCareTaskReminder, scheduleCoordinatorCallSla, scheduleHypertensionDraftGeneration, schedulePrescriptionAnalysis, schedulePrescriptionVerification } from '../queues.js';
+import { scheduleApexCareReferralEscalation, scheduleCarePlanReviewSla, scheduleCareTaskReminder, scheduleCoordinatorCallSla, scheduleHypertensionDraftGeneration, hypertensionDraftGenerationJobId, schedulePrescriptionAnalysis, schedulePrescriptionVerification } from '../queues.js';
 import { buildHypertensionProgressSummary } from '../ai.js';
 import { generateHypertensionVisitAssist } from '../visit-assist.js';
 import { approveHypertensionCarePlanDraft, approveHypertensionCarePlanDraftAsApexCare, generateHypertensionCarePlanDraft } from '../ai-care-plan.js';
@@ -20,7 +20,7 @@ import { listCoordinatorEscalations, resolveCoordinatorEscalation } from '../coo
 import { ensureLabClinicalSignals, listClinicalSignals, reviewClinicalSignal } from '../clinical-signal.js';
 import { readPrescriptionImage, savePrescriptionImage } from '../storage.js';
 import { createLabDocument } from '../lab-document.js';
-import { ApexCareEnrollment, ApexCareGeneralHistory, ApexCareReferral, CarePlan, CarePlanDraft, CarePlanMilestone, CareTask, PatientCommunication, Diagnosis, DietitianAssessment, Organization, Patient, PatientClinicRelationship, PrescriptionDocument, MedicationDraft, MedicationRecord, MedicationHistory, ClinicalReviewCase, ClinicalReviewEvent, LabResult, ProgramConsent, Subscription, User, VitalRecord, OpdVisit, ServiceCase, VisitReview, PatientReview, LabDocument, LabInterpretation, type Role } from '../models.js';
+import { ApexCareEnrollment, ApexCareGeneralHistory, ApexCareReferral, CarePlan, CarePlanDraft, NutritionPlan, CarePlanMilestone, CareTask, PatientCommunication, Diagnosis, DietitianAssessment, Organization, Patient, PatientClinicRelationship, PrescriptionDocument, MedicationDraft, MedicationRecord, MedicationHistory, ClinicalReviewCase, ClinicalReviewEvent, LabResult, ProgramConsent, Subscription, User, VitalRecord, OpdVisit, ServiceCase, VisitReview, PatientReview, LabDocument, LabInterpretation, type Role } from '../models.js';
 import { APEX_GENERAL_HISTORY_QUESTIONNAIRE_VERSION, APEX_GENERAL_HISTORY_QUESTIONS } from '../apexcare-general-history-questionnaire.js';
 
 import * as Common from './shared.js';
@@ -69,13 +69,19 @@ protectedRouter.get('/apexcare/coordinator-queue', requireOrganizationType('APEX
       $or: [
         { coordinatorCallStatus: { $in: ['PENDING', 'ESCALATED', 'NO_ANSWER'] } },
         { generalHistoryStatus: { $in: ['NOT_STARTED', 'IN_PROGRESS'] } },
+        { carePlanGenerationStatus: { $in: ['QUEUED', 'PROCESSING', 'FAILED'] } },
         // Include existing enrollments created before the history fields were added.
         { generalHistoryStatus: { $exists: false } },
+        { returnedCarePlanDraftId: { $exists: true, $ne: null } },
       ],
     }).sort({ coordinatorCallDueAt: 1, createdAt: 1 }).limit(200).lean();
-    const patients = await Patient.find({ $or: enrollments.map((item) => ({ _id: item.patientId, organizationId: item.clinicOrganizationId })), status: 'ACTIVE' })
-      .select('name phone preferredContactChannel preferredLanguage medicalRecordNumber').lean();
+    const [patients, returnedDrafts] = await Promise.all([
+      Patient.find({ $or: enrollments.map((item) => ({ _id: item.patientId, organizationId: item.clinicOrganizationId })), status: 'ACTIVE' })
+        .select('name phone preferredContactChannel preferredLanguage medicalRecordNumber').lean(),
+      CarePlanDraft.find({ _id: { $in: enrollments.map((item) => item.returnedCarePlanDraftId).filter(Boolean) }, status: 'REJECTED' }).lean(),
+    ]);
     const patientById = new Map(patients.map((patient) => [String(patient._id), patient]));
+    const returnedDraftById = new Map(returnedDrafts.map((draft) => [String(draft._id), draft]));
     res.json({ data: enrollments.flatMap((enrollment) => {
       const patient = patientById.get(String(enrollment.patientId));
       if (!patient) return [];
@@ -86,28 +92,239 @@ protectedRouter.get('/apexcare/coordinator-queue', requireOrganizationType('APEX
         ? 'RECORDED'
         : enrollment.generalHistoryStatus || 'NOT_STARTED',
       generalHistoryId: enrollment.generalHistoryId || null,
+      returnedCarePlanDraft: enrollment.returnedCarePlanDraftId ? returnedDraftById.get(String(enrollment.returnedCarePlanDraftId)) || null : null,
       }];
     }) });
+  } catch (error) { next(error); }
+});
+
+protectedRouter.get('/apexcare/dietitian-overview', requireOrganizationType('APEXCARE'), requireRoles('APEXCARE_DIETITIAN'), async (req: Request, res, next) => {
+  try {
+    const auth = authContext(req);
+    const now = new Date();
+    const [pendingAssessments, assignedReferrals, reviewsDue, activePlans] = await Promise.all([
+      ApexCareEnrollment.countDocuments({
+        apexcareOrganizationId: auth.organizationId,
+        status: 'ACTIVE',
+        coordinatorCallStatus: 'CONTACTED',
+        dietitianAssessmentStatus: 'PENDING',
+      }),
+      ServiceCase.countDocuments({
+        apexcareOrganizationId: auth.organizationId,
+        service: 'DIETITIAN',
+        assignedApexcareUserId: auth.userId,
+        status: { $in: ['ASSIGNED', 'SCHEDULED'] },
+      }),
+      NutritionPlan.countDocuments({
+        apexcareOrganizationId: auth.organizationId,
+        status: 'ACTIVE',
+        nextReviewAt: { $lte: now },
+      }),
+      NutritionPlan.countDocuments({
+        apexcareOrganizationId: auth.organizationId,
+        status: 'ACTIVE',
+      }),
+    ]);
+
+    res.json({ data: { pendingAssessments, assignedReferrals, reviewsDue, activePlans } });
   } catch (error) { next(error); }
 });
 
 protectedRouter.get('/apexcare/dietitian-queue', requireOrganizationType('APEXCARE'), requireRoles('APEXCARE_DIETITIAN'), async (req: Request, res, next) => {
   try {
     const auth = authContext(req);
-    const enrollments = await ApexCareEnrollment.find({ apexcareOrganizationId: auth.organizationId, status: 'ACTIVE' })
-      .sort({ enrolledAt: 1, createdAt: 1 }).limit(200).lean();
-    const [patients, assessments] = await Promise.all([
-      Patient.find({ $or: enrollments.map((item) => ({ _id: item.patientId, organizationId: item.clinicOrganizationId })), status: 'ACTIVE' })
-        .select('name conditions medicalRecordNumber phone').lean(),
-      DietitianAssessment.find({ apexcareOrganizationId: auth.organizationId, apexCareEnrollmentId: { $in: enrollments.map((item) => item._id) } }).lean(),
+    const now = new Date();
+    const [initialEnrollments, duePlans, dietitianCases] = await Promise.all([
+      ApexCareEnrollment.find({
+        apexcareOrganizationId: auth.organizationId,
+        status: 'ACTIVE',
+        coordinatorCallStatus: 'CONTACTED',
+        dietitianAssessmentStatus: 'PENDING',
+      }).select('_id patientId').sort({ enrolledAt: 1, createdAt: 1 }).limit(200).lean(),
+      NutritionPlan.find({
+        apexcareOrganizationId: auth.organizationId,
+        status: 'ACTIVE',
+        nextReviewAt: { $lte: now },
+      }).select('enrollmentId').lean(),
+      ServiceCase.find({
+        apexcareOrganizationId: auth.organizationId,
+        service: 'DIETITIAN',
+        assignedApexcareUserId: auth.userId,
+        status: { $in: ['ASSIGNED', 'SCHEDULED'] },
+      }).sort({ createdAt: -1 }).limit(200).lean(),
     ]);
+
+    const initialIds = initialEnrollments.map((item) => item._id);
+    const reviewIds = duePlans.map((item) => item.enrollmentId);
+    const referralPatientIds = dietitianCases.map((item) => item.patientId);
+    const workClauses: Record<string, unknown>[] = [];
+    if (initialIds.length) workClauses.push({ _id: { $in: initialIds } });
+    if (reviewIds.length) workClauses.push({ _id: { $in: reviewIds } });
+    if (referralPatientIds.length) workClauses.push({ patientId: { $in: referralPatientIds } });
+
+    if (!workClauses.length) {
+      res.json({ data: [] });
+      return;
+    }
+
+    const enrollments = await ApexCareEnrollment.find({
+      apexcareOrganizationId: auth.organizationId,
+      status: 'ACTIVE',
+      $or: workClauses,
+    }).sort({ enrolledAt: 1, createdAt: 1 }).limit(200).lean();
+
+    if (!enrollments.length) {
+      res.json({ data: [] });
+      return;
+    }
+
+    const enrollmentIds = enrollments.map((item) => item._id);
+    const [patients, assessments, nutritionPlans] = await Promise.all([
+      Patient.find({
+        $or: enrollments.map((item) => ({ _id: item.patientId, organizationId: item.clinicOrganizationId })),
+        status: 'ACTIVE',
+      }).select('name conditions medicalRecordNumber phone').lean(),
+      DietitianAssessment.find({
+        apexcareOrganizationId: auth.organizationId,
+        apexCareEnrollmentId: { $in: enrollmentIds },
+      }).lean(),
+      NutritionPlan.find({
+        apexcareOrganizationId: auth.organizationId,
+        enrollmentId: { $in: enrollmentIds },
+        status: { $in: ['READY', 'ACTIVE'] },
+      }).sort({ version: -1 }).lean(),
+    ]);
+
     const patientsById = new Map(patients.map((item) => [String(item._id), item]));
     const assessmentsByEnrollment = new Map(assessments.map((item) => [String(item.apexCareEnrollmentId), item]));
+    const nutritionByEnrollment = new Map<string, typeof nutritionPlans[number]>();
+    for (const item of nutritionPlans) {
+      if (!nutritionByEnrollment.has(String(item.enrollmentId))) nutritionByEnrollment.set(String(item.enrollmentId), item);
+    }
+    const casesByPatient = new Map<string, typeof dietitianCases>();
+    for (const serviceCase of dietitianCases) {
+      const key = String(serviceCase.patientId);
+      casesByPatient.set(key, [...(casesByPatient.get(key) || []), serviceCase]);
+    }
+    const initialSet = new Set(initialIds.map(String));
+    const reviewSet = new Set(reviewIds.map(String));
+
     res.json({ data: enrollments.flatMap((item) => {
       const patient = patientsById.get(String(item.patientId));
       if (!patient) return [];
-      return [{ ...item, patient, assessment: assessmentsByEnrollment.get(String(item._id)) || null }];
+      const referrals = casesByPatient.get(String(item.patientId)) || [];
+      const workReasons = [
+        ...(initialSet.has(String(item._id)) ? ['INITIAL_ASSESSMENT'] : []),
+        ...(reviewSet.has(String(item._id)) ? ['REVIEW_DUE'] : []),
+        ...(referrals.length ? ['CLINICIAN_REFERRAL'] : []),
+      ];
+      return [{
+        ...item,
+        patient,
+        assessment: assessmentsByEnrollment.get(String(item._id)) || null,
+        nutritionPlan: nutritionByEnrollment.get(String(item._id)) || null,
+        dietitianReferrals: referrals,
+        dietitianWorkReasons: workReasons,
+      }];
     }) });
+  } catch (error) { next(error); }
+});
+
+protectedRouter.get('/apexcare/dietitian-active-plans', requireOrganizationType('APEXCARE'), requireRoles('APEXCARE_DIETITIAN'), async (req: Request, res, next) => {
+  try {
+    const auth = authContext(req);
+    const search = typeof req.query.search === 'string' ? req.query.search.trim().slice(0, 80) : '';
+    const pageValue = Number(req.query.page ?? 1);
+    const limitValue = Number(req.query.limit ?? 20);
+    const page = Number.isFinite(pageValue) ? Math.max(1, Math.min(10000, Math.floor(pageValue))) : 1;
+    const limit = Number.isFinite(limitValue) ? Math.max(1, Math.min(50, Math.floor(limitValue))) : 20;
+
+    // Do not enumerate or return the active-plan population. Search must be explicit.
+    if (search.length < 2) {
+      res.json({ data: { data: [], pagination: { page, limit, total: 0, pages: 0 }, searchRequired: true } });
+      return;
+    }
+
+    const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const matcher = new RegExp(escaped, 'i');
+    const [result] = await NutritionPlan.aggregate([
+      {
+        $match: {
+          apexcareOrganizationId: new mongoose.Types.ObjectId(auth.organizationId),
+          status: 'ACTIVE',
+        },
+      },
+      {
+        $lookup: {
+          from: Patient.collection.name,
+          let: { planPatientId: '$patientId', planClinicOrganizationId: '$clinicOrganizationId' },
+          pipeline: [
+            {
+              $match: {
+                $expr: {
+                  $and: [
+                    { $eq: ['$_id', '$$planPatientId'] },
+                    { $eq: ['$organizationId', '$$planClinicOrganizationId'] },
+                    { $eq: ['$status', 'ACTIVE'] },
+                  ],
+                },
+              },
+            },
+            { $project: { _id: 1, name: 1, phone: 1, medicalRecordNumber: 1, conditions: 1 } },
+          ],
+          as: 'patient',
+        },
+      },
+      { $unwind: '$patient' },
+      {
+        $match: {
+          $or: [
+            { 'patient.name.first': matcher },
+            { 'patient.name.last': matcher },
+            { 'patient.phone': matcher },
+            { 'patient.medicalRecordNumber': matcher },
+          ],
+        },
+      },
+      {
+        $facet: {
+          data: [
+            { $sort: { 'patient.name.first': 1, nextReviewAt: 1, _id: 1 } },
+            { $skip: (page - 1) * limit },
+            { $limit: limit },
+            {
+              $project: {
+                _id: 1,
+                patientId: 1,
+                enrollmentId: 1,
+                carePlanId: 1,
+                version: 1,
+                status: 1,
+                reviewReason: 1,
+                summary: 1,
+                dietaryPattern: 1,
+                foodPreferences: 1,
+                allergiesOrIntolerances: 1,
+                activityLevel: 1,
+                nutritionGoals: 1,
+                nextReviewAt: 1,
+                createdAt: 1,
+                patient: 1,
+              },
+            },
+          ],
+          metadata: [{ $count: 'total' }],
+        },
+      },
+    ]);
+    const plans = result?.data || [];
+    const total = result?.metadata?.[0]?.total || 0;
+    res.json({
+      data: {
+        data: plans,
+        pagination: { page, limit, total, pages: Math.ceil(total / limit) },
+      },
+    });
   } catch (error) { next(error); }
 });
 
@@ -169,7 +386,7 @@ protectedRouter.put('/apexcare/enrollments/:enrollmentId/general-history', requi
       history.notes = input.notes;
       history.lastUpdatedByUserId = new mongoose.Types.ObjectId(auth.userId);
       history.status = nextStatus;
-      if (shouldRecord) history.recordedAt = now;
+      if (shouldRecord) { history.recordedAt = now; history.carePlanReturnReason = undefined; }
       if (!history.collectedAt) history.collectedAt = now;
     }
     history.events.push({
@@ -195,26 +412,85 @@ protectedRouter.put('/apexcare/enrollments/:enrollmentId/general-history', requi
       enrollment.coordinatorCalledAt = now;
     }
     await enrollment.save();
-    if (shouldRecord && enrollment.carePlanGenerationStatus === 'NOT_STARTED') {
+    if (shouldRecord && ['NOT_STARTED', 'FAILED'].includes(enrollment.carePlanGenerationStatus)) {
       const clinician = await Patient.findOne({ _id: enrollment.patientId, organizationId: enrollment.clinicOrganizationId, status: 'ACTIVE' }).select('assignedClinicianId').lean();
       if (clinician?.assignedClinicianId) {
         const attempt = (enrollment.carePlanGenerationAttempt || 0) + 1;
+        const jobId = hypertensionDraftGenerationJobId({ enrollmentId: String(enrollment._id), assessmentId: String(history._id), attempt });
         const claimed = await ApexCareEnrollment.findOneAndUpdate(
-          { _id: enrollment._id, apexcareOrganizationId: auth.organizationId, generalHistoryStatus: 'RECORDED', carePlanGenerationStatus: 'NOT_STARTED' },
-          { $set: { carePlanGenerationStatus: 'QUEUED', carePlanGenerationAttempt: attempt, carePlanGenerationAssessmentId: history._id, carePlanGenerationJobId: null, carePlanGenerationError: null } },
+          { _id: enrollment._id, apexcareOrganizationId: auth.organizationId, generalHistoryStatus: 'RECORDED', carePlanGenerationStatus: enrollment.carePlanGenerationStatus },
+          { $set: { carePlanGenerationStatus: 'QUEUED', carePlanGenerationAttempt: attempt, carePlanGenerationAssessmentId: history._id, carePlanGenerationJobId: jobId, carePlanGenerationError: null } },
           { new: true },
         ).lean();
         if (claimed) {
           try {
-            const jobId = await scheduleHypertensionDraftGeneration({ patientId: String(enrollment.patientId), clinicOrganizationId: String(enrollment.clinicOrganizationId), apexcareOrganizationId: auth.organizationId, clinicianId: String(clinician.assignedClinicianId), enrollmentId: String(enrollment._id), assessmentId: String(history._id), attempt });
-            await ApexCareEnrollment.updateOne({ _id: enrollment._id, carePlanGenerationStatus: 'QUEUED', carePlanGenerationAttempt: attempt }, { $set: { carePlanGenerationJobId: jobId } });
+            await scheduleHypertensionDraftGeneration({ patientId: String(enrollment.patientId), clinicOrganizationId: String(enrollment.clinicOrganizationId), apexcareOrganizationId: auth.organizationId, clinicianId: String(clinician.assignedClinicianId), enrollmentId: String(enrollment._id), assessmentId: String(history._id), attempt });
           } catch {
-            await ApexCareEnrollment.updateOne({ _id: enrollment._id, carePlanGenerationStatus: 'QUEUED', carePlanGenerationAttempt: attempt }, { $set: { carePlanGenerationStatus: 'FAILED', carePlanGenerationError: 'Unable to schedule draft generation.' } });
+            await ApexCareEnrollment.updateOne({ _id: enrollment._id, carePlanGenerationStatus: 'QUEUED', carePlanGenerationAttempt: attempt, carePlanGenerationJobId: jobId }, { $set: { carePlanGenerationStatus: 'FAILED', carePlanGenerationError: 'Unable to schedule draft generation.' } });
           }
         }
+      } else {
+        await ApexCareEnrollment.updateOne(
+          { _id: enrollment._id, carePlanGenerationStatus: 'NOT_STARTED', generalHistoryStatus: 'RECORDED' },
+          { $set: { carePlanGenerationStatus: 'FAILED', carePlanGenerationError: 'An active assigned clinic clinician is required before draft generation.' } },
+        );
       }
     }
     res.json({ data: history.toObject() });
+  } catch (error) { next(error); }
+});
+
+protectedRouter.post('/apexcare/enrollments/:enrollmentId/care-plan-drafts/:draftId/revise', requireOrganizationType('APEXCARE'), requireRoles('APEXCARE_COORDINATOR'), async (req: Request, res, next) => {
+  try {
+    const auth = authContext(req);
+    const planSchema = z.object({
+      summary: z.string().trim().min(1).max(2000),
+      goals: z.array(z.object({ title: z.string().trim().min(1).max(180), target: z.string().max(120).optional(), unit: z.string().max(32).optional(), rationale: z.string().max(500).optional() })).max(10),
+      tasks: z.array(z.object({ type: z.enum(['OPD_VISIT', 'VITALS', 'LAB', 'MEDICATION', 'DIETITIAN_SESSION', 'FOLLOW_UP']), title: z.string().trim().min(1).max(180), dueDay: z.number().int().min(0).max(90), rationale: z.string().max(500).optional() })).max(20),
+      clinicalInterventionNeeded: z.boolean(),
+      confidence: z.number().min(0).max(1),
+      safetyNotes: z.array(z.string().trim().min(1).max(500)).max(10),
+      coordinatorNotes: z.string().trim().min(3).max(2000),
+    }).safeParse(req.body);
+    if (!planSchema.success) { res.status(422).json({ error: { code: 'INVALID_CARE_PLAN_REVISION', message: 'Provide a revised care plan and notes for regeneration.', details: planSchema.error.flatten() } }); return; }
+
+    const enrollmentId = routeParam(req.params.enrollmentId, 'enrollmentId');
+    const draftId = routeParam(req.params.draftId, 'draftId');
+    const enrollment = await ApexCareEnrollment.findOne({ _id: enrollmentId, apexcareOrganizationId: auth.organizationId, status: 'ACTIVE', returnedCarePlanDraftId: draftId }).select('patientId clinicOrganizationId generalHistoryId carePlanGenerationAttempt').lean();
+    if (!enrollment?.generalHistoryId) { res.status(404).json({ error: { code: 'RETURNED_CARE_PLAN_NOT_FOUND', message: 'This rejected plan is no longer waiting for coordinator revision.' } }); return; }
+    const [draft, patient] = await Promise.all([
+      CarePlanDraft.findOne({ _id: draftId, organizationId: enrollment.clinicOrganizationId, patientId: enrollment.patientId, condition: 'HYPERTENSION', status: 'REJECTED' }),
+      Patient.findOne({ _id: enrollment.patientId, organizationId: enrollment.clinicOrganizationId, status: 'ACTIVE' }).select('assignedClinicianId').lean(),
+    ]);
+    if (!draft || !patient?.assignedClinicianId) { res.status(409).json({ error: { code: 'CARE_PLAN_REVISION_CONTEXT_INVALID', message: 'The rejected draft or assigned clinician is no longer available.' } }); return; }
+    const history = await ApexCareGeneralHistory.findOne({ _id: enrollment.generalHistoryId, enrollmentId, apexcareOrganizationId: auth.organizationId, status: 'RECORDED' }).select('_id').lean();
+    if (!history) { res.status(409).json({ error: { code: 'RECORDED_HISTORY_REQUIRED', message: 'A recorded coordinator history is required to regenerate this care plan.' } }); return; }
+
+    draft.coordinatorRevisionPlan = {
+      summary: planSchema.data.summary,
+      goals: planSchema.data.goals,
+      tasks: planSchema.data.tasks,
+      clinicalInterventionNeeded: planSchema.data.clinicalInterventionNeeded,
+      confidence: planSchema.data.confidence,
+      safetyNotes: planSchema.data.safetyNotes,
+    };
+    draft.coordinatorRevisionNotes = planSchema.data.coordinatorNotes;
+    await draft.save();
+    const attempt = (enrollment.carePlanGenerationAttempt || 0) + 1;
+    const jobId = hypertensionDraftGenerationJobId({ enrollmentId, assessmentId: String(history._id), attempt });
+    const claimed = await ApexCareEnrollment.findOneAndUpdate(
+      { _id: enrollmentId, returnedCarePlanDraftId: draftId, carePlanGenerationStatus: 'FAILED' },
+      { $set: { carePlanGenerationStatus: 'QUEUED', carePlanGenerationAttempt: attempt, carePlanGenerationAssessmentId: history._id, carePlanGenerationJobId: jobId, carePlanGenerationError: null } },
+      { new: true },
+    ).lean();
+    if (!claimed) { res.status(409).json({ error: { code: 'CARE_PLAN_REVISION_ALREADY_QUEUED', message: 'This plan is already being regenerated.' } }); return; }
+    try {
+      await scheduleHypertensionDraftGeneration({ patientId: String(enrollment.patientId), clinicOrganizationId: String(enrollment.clinicOrganizationId), apexcareOrganizationId: auth.organizationId, clinicianId: String(patient.assignedClinicianId), enrollmentId, assessmentId: String(history._id), attempt });
+      res.status(202).json({ data: { status: 'QUEUED', jobId } });
+    } catch {
+      await ApexCareEnrollment.updateOne({ _id: enrollmentId, carePlanGenerationStatus: 'QUEUED', carePlanGenerationAttempt: attempt, carePlanGenerationJobId: jobId }, { $set: { carePlanGenerationStatus: 'FAILED', carePlanGenerationError: 'Unable to schedule care-plan regeneration.' } });
+      res.status(503).json({ error: { code: 'CARE_PLAN_REGENERATION_UNAVAILABLE', message: 'The revised plan was saved, but regeneration could not be queued. Try again.' } });
+    }
   } catch (error) { next(error); }
 });
 

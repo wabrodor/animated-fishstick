@@ -1,0 +1,57 @@
+/* ApexCare global color system. Role-specific states use shared semantic tokens. */
+:root {
+  color-scheme: light;
+  --color-primary: #1677ff;
+  --color-primary-hover: #0754c2;
+  --color-primary-soft: #eaf3ff;
+  --color-teal: #087a62;
+  --color-teal-soft: #e5f7ef;
+  --color-page: #f4f8fc;
+  --color-surface: #ffffff;
+  --color-surface-raised: rgba(255, 255, 255, .92);
+  --color-ink: #0b1220;
+  --color-muted: #64748b;
+  --color-line: rgba(15, 23, 42, .09);
+  --color-success: #087a62;
+  --color-success-soft: #e5f7ef;
+  --color-warning: #a56a0a;
+  --color-warning-soft: #fff5df;
+  --color-danger: #a93245;
+  --color-danger-soft: #fff0f1;
+  --color-focus: rgba(22, 119, 255, .22);
+  --color-shadow: 0 20px 60px rgba(15, 23, 42, .1);
+}
+::selection { color: var(--color-ink); background: var(--color-primary-soft); }
+:focus-visible { outline: 3px solid var(--color-focus); outline-offset: 2px; }
+
+/* Shared login shell and brand accents across clinic, network, and platform access. */
+.login-experience--apex {
+  color: var(--color-ink);
+  background: radial-gradient(ellipse at 82% 18%, rgba(22, 119, 255, .12), transparent 40%),
+    linear-gradient(145deg, #edf5ff 0%, #f7faff 52%, #eaf2fc 100%);
+}
+.login-experience--apex .login-card {
+  color: var(--color-ink);
+  background: var(--color-surface-raised);
+  border: 1px solid var(--color-line);
+  box-shadow: var(--color-shadow);
+}
+.login-experience--apex .login-card .muted,
+.login-experience--apex .login-card .field label,
+.login-experience--apex .login-security { color: var(--color-muted); }
+.login-experience--apex .login-card .field input {
+  color: var(--color-ink);
+  background: var(--color-surface);
+  border-color: var(--color-line);
+}
+.login-experience--apex .login-card .field input::placeholder { color: var(--color-muted); }
+.login-experience--apex .login-card .login-hero-icon,
+.login-experience--apex .login-workspace-label {
+  color: var(--color-primary-hover);
+  background: var(--color-primary-soft);
+  border-color: var(--color-line);
+}
+.login-experience--apex .login-card .login-submit {
+  color: #fff;
+  background: linear-gradient(110deg, var(--color-primary), var(--color-primary-hover));
+}

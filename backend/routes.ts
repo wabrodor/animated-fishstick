@@ -8,5 +8,9 @@ import './routes/apexcare-intake.routes.js';
 import './routes/medication-review.routes.js';
 import './routes/apexcare-team.routes.js';
 import './routes/appointments.routes.js';
+import './routes/expert-opinions.routes.js';
+import { platformRouter } from './routes/platform-admin.routes.js';
+
+protectedRouter.use('/platform', platformRouter);
 
 export { publicRouter, protectedRouter, isKnownValidationError };

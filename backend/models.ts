@@ -19,6 +19,14 @@ const organizationSchema = new Schema({
   status: { type: String, enum: ['ACTIVE', 'SUSPENDED'], default: 'ACTIVE', index: true },
   adminUserId: { type: Schema.Types.ObjectId, ref: 'User' },
   subscriptionId: { type: Schema.Types.ObjectId, ref: 'Subscription' },
+  opdEscalation: {
+    backupClinicianId: { type: Schema.Types.ObjectId, ref: 'User' },
+    redAcknowledgementTimeoutSeconds: { type: Number, min: 1, max: 86400 },
+    orangeAcknowledgementTimeoutSeconds: { type: Number, min: 1, max: 86400 },
+    medicalDirectorApprovalReference: { type: String, trim: true, maxlength: 200 },
+    protocolId: { type: String, trim: true, maxlength: 80 },
+    protocolVersion: { type: String, trim: true, maxlength: 40 },
+  },
 }, { timestamps: true });
 organizationSchema.index({ type: 1, status: 1 });
 
@@ -103,7 +111,7 @@ const apexCareGeneralHistoryEventSchema = new Schema({
   // remain accepted so legacy records can still be read and safely migrated.
   eventType: { type: String, enum: ['DRAFT_SAVED', 'RECORDED', 'SUBMITTED', 'RETURNED_FOR_CLARIFICATION', 'APPROVED'], required: true },
   actorUserId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
-  actorRole: { type: String, enum: ['APEXCARE_COORDINATOR', 'APEXCARE_DOCTOR'], required: true },
+  actorRole: { type: String, enum: ['APEXCARE_COORDINATOR', 'APEXCARE_DOCTOR', 'CLINICIAN'], required: true },
   notes: { type: String, trim: true, maxlength: 3000 },
   createdAt: { type: Date, required: true, default: Date.now },
 }, { _id: false });
@@ -131,6 +139,7 @@ const apexCareGeneralHistorySchema = new Schema({
   reviewedAt: { type: Date },
   reviewNotes: { type: String, trim: true, maxlength: 3000 },
   reviewEvents: { type: [apexCareGeneralHistoryEventSchema], default: [] },
+  carePlanReturnReason: { type: String, trim: true, maxlength: 1000 },
 }, { timestamps: true, optimisticConcurrency: true });
 apexCareGeneralHistorySchema.index({ apexcareOrganizationId: 1, status: 1, recordedAt: 1 });
 apexCareGeneralHistorySchema.index({ clinicOrganizationId: 1, patientId: 1, createdAt: -1 });
@@ -153,13 +162,15 @@ const apexCareEnrollmentSchema = new Schema({
   generalHistoryUpdatedAt: { type: Date },
   generalHistoryRecordedAt: { type: Date },
   generalHistoryCompletedAt: { type: Date }, // legacy field; no longer written
+  returnedCarePlanDraftId: { type: Schema.Types.ObjectId, ref: 'CarePlanDraft', index: true },
   dietitianAssessmentStatus: { type: String, enum: ['PENDING', 'COMPLETED'], default: 'PENDING', index: true },
   carePlanDraftId: { type: Schema.Types.ObjectId, ref: 'CarePlanDraft' },
   carePlanGenerationStatus: { type: String, enum: ['NOT_STARTED', 'QUEUED', 'PROCESSING', 'COMPLETED', 'FAILED'], default: 'NOT_STARTED', index: true },
   carePlanGenerationJobId: { type: String, trim: true, maxlength: 200 },
   carePlanGenerationAttempt: { type: Number, min: 0, default: 0 },
   carePlanGenerationError: { type: String, trim: true, maxlength: 1000 },
-  carePlanGenerationAssessmentId: { type: Schema.Types.ObjectId, ref: 'DietitianAssessment', index: true },
+  carePlanGenerationAssessmentId: { type: Schema.Types.ObjectId, ref: 'ApexCareGeneralHistory', index: true },
+  nutritionPlanId: { type: Schema.Types.ObjectId, ref: 'NutritionPlan', index: true },
 }, { timestamps: true });
 apexCareEnrollmentSchema.index({ apexcareOrganizationId: 1, status: 1, createdAt: -1 });
 apexCareEnrollmentSchema.index(
@@ -201,7 +212,7 @@ const prescriptionDocumentSchema = new Schema({
   clinicOrganizationId: { type: Schema.Types.ObjectId, ref: 'Organization', required: true, index: true },
   apexcareOrganizationId: { type: Schema.Types.ObjectId, ref: 'Organization', required: true, index: true },
   source: { type: String, enum: ['IMAGE', 'PAPER_IMAGE', 'EMR_DOCUMENT'], required: true },
-  status: { type: String, enum: ['CAPTURED', 'ANALYZING', 'VERIFICATION_REQUIRED', 'VERIFIED', 'NEEDS_CLINICAL_REVIEW'], default: 'CAPTURED', index: true },
+  status: { type: String, enum: ['CAPTURED', 'UPLOADED_AWAITING_CLINICIAN_VERIFICATION', 'ANALYZING', 'VERIFICATION_REQUIRED', 'VERIFIED', 'NEEDS_CLINICAL_REVIEW'], default: 'CAPTURED', index: true },
   fileName: { type: String, trim: true, maxlength: 255, required: true },
   mimeType: { type: String, trim: true, maxlength: 100, required: true },
   storageKey: { type: String, trim: true, maxlength: 500, required: true },
@@ -531,6 +542,15 @@ const carePlanDraftTaskSchema = new Schema({
   rationale: { type: String, trim: true, maxlength: 500 },
 }, { _id: false });
 
+const carePlanReviewCallbackAttemptSchema = new Schema({
+  attemptedAt: { type: Date, required: true, default: Date.now },
+  attemptedByUserId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+  outcome: { type: String, enum: ['REACHED', 'NO_ANSWER', 'LEFT_MESSAGE', 'RETRY_SCHEDULED', 'ESCALATED'], required: true },
+  notes: { type: String, trim: true, maxlength: 1000 },
+  nextAction: { type: String, trim: true, maxlength: 500 },
+  nextActionDueAt: Date,
+}, { _id: false });
+
 const carePlanDraftSchema = new Schema({
   organizationId: { type: Schema.Types.ObjectId, ref: 'Organization', required: true, index: true },
   patientId: { type: Schema.Types.ObjectId, ref: 'Patient', required: true, index: true },
@@ -548,10 +568,16 @@ const carePlanDraftSchema = new Schema({
   clinicianNotifiedAt: Date,
   clinicianReviewDueAt: { type: Date, index: true },
   fallbackEligibleAt: { type: Date, index: true },
+  reviewCallbackStatus: { type: String, enum: ['OPEN', 'RETRY', 'ESCALATED', 'CLOSED'], index: true },
+  reviewCallbackCreatedAt: Date,
+  reviewCallbackAttempts: { type: [carePlanReviewCallbackAttemptSchema], default: [] },
   fallbackApprovedByUserId: { type: Schema.Types.ObjectId, ref: 'User' },
   fallbackApprovedAt: Date,
   rejectedByUserId: { type: Schema.Types.ObjectId, ref: 'User' },
   rejectedAt: Date,
+  rejectionReason: { type: String, trim: true, maxlength: 1000 },
+  coordinatorRevisionPlan: { type: Schema.Types.Mixed },
+  coordinatorRevisionNotes: { type: String, trim: true, maxlength: 2000 },
   source: { type: String, enum: ['AI', 'RULES'], required: true },
   provider: { type: String, trim: true, maxlength: 80 },
   model: { type: String, trim: true, maxlength: 120 },
@@ -567,6 +593,31 @@ const carePlanDraftSchema = new Schema({
 }, { timestamps: true });
 carePlanDraftSchema.index({ organizationId: 1, patientId: 1, createdAt: -1 });
 carePlanDraftSchema.index({ organizationId: 1, patientId: 1, condition: 1, status: 1 }, { unique: true, partialFilterExpression: { status: 'CLINICIAN_REVIEW' } });
+
+const nutritionPlanSchema = new Schema({
+  clinicOrganizationId: { type: Schema.Types.ObjectId, ref: 'Organization', required: true, index: true },
+  apexcareOrganizationId: { type: Schema.Types.ObjectId, ref: 'Organization', required: true, index: true },
+  enrollmentId: { type: Schema.Types.ObjectId, ref: 'ApexCareEnrollment', required: true, index: true },
+  patientId: { type: Schema.Types.ObjectId, ref: 'Patient', required: true, index: true },
+  carePlanId: { type: Schema.Types.ObjectId, ref: 'CarePlan', index: true },
+  sourceDietitianAssessmentId: { type: Schema.Types.ObjectId, ref: 'DietitianAssessment', required: true },
+  referredByCaseId: { type: Schema.Types.ObjectId, ref: 'ServiceCase' },
+  version: { type: Number, required: true, min: 1 },
+  status: { type: String, enum: ['READY', 'ACTIVE', 'SUPERSEDED'], required: true, default: 'READY', index: true },
+  reviewReason: { type: String, enum: ['ROUTINE_90_DAY', 'CLINICIAN_REFERRAL'], required: true, default: 'ROUTINE_90_DAY' },
+  summary: { type: String, required: true, trim: true, maxlength: 5000 },
+  dietaryPattern: { type: String, trim: true, maxlength: 1500 },
+  foodPreferences: { type: String, trim: true, maxlength: 1000 },
+  allergiesOrIntolerances: { type: String, trim: true, maxlength: 1000 },
+  activityLevel: { type: String, trim: true, maxlength: 1000 },
+  nutritionGoals: { type: String, trim: true, maxlength: 1500 },
+  createdByUserId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+  createdAt: { type: Date, required: true, default: Date.now },
+  nextReviewAt: { type: Date, required: true, index: true },
+  reviewDueNotifiedAt: Date,
+}, { timestamps: true });
+nutritionPlanSchema.index({ clinicOrganizationId: 1, patientId: 1, status: 1, createdAt: -1 });
+nutritionPlanSchema.index({ apexcareOrganizationId: 1, status: 1, nextReviewAt: 1 });
 
 const careProtocolMilestoneDefinitionSchema = new Schema({
   key: { type: String, required: true, trim: true, maxlength: 80 },
@@ -692,10 +743,35 @@ const subscriptionSchema = new Schema({
   planCode: { type: String, required: true, trim: true },
   status: { type: String, enum: ['TRIAL', 'ACTIVE', 'PAST_DUE', 'SUSPENDED', 'CANCELLED'], required: true },
   activePatientLimit: { type: Number, required: true, min: 1 },
+  activeStaffLimit: { type: Number, min: 1 },
   activePatientCount: { type: Number, required: true, min: 0, default: 0 },
   currentPeriodStart: { type: Date, required: true },
   currentPeriodEnd: { type: Date, required: true },
   billingInterval: { type: String, enum: ['MONTHLY'], default: 'MONTHLY' },
+}, { timestamps: true });
+
+const platformAuditSchema = new Schema({
+  actorUserId: { type: Schema.Types.ObjectId, ref: 'User', required: true, index: true },
+  action: { type: String, required: true, trim: true, maxlength: 100, index: true },
+  targetType: { type: String, required: true, enum: ['ORGANIZATION', 'USER', 'SUBSCRIPTION', 'SETTINGS'] },
+  targetId: { type: String, required: true, trim: true, maxlength: 100 },
+  summary: { type: String, required: true, trim: true, maxlength: 500 },
+  changes: { type: Schema.Types.Mixed },
+}, { timestamps: true });
+platformAuditSchema.index({ createdAt: -1 });
+
+const platformSettingsSchema = new Schema({
+  key: { type: String, required: true, unique: true, trim: true, maxlength: 100 },
+  value: { type: Schema.Types.Mixed, required: true },
+  updatedByUserId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+}, { timestamps: true });
+
+const subscriptionPlanSchema = new Schema({
+  code: { type: String, required: true, unique: true, uppercase: true, trim: true, maxlength: 80 },
+  name: { type: String, required: true, trim: true, maxlength: 120 },
+  activePatientLimit: { type: Number, required: true, min: 1 },
+  activeStaffLimit: { type: Number, required: true, min: 1 },
+  active: { type: Boolean, default: true, index: true },
 }, { timestamps: true });
 
 
@@ -806,6 +882,28 @@ const clinicalSignalSchema = new Schema({
 clinicalSignalSchema.index({ organizationId: 1, signalKey: 1 }, { unique: true });
 clinicalSignalSchema.index({ organizationId: 1, status: 1, priority: -1, createdAt: 1 });
 clinicalSignalSchema.index({ organizationId: 1, patientId: 1, status: 1, createdAt: -1 });
+
+const apexCareExpertOpinionSchema = new Schema({
+  clinicOrganizationId: { type: Schema.Types.ObjectId, ref: 'Organization', required: true, index: true },
+  apexcareOrganizationId: { type: Schema.Types.ObjectId, ref: 'Organization', required: true, index: true },
+  patientId: { type: Schema.Types.ObjectId, ref: 'Patient', required: true, index: true },
+  labDocumentId: { type: Schema.Types.ObjectId, ref: 'LabDocument', required: true, index: true },
+  clinicalSignalId: { type: Schema.Types.ObjectId, ref: 'ClinicalSignal', required: true, unique: true },
+  requestedByUserId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+  requestedAt: { type: Date, required: true, default: Date.now },
+  status: { type: String, enum: ['APEXCARE_REVIEW', 'CLINICIAN_REVIEW', 'CLOSED'], required: true, default: 'APEXCARE_REVIEW', index: true },
+  assignedCoordinatorUserId: { type: Schema.Types.ObjectId, ref: 'User' },
+  verdict: { type: String, trim: true, maxlength: 3000 },
+  recommendations: { type: [String], default: [], validate: [(items: unknown[]) => items.length <= 20, 'Too many recommendations.'] },
+  returnedAt: Date,
+  clinicianDecision: { type: String, enum: ['ACCEPTED', 'MODIFIED', 'DECLINED'] },
+  clinicianDecisionNotes: { type: String, trim: true, maxlength: 3000 },
+  clinicianReviewedByUserId: { type: Schema.Types.ObjectId, ref: 'User' },
+  clinicianReviewedAt: Date,
+  carePlanDraftId: { type: Schema.Types.ObjectId, ref: 'CarePlanDraft' },
+}, { timestamps: true });
+apexCareExpertOpinionSchema.index({ apexcareOrganizationId: 1, status: 1, requestedAt: 1 });
+apexCareExpertOpinionSchema.index({ clinicOrganizationId: 1, patientId: 1, status: 1, requestedAt: -1 });
 
 const coordinatorEscalationSchema = new Schema({
   organizationId: { type: Schema.Types.ObjectId, ref: 'Organization', required: true, index: true },
@@ -974,6 +1072,7 @@ const serviceCaseSchema = new Schema({
   clinicOrganizationId: { type: Schema.Types.ObjectId, ref: 'Organization', required: true, index: true },
   apexcareOrganizationId: { type: Schema.Types.ObjectId, ref: 'Organization', required: true, index: true },
   patientId: { type: Schema.Types.ObjectId, ref: 'Patient', required: true, index: true },
+  sourceOpdVisitId: { type: Schema.Types.ObjectId, ref: 'OpdVisit', index: true },
   requestedByUserId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
   service: { type: String, enum: ['DIETITIAN', 'ENDOCRINOLOGY'], required: true },
   status: { type: String, enum: ['REQUESTED', 'ASSIGNED', 'SCHEDULED', 'COMPLETED', 'CANCELLED'], default: 'REQUESTED', index: true },
@@ -990,6 +1089,14 @@ const bloodPressureSchema = new Schema({
   diastolic: { type: Number, required: true, min: 20, max: 200 },
   unit: { type: String, enum: ['MMHG'], default: 'MMHG' },
   pulse: { type: Number, min: 20, max: 250 },
+  readingKind: { type: String, enum: ['SCREENING', 'STANDARDIZED_REPEAT'] },
+  sequence: { type: Number, min: 1, max: 3 },
+  arm: { type: String, enum: ['LEFT', 'RIGHT', 'NOT_RECORDED'] },
+  position: { type: String, enum: ['SEATED', 'SUPINE', 'STANDING', 'OTHER', 'UNKNOWN'] },
+  cuffSize: { type: String, trim: true, maxlength: 80 },
+  deviceIdentifier: { type: String, trim: true, maxlength: 120 },
+  deviceType: { type: String, trim: true, maxlength: 120 },
+  quality: { type: String, enum: ['VALID', 'QUESTIONABLE', 'INVALID'], default: 'VALID' },
 }, { _id: false });
 
 const bloodSugarSchema = new Schema({
@@ -1023,6 +1130,85 @@ const vitalRecordSchema = new Schema({
 }, { timestamps: true });
 vitalRecordSchema.index({ organizationId: 1, patientId: 1, recordedAt: -1 });
 
+const opdEmergencyScreenSchema = new Schema({
+  focalNeurologicalDeficit: { type: String, enum: ['YES', 'NO', 'UNKNOWN'], default: 'UNKNOWN', required: true },
+  alteredConsciousness: { type: String, enum: ['YES', 'NO', 'UNKNOWN'], default: 'UNKNOWN', required: true },
+  seizure: { type: String, enum: ['YES', 'NO', 'UNKNOWN'], default: 'UNKNOWN', required: true },
+  suddenSevereHeadache: { type: String, enum: ['YES', 'NO', 'UNKNOWN'], default: 'UNKNOWN', required: true },
+  acuteVisualLoss: { type: String, enum: ['YES', 'NO', 'UNKNOWN'], default: 'UNKNOWN', required: true },
+  chestPain: { type: String, enum: ['YES', 'NO', 'UNKNOWN'], default: 'UNKNOWN', required: true },
+  severeBreathlessness: { type: String, enum: ['YES', 'NO', 'UNKNOWN'], default: 'UNKNOWN', required: true },
+  aorticSyndromeConcern: { type: String, enum: ['YES', 'NO', 'UNKNOWN'], default: 'UNKNOWN', required: true },
+  syncopeOrInstability: { type: String, enum: ['YES', 'NO', 'UNKNOWN'], default: 'UNKNOWN', required: true },
+}, { _id: false });
+
+const opdNonRedSymptomsSchema = new Schema({
+  isolatedHeadache: { type: String, enum: ['YES', 'NO', 'UNKNOWN'], default: 'NO' },
+  nosebleed: { type: String, enum: ['YES', 'NO', 'UNKNOWN'], default: 'NO' },
+  anxietyPanic: { type: String, enum: ['YES', 'NO', 'UNKNOWN'], default: 'NO' },
+  dizziness: { type: String, enum: ['YES', 'NO', 'UNKNOWN'], default: 'NO' },
+  palpitations: { type: String, enum: ['YES', 'NO', 'UNKNOWN'], default: 'NO' },
+  mildBreathlessness: { type: String, enum: ['YES', 'NO', 'UNKNOWN'], default: 'NO' },
+}, { _id: false });
+
+const opdMedicationContextSchema = new Schema({
+  currentListConfirmed: { type: String, enum: ['YES', 'NO', 'UNKNOWN'], default: 'UNKNOWN' },
+  lastDoseAt: Date,
+  missedDoses: { type: String, enum: ['YES', 'NO', 'UNKNOWN'], default: 'UNKNOWN' },
+  recentTreatmentChange: { type: String, enum: ['YES', 'NO', 'UNKNOWN'], default: 'UNKNOWN' },
+  suspectedAdverseEffect: { type: String, enum: ['YES', 'NO', 'UNKNOWN'], default: 'UNKNOWN' },
+  notes: { type: String, trim: true, maxlength: 1000 },
+}, { _id: false });
+
+const opdRelevantHistorySchema = new Schema({
+  coronaryDisease: { type: String, enum: ['YES', 'NO', 'UNKNOWN'], default: 'UNKNOWN' },
+  priorMi: { type: String, enum: ['YES', 'NO', 'UNKNOWN'], default: 'UNKNOWN' },
+  strokeOrTia: { type: String, enum: ['YES', 'NO', 'UNKNOWN'], default: 'UNKNOWN' },
+  heartFailure: { type: String, enum: ['YES', 'NO', 'UNKNOWN'], default: 'UNKNOWN' },
+  peripheralArterialDisease: { type: String, enum: ['YES', 'NO', 'UNKNOWN'], default: 'UNKNOWN' },
+  aorticDisease: { type: String, enum: ['YES', 'NO', 'UNKNOWN'], default: 'UNKNOWN' },
+  chronicKidneyDisease: { type: String, enum: ['YES', 'NO', 'UNKNOWN'], default: 'UNKNOWN' },
+  proteinuria: { type: String, enum: ['YES', 'NO', 'UNKNOWN'], default: 'UNKNOWN' },
+  diabetes: { type: String, enum: ['YES', 'NO', 'UNKNOWN'], default: 'UNKNOWN' },
+  priorHypertensiveEmergency: { type: String, enum: ['YES', 'NO', 'UNKNOWN'], default: 'UNKNOWN' },
+  recentBpAdmission: { type: String, enum: ['YES', 'NO', 'UNKNOWN'], default: 'UNKNOWN' },
+  resistantHypertension: { type: String, enum: ['YES', 'NO', 'UNKNOWN'], default: 'UNKNOWN' },
+  frailtyOrFalls: { type: String, enum: ['YES', 'NO', 'UNKNOWN'], default: 'UNKNOWN' },
+  posturalDizziness: { type: String, enum: ['YES', 'NO', 'UNKNOWN'], default: 'UNKNOWN' },
+}, { _id: false });
+
+const opdTriageEvaluationSchema = new Schema({
+  protocolId: { type: String, required: true, trim: true, maxlength: 80 },
+  protocolVersion: { type: String, required: true, trim: true, maxlength: 40 },
+  triageLevel: { type: String, enum: ['RED', 'ORANGE', 'YELLOW', 'BLUE', 'GREEN', 'NEEDS_CLINICIAN_REVIEW'], required: true },
+  reasonCodes: { type: [String], required: true, default: [] },
+  pathwayStatus: { type: String, enum: ['ADULT_ELIGIBLE', 'PAEDIATRIC_HANDOFF', 'OBSTETRIC_HANDOFF', 'ELIGIBILITY_REVIEW'], required: true },
+  measurementQuality: { type: String, enum: ['VALID', 'INCOMPLETE', 'QUESTIONABLE'], required: true },
+  usedReadingIds: { type: [Schema.Types.ObjectId], default: [] },
+  meanSystolic: Number,
+  meanDiastolic: Number,
+  highestObservedSystolic: Number,
+  highestObservedDiastolic: Number,
+  highestReadingId: { type: Schema.Types.ObjectId, ref: 'VitalRecord' },
+  requiresImmediateAcknowledgement: { type: Boolean, required: true },
+  assignedQueue: { type: String, enum: ['EMERGENCY', 'CLINICIAN_URGENT', 'CLINICIAN_PRIORITY', 'CLINICIAN_ROUTINE', 'CLINICIAN_REVIEW_REQUIRED', 'SPECIALTY_HANDOFF'], required: true },
+  requiresSpecialtyNotification: { type: Boolean, default: false },
+  evaluatedByUserId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+  evaluatedAt: { type: Date, required: true, default: Date.now },
+}, { _id: true });
+
+const opdTriageEventSchema = new Schema({
+  organizationId: { type: Schema.Types.ObjectId, ref: 'Organization', required: true, index: true, immutable: true },
+  patientId: { type: Schema.Types.ObjectId, ref: 'Patient', required: true, index: true, immutable: true },
+  opdVisitId: { type: Schema.Types.ObjectId, ref: 'OpdVisit', required: true, index: true, immutable: true },
+  eventType: { type: String, enum: ['INTAKE_RECORDED', 'TRIAGE_EVALUATED', 'ACKNOWLEDGED', 'ACKNOWLEDGEMENT_ESCALATED', 'OVERRIDDEN', 'DISPOSITION_RECORDED', 'TRANSFER_RECORDED', 'PRESCRIPTION_VERIFIED'], required: true, immutable: true },
+  actorUserId: { type: Schema.Types.ObjectId, ref: 'User', immutable: true },
+  actorRole: { type: String, enum: ['CLINIC_ADMIN', 'CLINIC_COORDINATOR', 'CLINICIAN', 'SYSTEM'], required: true, immutable: true },
+  occurredAt: { type: Date, required: true, default: Date.now, immutable: true },
+  payload: { type: Schema.Types.Mixed, default: {}, immutable: true },
+}, { timestamps: false });
+opdTriageEventSchema.index({ organizationId: 1, opdVisitId: 1, occurredAt: 1 });
+
 const opdVisitSchema = new Schema({
   organizationId: { type: Schema.Types.ObjectId, ref: 'Organization', required: true, index: true },
   patientId: { type: Schema.Types.ObjectId, ref: 'Patient', required: true, index: true },
@@ -1033,6 +1219,28 @@ const opdVisitSchema = new Schema({
   reason: { type: String, trim: true, maxlength: 500 },
   onset: { type: String, trim: true, maxlength: 200 },
   symptoms: { type: [String], default: [] },
+  pregnancyStatus: { type: String, enum: ['NO', 'YES', 'POSSIBLE', 'UNKNOWN'] },
+  postpartumWithinSixWeeks: { type: String, enum: ['NO', 'YES', 'UNKNOWN'] },
+  emergencyScreen: { type: opdEmergencyScreenSchema, default: () => ({}) },
+  nonRedSymptoms: { type: opdNonRedSymptomsSchema, default: () => ({}) },
+  medicationContext: { type: opdMedicationContextSchema, default: () => ({}) },
+  relevantHistory: { type: opdRelevantHistorySchema, default: () => ({}) },
+  triageEvaluations: { type: [opdTriageEvaluationSchema], default: [] },
+  triageAcknowledgedAt: Date,
+  triageAcknowledgedByUserId: { type: Schema.Types.ObjectId, ref: 'User' },
+  clinicianSuspectsAcuteOrganInjury: { type: String, enum: ['YES', 'NO', 'UNKNOWN'] },
+  clinicianSignificantRise: Boolean,
+  clinicianApprovedPriorityModifier: Boolean,
+  clinicianPriorityReason: { type: String, trim: true, maxlength: 1000 },
+  triageOverrideLevel: { type: String, enum: ['RED', 'ORANGE', 'YELLOW', 'BLUE', 'GREEN', 'NEEDS_CLINICIAN_REVIEW'] },
+  triageOverrideReason: { type: String, trim: true, maxlength: 1000 },
+  triageOverriddenByUserId: { type: Schema.Types.ObjectId, ref: 'User' },
+  triageOverriddenAt: Date,
+  clinicianDisposition: { type: String, enum: ['NO_CHRONIC_PLAN_CHANGE', 'REQUEST_CARE_PLAN_REVISION', 'REFER_OR_TRANSFER'] },
+  referralDestination: { type: String, trim: true, maxlength: 240 },
+  referralMethod: { type: String, trim: true, maxlength: 120 },
+  receivingFacilityContact: { type: String, trim: true, maxlength: 240 },
+  handoverAt: Date,
   assessment: { type: String, trim: true, maxlength: 5000 },
   planAdjustment: { type: String, trim: true, maxlength: 5000 },
   chronicPlanChangeConfirmed: { type: Boolean, default: false },
@@ -1043,6 +1251,7 @@ const opdVisitSchema = new Schema({
   carePlanId: { type: Schema.Types.ObjectId, ref: 'CarePlan' },
   appointmentId: { type: Schema.Types.ObjectId, ref: 'Appointment' },
   vitalsRecordId: { type: Schema.Types.ObjectId, ref: 'VitalRecord' },
+  vitalsRecordIds: [{ type: Schema.Types.ObjectId, ref: 'VitalRecord' }],
 }, { timestamps: true });
 opdVisitSchema.index({ organizationId: 1, patientId: 1, visitAt: -1 });
 opdVisitSchema.index({ appointmentId: 1 }, { unique: true, sparse: true });
@@ -1088,6 +1297,7 @@ export const Diagnosis = mongoose.model('Diagnosis', diagnosisSchema);
 export const ProgramConsent = mongoose.model('ProgramConsent', programConsentSchema);
 export const CarePlan = mongoose.model('CarePlan', carePlanSchema);
 export const CarePlanDraft = mongoose.model('CarePlanDraft', carePlanDraftSchema);
+export const NutritionPlan = mongoose.model('NutritionPlan', nutritionPlanSchema);
 export const CareProtocol = mongoose.model('CareProtocol', careProtocolSchema);
 export const CareTask = mongoose.model('CareTask', careTaskSchema);
 export const CarePlanExecution = mongoose.model('CarePlanExecution', carePlanExecutionSchema);
@@ -1096,11 +1306,15 @@ export const PatientReview = mongoose.model('PatientReview', patientReviewSchema
 export const PatientReviewSummary = mongoose.model('PatientReviewSummary', patientReviewSummarySchema);
 export const CoordinatorEscalation = mongoose.model('CoordinatorEscalation', coordinatorEscalationSchema);
 export const ClinicalSignal = mongoose.model('ClinicalSignal', clinicalSignalSchema);
+export const ApexCareExpertOpinion = mongoose.model('ApexCareExpertOpinion', apexCareExpertOpinionSchema);
 export const VisitReview = mongoose.model(
   'VisitReview',
   visitReviewSchema,
 );
 export const Subscription = mongoose.model('Subscription', subscriptionSchema);
+export const PlatformAudit = mongoose.model('PlatformAudit', platformAuditSchema);
+export const PlatformSetting = mongoose.model('PlatformSetting', platformSettingsSchema);
+export const SubscriptionPlan = mongoose.model('SubscriptionPlan', subscriptionPlanSchema);
 
 const notificationSchema = new Schema({
   notificationKey: { type: String, required: true, unique: true, index: true },
@@ -1119,12 +1333,30 @@ const notificationSchema = new Schema({
 notificationSchema.index({ recipientUserId: 1, readAt: 1, createdAt: -1 });
 notificationSchema.index({ organizationId: 1, recipientUserId: 1, createdAt: -1 });
 
+const refreshSessionSchema = new Schema({
+  userId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+  organizationId: { type: Schema.Types.ObjectId, ref: 'Organization', required: true, index: true },
+  tokenHash: { type: String, required: true, unique: true },
+  previousTokenHash: { type: String, index: true },
+  previousTokenValidUntil: Date,
+  sessionId: { type: String, required: true, index: true },
+  expiresAt: { type: Date, required: true },
+  absoluteExpiresAt: { type: Date, required: true, index: true },
+  revokedAt: { type: Date, index: true },
+  revocationReason: { type: String, trim: true, maxlength: 120 },
+  lastUsedAt: Date,
+}, { timestamps: true });
+refreshSessionSchema.index({ userId: 1, revokedAt: 1 });
+refreshSessionSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+
 export const OutboxEvent = mongoose.model('OutboxEvent', outboxEventSchema);
 export const Notification = mongoose.model('Notification', notificationSchema);
+export const RefreshSession = mongoose.model('RefreshSession', refreshSessionSchema);
 export const PatientCommunication = mongoose.model('PatientCommunication', patientCommunicationSchema);
 export const ClinicalReviewCase = mongoose.model('ClinicalReviewCase', clinicalReviewCaseSchema);
 export const ClinicalReviewEvent = mongoose.model('ClinicalReviewEvent', clinicalReviewEventSchema);
 export const ServiceCase = mongoose.model('ServiceCase', serviceCaseSchema);
 export const VitalRecord = mongoose.model('VitalRecord', vitalRecordSchema);
 export const OpdVisit = mongoose.model('OpdVisit', opdVisitSchema);
+export const OpdTriageEvent = mongoose.model('OpdTriageEvent', opdTriageEventSchema);
 export const Appointment = mongoose.model('Appointment', appointmentSchema);

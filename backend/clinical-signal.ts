@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { CarePlanExecution, CareTask, LabInterpretation, Patient, PatientReview } from './models.js';
+import { CarePlan, CarePlanExecution, CareTask, LabInterpretation, Patient, PatientReview } from './models.js';
 
 // Resolve the model from Mongoose at runtime. This avoids an ESM initialization
 // edge case when patient-review.ts imports this module while the model module
@@ -108,7 +108,7 @@ export async function ensureAdherenceClinicalSignal(input: { organizationId: str
 }
 
 export async function reviewClinicalSignal(input: { organizationId: string; signalId: string; clinicianUserId: string; decision: 'ACTION_REQUIRED' | 'DISMISSED' | 'REVIEWED'; notes?: string }) {
-  const signal = await ClinicalSignal.findOne({ _id: input.signalId, organizationId: input.organizationId, status: 'OPEN' });
+  const signal = await ClinicalSignal.findOne({ _id: input.signalId, organizationId: input.organizationId, status: { $in: input.decision === 'ACTION_REQUIRED' ? ['OPEN', 'ACTION_REQUIRED'] : ['OPEN'] } });
   if (!signal) return null;
   const patient = await Patient.findOne({ _id: signal.patientId, organizationId: input.organizationId, assignedClinicianId: input.clinicianUserId, status: 'ACTIVE' }).select('_id').lean();
   if (!patient) return null;
@@ -122,18 +122,24 @@ export async function reviewClinicalSignal(input: { organizationId: string; sign
     return { signal: signal.toObject(), task: null };
   }
 
-  const execution = await CarePlanExecution.findOne({ organizationId: input.organizationId, patientId: signal.patientId, status: 'ACTIVE' }).sort({ startDate: -1 }).lean();
-  if (!execution) return null;
+  if (signal.status === 'ACTION_REQUIRED' && signal.actionTaskId) {
+    const existingTask = await CareTask.findOne({ _id: signal.actionTaskId, organizationId: input.organizationId }).lean();
+    if (existingTask) return { signal: signal.toObject(), task: existingTask, idempotent: true };
+  }
+  const execution = await CarePlanExecution.findOne({ organizationId: input.organizationId, patientId: signal.patientId, status: 'ACTIVE' }).sort({ startDate: -1 }).lean()
+    ?? await CarePlanExecution.findOne({ organizationId: input.organizationId, patientId: signal.patientId }).sort({ startDate: -1 }).lean();
+  const carePlan = execution ? null : await CarePlan.findOne({ organizationId: input.organizationId, patientId: signal.patientId }).sort({ startDate: -1 }).select('_id').lean();
+  if (!execution && !carePlan) return null;
   const taskKey = `CLINICAL_SIGNAL:${signal._id}`;
-  let task = await CareTask.findOne({ executionId: execution._id, taskKey }).lean();
+  let task = await CareTask.findOne({ organizationId: input.organizationId, patientId: signal.patientId, taskKey }).lean();
   if (!task) {
     const dueAt = new Date();
     try {
       task = await CareTask.create({
         organizationId: input.organizationId,
         patientId: signal.patientId,
-        carePlanId: execution.carePlanId,
-        executionId: execution._id,
+        carePlanId: execution?.carePlanId ?? carePlan!._id,
+        ...(execution ? { executionId: execution._id } : {}),
         taskKey,
         type: 'FOLLOW_UP',
         title: 'Follow up on clinical signal',
@@ -142,7 +148,7 @@ export async function reviewClinicalSignal(input: { organizationId: string; sign
       }).then((doc) => doc.toObject());
     } catch (error) {
       if ((error as { code?: number })?.code !== 11000) throw error;
-      task = await CareTask.findOne({ executionId: execution._id, taskKey }).lean();
+      task = await CareTask.findOne({ organizationId: input.organizationId, patientId: signal.patientId, taskKey }).lean();
     }
   }
 
@@ -159,10 +165,17 @@ export async function reviewClinicalSignal(input: { organizationId: string; sign
 export async function listClinicalSignals(input: { organizationId: string; status?: string; patientId?: string; clinicianUserId?: string; limit?: number }) {
   const query: Record<string, unknown> = { organizationId: input.organizationId };
   if (input.status) query.status = input.status;
-  if (input.patientId) query.patientId = input.patientId;
   if (input.clinicianUserId) {
     const patients = await Patient.find({ organizationId: input.organizationId, assignedClinicianId: input.clinicianUserId }).select('_id').lean();
-    query.patientId = { $in: patients.map((p) => p._id) };
+    const assignedPatientIds = patients.map((p) => String(p._id));
+    if (input.patientId) {
+      if (!assignedPatientIds.includes(input.patientId)) return [];
+      query.patientId = input.patientId;
+    } else {
+      query.patientId = { $in: patients.map((p) => p._id) };
+    }
+  } else if (input.patientId) {
+    query.patientId = input.patientId;
   }
   return ClinicalSignal.find(query).sort({ priority: -1, createdAt: 1 }).limit(Math.min(input.limit ?? 100, 200)).lean();
 }

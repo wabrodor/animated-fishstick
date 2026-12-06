@@ -1,6 +1,6 @@
 import { UnrecoverableError, Worker } from 'bullmq';
 import { redisConnection, scheduleCarePlanReviewSla } from '../queues.js';
-import { ApexCareEnrollment, ApexCareReferral, CarePlanDraft, CareTask, ClinicalReviewCase, ClinicalReviewEvent, MedicationDraft, Patient, PrescriptionDocument } from '../models.js';
+import { ApexCareEnrollment, ApexCareGeneralHistory, ApexCareReferral, CarePlanDraft, CareTask, ClinicalReviewCase, ClinicalReviewEvent, MedicationDraft, NutritionPlan, Patient, PrescriptionDocument } from '../models.js';
 import { generateHypertensionCarePlanDraft } from '../ai-care-plan.js';
 import { analyzePrescriptionImage, verifySubmittedMedicationList } from '../prescription-analysis.js';
 import { openMedicationClinicalReview } from '../clinical-review.js';
@@ -15,6 +15,7 @@ import { processCarePlanMilestone } from '../milestone-orchestrator.js';
 import { processLabDocumentExtraction } from '../lab-pdf-extraction.js';
 import { processLabResultStructuring } from '../lab-result-structuring.js';
 import { processLabInterpretation } from '../lab-interpretation.js';
+import { processOpdTriageAcknowledgementEscalation } from '../opd-triage-escalation.js';
 import { hostname } from 'node:os';
 import { WORKER_HEARTBEAT_KEY, WORKER_HEARTBEAT_TTL_SECONDS } from '../health.js';
 
@@ -314,6 +315,22 @@ async function startWorkers() {
         return result;
       }
 
+      if (job.name === 'nutrition-plan-review-due') {
+        const nutritionPlan = await NutritionPlan.findOne({ _id: job.data.planId, status: 'ACTIVE', nextReviewAt: { $lte: new Date() } }).lean();
+        if (!nutritionPlan || nutritionPlan.reviewDueNotifiedAt) return;
+        const patient = await Patient.findOne({ _id: nutritionPlan.patientId, organizationId: nutritionPlan.clinicOrganizationId }).select('name').lean();
+        await enqueueOutboxEvent({
+          organizationId: String(nutritionPlan.apexcareOrganizationId),
+          eventKey: `nutrition-plan-review-due:${nutritionPlan._id}:${nutritionPlan.nextReviewAt.toISOString()}`,
+          eventType: 'NUTRITION_PLAN_REVIEW_DUE',
+          aggregateType: 'NutritionPlan',
+          aggregateId: String(nutritionPlan._id),
+          payload: { patientId: String(nutritionPlan.patientId), patientName: `${patient?.name?.first ?? 'Patient'} ${patient?.name?.last ?? ''}`.trim(), recipientUserId: String(nutritionPlan.createdByUserId) },
+        });
+        await NutritionPlan.updateOne({ _id: nutritionPlan._id, status: 'ACTIVE', nextReviewAt: nutritionPlan.nextReviewAt, reviewDueNotifiedAt: { $exists: false } }, { $set: { reviewDueNotifiedAt: new Date() } });
+        return;
+      }
+
       if (job.name === 'referral-staff-sla') {
         const referral = await ApexCareReferral.findOne({ _id: job.data.referralId, status: 'PENDING_STAFF', staffEscalatedAt: { $exists: false } });
         if (!referral) return;
@@ -331,9 +348,13 @@ async function startWorkers() {
         return;
       }
       if (job.name === 'care-plan-review-sla') {
-        const draft = await CarePlanDraft.findOne({ _id: job.data.draftId, status: { $in: ['GENERATED', 'CLINICIAN_REVIEW'] }, fallbackEligibleAt: { $lte: new Date() } }).lean();
+        const draft = await CarePlanDraft.findOneAndUpdate(
+          { _id: job.data.draftId, status: { $in: ['GENERATED', 'CLINICIAN_REVIEW'] }, fallbackEligibleAt: { $lte: new Date() }, reviewCallbackStatus: { $exists: false } },
+          { $set: { reviewCallbackStatus: 'OPEN', reviewCallbackCreatedAt: new Date() } },
+          { new: true },
+        ).lean();
         if (!draft) return;
-        console.log(JSON.stringify({ type: 'APEXCARE_CARE_PLAN_FALLBACK_ELIGIBLE', draftId: String(draft._id), clinicOrganizationId: String(draft.organizationId), patientId: String(draft.patientId) }));
+        console.log(JSON.stringify({ type: 'CARE_PLAN_REVIEW_CALLBACK_CREATED', draftId: String(draft._id), clinicOrganizationId: String(draft.organizationId), patientId: String(draft.patientId) }));
         return;
       }
       if (job.name === 'clinical-review-sla') {
@@ -356,6 +377,10 @@ async function startWorkers() {
           reason: 'Clinic clinician review window expired.',
         });
         console.log(JSON.stringify({ type: 'APEXCARE_CLINICAL_REVIEW_ESCALATED', reviewCaseId: String(reviewCase._id), apexcareOrganizationId: String(reviewCase.apexcareOrganizationId), patientId: String(reviewCase.patientId) }));
+        return;
+      }
+      if (job.name === 'opd-triage-ack-sla') {
+        await processOpdTriageAcknowledgementEscalation(String(job.data.visitId));
         return;
       }
     },
@@ -432,7 +457,7 @@ async function startWorkers() {
         throw new UnrecoverableError('Care-plan generation context is no longer valid.');
       }
 
-      const patient = await Patient.findOne({ _id: patientId, organizationId: clinicOrganizationId, status: 'ACTIVE', assignedClinicianId: clinicianId }).select('_id').lean();
+      const patient = await Patient.findOne({ _id: patientId, organizationId: clinicOrganizationId, status: 'ACTIVE', assignedClinicianId: clinicianId }).select('_id name').lean();
       if (!patient) throw new UnrecoverableError('Assigned clinician or patient context is no longer valid.');
 
       const result = await generateHypertensionCarePlanDraft(
@@ -464,13 +489,23 @@ async function startWorkers() {
           carePlanGenerationJobId: String(job.id),
           carePlanGenerationStatus: 'PROCESSING',
         },
-        { $set: { carePlanDraftId: result._id, carePlanGenerationStatus: 'COMPLETED', carePlanGenerationError: null } },
+        { $set: { carePlanDraftId: result._id, carePlanGenerationStatus: 'COMPLETED', carePlanGenerationError: null }, $unset: { returnedCarePlanDraftId: 1 } },
       );
 
       if (updated.modifiedCount === 0) {
         const current = await ApexCareEnrollment.findOne({ _id: enrollmentId, carePlanDraftId: result._id, carePlanGenerationStatus: 'COMPLETED' }).select('_id').lean();
         if (!current) throw new Error('Care-plan generation completion could not be persisted.');
       }
+      await ApexCareGeneralHistory.updateOne({ _id: assessmentId, enrollmentId }, { $unset: { carePlanReturnReason: 1 } });
+
+      await enqueueOutboxEvent({
+        organizationId: clinicOrganizationId,
+        eventKey: `care-plan-draft-ready:${result._id}`,
+        eventType: 'CARE_PLAN_DRAFT_READY',
+        aggregateType: 'CarePlanDraft',
+        aggregateId: String(result._id),
+        payload: { patientId, patientName: `${patient.name.first} ${patient.name.last || ''}`.trim(), recipientUserId: clinicianId, href: `/patients/${patientId}/care-plan-drafts` },
+      });
 
       await Patient.updateOne(
         { _id: patientId, organizationId: clinicOrganizationId, status: 'ACTIVE' },

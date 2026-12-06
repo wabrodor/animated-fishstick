@@ -7,6 +7,29 @@ import { Shell, Gate } from "@/components/Shell";
 import { patients } from "@/lib/api";
 import type { Patient } from "@/types/api";
 
+function programDuration(startValue?: string | number) {
+  if (!startValue) return "Not enrolled";
+  const raw = String(startValue).trim();
+  const start = /^\d{10}$/.test(raw)
+    ? new Date(Number(raw) * 1000)
+    : /^\d{13}$/.test(raw)
+      ? new Date(Number(raw))
+      : new Date(raw);
+  if (Number.isNaN(start.getTime())) return "Start date unavailable";
+  const days = Math.max(0, Math.floor((Date.now() - start.getTime()) / 86_400_000));
+  const years = Math.floor(days / 365);
+  const months = Math.floor((days % 365) / 30);
+  const remainingDays = days % 30;
+  if (years) return `${years}y ${months}m in program`;
+  if (months) return `${months}m ${remainingDays}d in program`;
+  return `${days}d in program`;
+}
+
+function isInFollowUp(patient: Patient) {
+  return Boolean(patient.programmeConsent?.acceptedAt) &&
+    ['ENROLLED', 'CARE_PLAN_REVIEW', 'ACTIVE_CARE'].includes(patient.enrollmentStatus || '');
+}
+
 export default function Patients() {
   const [data, setData] = useState<Patient[] | null>(null);
   const [q, setQ] = useState("");
@@ -53,6 +76,11 @@ export default function Patients() {
             </button>
           </div>
 
+          {data && <div className="patient-registry-summary" aria-label="Patient count">
+            <div><span>Active clinic patients</span><strong>{data.length}</strong></div>
+            <div><span>Currently enrolled</span><strong>{data.filter(isInFollowUp).length}</strong></div>
+          </div>}
+
           <div className="search">
             <Search size={17} />
             <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search patients or MRN…" aria-label="Search patients" />
@@ -83,6 +111,7 @@ export default function Patients() {
                     <div>
                       <b>{p.name.first} {p.name.last}</b>
                       <span>{p.medicalRecordNumber || "No MRN"} · {p.phone || "No phone"}</span>
+                      <small>{programDuration(p.programmeConsent?.acceptedAt)}</small>
                     </div>
                   </div>
                   <span className="badge blue">{(p.enrollmentStatus || "NOT_ENROLLED").replaceAll("_", " ")}</span>

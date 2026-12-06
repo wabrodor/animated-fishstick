@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { Router, raw, type NextFunction, type Request, type Response } from 'express';
 import { z, ZodError } from 'zod';
 import { env } from '../config.js';
+import { clearRefreshCookie, createRefreshSession, isTrustedAuthOrigin, readRefreshCookie, revokeRefreshSession, setRefreshCookie, rotateRefreshSession, revokeUserRefreshSessions } from '../auth-session.js';
 import { issueAccessToken, requireOrganizationType, requireRoles, type AuthenticatedRequest } from '../auth.js';
 import { enqueueOutboxEvent } from '../outbox.js';
 import { listNotifications, markAllNotificationsRead, markNotificationRead } from '../notifications.js';
@@ -80,6 +81,7 @@ protectedRouter.patch('/clinic-team/:userId/status', requireRoles('CLINIC_ADMIN'
       { new: true },
     ).select('_id name email roles status mustChangePassword');
     if (!user) { res.status(404).json({ error: { code: 'STAFF_NOT_FOUND', message: 'Clinic staff account not found.' } }); return; }
+    if (input.status !== 'ACTIVE') await revokeUserRefreshSessions(String(user._id), 'ACCOUNT_SUSPENDED');
     res.json({ data: user });
   } catch (error) { next(error); }
 });
@@ -108,6 +110,8 @@ publicRouter.post('/auth/register-organization', async (req: Request, res: Respo
       organization.subscriptionId = subscription._id;
       await organization.save();
       const token = issueAccessToken({ userId: String(admin._id), organizationId: String(organization._id), roles: ['CLINIC_ADMIN'] });
+      const refresh = await createRefreshSession(admin);
+      setRefreshCookie(res, refresh.rawToken, refresh.session.expiresAt);
       res.status(201).json({ data: { organization: { id: organization.id, name: organization.name }, user: { id: admin.id, name: admin.name, email: admin.email, roles: admin.roles }, accessToken: token } });
     } catch (error) {
       await User.deleteMany({ organizationId: organization._id });
@@ -135,7 +139,30 @@ publicRouter.post('/auth/login', async (req: Request, res: Response, next) => {
       res.status(401).json({ error: { code: 'INVALID_CREDENTIALS', message: 'Invalid email or password.' } }); return;
     }
     const token = issueAccessToken({ userId: user.id, organizationId: String(user.organizationId), roles: user.roles as Role[] });
+    const refresh = await createRefreshSession(user);
+    setRefreshCookie(res, refresh.rawToken, refresh.session.expiresAt);
     res.json({ data: { accessToken: token, user: { id: user.id, name: user.name, email: user.email, roles: user.roles, mustChangePassword: user.mustChangePassword } } });
+  } catch (error) { next(error); }
+});
+
+publicRouter.post('/auth/refresh', async (req: Request, res: Response, next) => {
+  try {
+    if (!isTrustedAuthOrigin(req)) { res.status(403).json({ error: { code: 'ORIGIN_FORBIDDEN', message: 'This origin is not permitted to renew the session.' } }); return; }
+    const rawToken = readRefreshCookie(req);
+    if (!rawToken) { clearRefreshCookie(res); res.status(401).json({ error: { code: 'AUTH_REQUIRED', message: 'A refresh session is required.' } }); return; }
+    const result = await rotateRefreshSession(rawToken);
+    if ('error' in result) { clearRefreshCookie(res); res.status(401).json({ error: { code: 'AUTH_INVALID', message: 'The refresh session is invalid or expired.' } }); return; }
+    if (result.rawToken) setRefreshCookie(res, result.rawToken, result.session.expiresAt);
+    res.json({ data: { accessToken: result.accessToken } });
+  } catch (error) { next(error); }
+});
+
+publicRouter.post('/auth/logout', async (req: Request, res: Response, next) => {
+  try {
+    if (!isTrustedAuthOrigin(req)) { res.status(403).json({ error: { code: 'ORIGIN_FORBIDDEN', message: 'This origin is not permitted to end the session.' } }); return; }
+    await revokeRefreshSession(readRefreshCookie(req));
+    clearRefreshCookie(res);
+    res.json({ data: { success: true } });
   } catch (error) { next(error); }
 });
 
@@ -194,6 +221,9 @@ protectedRouter.patch('/me/password', async (req: Request, res, next) => {
     user.passwordHash = await bcrypt.hash(input.newPassword, 12);
     user.mustChangePassword = false;
     await user.save();
+    await revokeUserRefreshSessions(String(user._id), 'PASSWORD_CHANGED');
+    const refresh = await createRefreshSession(user);
+    setRefreshCookie(res, refresh.rawToken, refresh.session.expiresAt);
     res.json({ data: { success: true, mustChangePassword: false } });
   } catch (error) { next(error); }
 });

@@ -1,0 +1,31 @@
+.clinic-governance{position:relative;overflow:hidden;padding:clamp(18px,2.4vw,28px);border-color:color-mix(in srgb,var(--color-primary) 15%,var(--line));background:linear-gradient(145deg,rgba(255,255,255,.88),rgba(234,243,255,.6))}
+.governance-heading{align-items:flex-start;margin-bottom:12px}
+.governance-heading h2{margin:4px 0 9px;font-size:clamp(20px,2vw,25px);letter-spacing:-.04em;color:var(--ink)}
+.governance-icon{display:grid;place-items:center;width:40px;height:40px;flex:0 0 auto;border:1px solid color-mix(in srgb,var(--color-primary) 18%,transparent);border-radius:13px;background:var(--color-primary-soft);color:var(--color-primary-hover)}
+.governance-status{display:inline-flex;align-items:center;gap:7px;padding:6px 10px;border:1px solid transparent;border-radius:999px;font-size:10px;font-weight:750;line-height:1.2}
+.governance-status i{width:7px;height:7px;border-radius:50%;background:currentColor}
+.governance-status.enabled{color:var(--color-success);background:var(--color-success-soft);border-color:color-mix(in srgb,var(--color-success) 15%,transparent)}
+.governance-status.pending{color:var(--color-warning);background:var(--color-warning-soft);border-color:color-mix(in srgb,var(--color-warning) 15%,transparent)}
+.governance-status.unconfigured{color:var(--color-muted);background:rgba(100,116,139,.08);border-color:var(--line)}
+.governance-intro{max-width:850px;margin:0 0 15px;color:var(--muted);font-size:12px;line-height:1.6}
+.governance-reference{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:10px;margin-bottom:15px;padding:12px 14px;border:1px solid color-mix(in srgb,var(--color-primary) 13%,transparent);border-radius:12px;background:color-mix(in srgb,var(--color-primary-soft) 68%,white);color:var(--color-primary-hover)}
+.governance-reference>span b,.governance-reference>span small{display:block}
+.governance-reference>span b{font-size:11px}
+.governance-reference>span small{margin-top:3px;color:var(--muted);font-size:10px;line-height:1.4}
+.governance-reference>a{display:inline-flex;align-items:center;gap:5px;color:var(--color-primary-hover);font-size:10px;font-weight:750;text-decoration:none;white-space:nowrap}
+.governance-reference>a:hover{text-decoration:underline}
+.governance-form{padding:17px;border:1px solid var(--line);border-radius:14px;background:rgba(255,255,255,.62)}
+.governance-fields{display:grid;grid-template-columns:1.3fr 1fr 1fr;gap:12px}
+.governance-fields>label{position:relative;display:grid;align-content:start;gap:7px;min-width:0;color:var(--ink);font-size:11px;font-weight:700}
+.governance-fields select,.governance-fields input{width:100%;min-width:0;height:42px;padding:0 12px;border:1px solid var(--line);border-radius:10px;outline:0;background:var(--color-surface);color:var(--ink);font:inherit;font-size:12px;font-weight:550;transition:border-color .16s,box-shadow .16s}
+.governance-fields input[type=number]{padding-right:70px;font-variant-numeric:tabular-nums}
+.governance-fields select:focus,.governance-fields input:focus{border-color:var(--color-primary);box-shadow:0 0 0 3px var(--color-focus)}
+.governance-fields>label>small{min-height:28px;color:var(--muted);font-size:9px;font-weight:450;line-height:1.45}
+.governance-unit{position:absolute;right:11px;top:37px;pointer-events:none;color:var(--muted);font-size:9px;font-weight:550}
+.governance-form-footer{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-top:11px;padding-top:13px;border-top:1px solid var(--line)}
+.governance-form-footer>p{max-width:630px;margin:0;color:var(--muted);font-size:10px;line-height:1.5}
+.governance-form-footer>.primary{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:40px;padding:9px 15px;border-radius:10px;white-space:nowrap}
+.clinic-governance .inline-feedback{margin-top:12px}
+@media(max-width:820px){.governance-fields{grid-template-columns:1fr 1fr}.governance-fields>label:first-child{grid-column:1/-1}.governance-fields>label>small{min-height:0}}
+@media(max-width:560px){.clinic-governance{padding:16px}.governance-icon{width:35px;height:35px}.governance-reference{grid-template-columns:auto 1fr;gap:8px}.governance-reference>a{grid-column:2;justify-self:start}.governance-fields{grid-template-columns:1fr}.governance-fields>label:first-child{grid-column:auto}.governance-form{padding:12px}.governance-form-footer{align-items:stretch;flex-direction:column}.governance-form-footer>.primary{width:100%}}
+@media(prefers-reduced-motion:reduce){.governance-fields select,.governance-fields input{transition:none}}

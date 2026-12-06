@@ -42,7 +42,7 @@ export async function scheduleHypertensionDraftGeneration(input: {
   assessmentId: string;
   attempt: number;
 }): Promise<string> {
-  const jobId = `hypertension-draft-${input.enrollmentId}-${input.assessmentId}-${input.attempt}`;
+  const jobId = hypertensionDraftGenerationJobId(input);
   const job = await aiCarePlanQueue.add(
     'generate-hypertension-draft',
     input,
@@ -55,6 +55,22 @@ export async function scheduleHypertensionDraftGeneration(input: {
     },
   );
   return String(job.id);
+}
+
+export function hypertensionDraftGenerationJobId(input: { enrollmentId: string; assessmentId: string; attempt: number }) {
+  return `hypertension-draft-${input.enrollmentId}-${input.assessmentId}-${input.attempt}`;
+}
+
+export async function scheduleNutritionPlanReview(planId: string, dueAt: Date): Promise<void> {
+  const delay = Math.max(0, dueAt.getTime() - Date.now());
+  await apexcareOperationalQueue.add('nutrition-plan-review-due', { planId }, {
+    delay,
+    jobId: `nutrition-plan-review-${planId}-${dueAt.getTime()}`,
+    removeOnComplete: 1000,
+    removeOnFail: 5000,
+    attempts: 3,
+    backoff: { type: 'exponential', delay: 2000 },
+  });
 }
 
 
@@ -137,6 +153,17 @@ export async function scheduleClinicalReviewSla(reviewCaseId: string, dueAt: Dat
       backoff: { type: 'exponential', delay: 2000 },
     },
   );
+}
+
+export async function scheduleOpdTriageAcknowledgementSla(visitId: string, dueAt: Date): Promise<void> {
+  await apexcareOperationalQueue.add('opd-triage-ack-sla', { visitId }, {
+    delay: Math.max(0, dueAt.getTime() - Date.now()),
+    jobId: `opd-triage-ack-sla-${visitId}`,
+    removeOnComplete: 1000,
+    removeOnFail: 5000,
+    attempts: 3,
+    backoff: { type: 'exponential', delay: 2000 },
+  });
 }
 
 export async function scheduleCarePlanReviewSla(draftId: string, dueAt: Date): Promise<void> {

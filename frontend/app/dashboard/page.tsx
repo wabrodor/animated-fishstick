@@ -18,6 +18,8 @@ import {
   UserPlus,
   WalletCards,
   RefreshCw,
+  Calculator,
+  TrendingUp,
 } from 'lucide-react';
 import { Gate, RoleGate, Shell } from '@/components/Shell';
 import {
@@ -33,6 +35,10 @@ import {
   coordinatorReviews,
   subscription,
   todayAppointments,
+  opdTriageWorklist,
+  opdTriageStatus,
+  opdTriageRouting,
+  updateOpdTriageRouting,
 } from '@/lib/api';
 import type {
   Appointment,
@@ -47,7 +53,10 @@ import type {
   CoordinatorEscalation,
   ApexCareReferral,
   SubscriptionSummary,
+  OpdTriageWorklistItem,
 } from '@/types/api';
+import '@/styles/roi-calculator.css';
+import '@/styles/governance.css';
 
 function Badge({ value, tone = 'blue' }: { value?: string | number; tone?: 'blue' | 'success' | 'warn' | 'danger' }) {
   return <span className={`badge ${tone}`}>{String(value ?? '').replaceAll('_', ' ')}</span>;
@@ -67,12 +76,27 @@ function Stat({ icon: Icon, label, value, tone = 'blue', detail }: { icon: typeo
 function ClinicAdminDashboard() {
   const [data, setData] = useState<{ patients: Patient[]; subscription: SubscriptionSummary; team: ClinicTeamMember[]; queue: CareQueue } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [triageStatus, setTriageStatus] = useState<{ enabled: boolean; configured: boolean } | null>(null);
+  const [triageConfig, setTriageConfig] = useState({ backupClinicianId: '', redAcknowledgementTimeoutSeconds: 60, orangeAcknowledgementTimeoutSeconds: 300 });
+  const [triageSaving, setTriageSaving] = useState(false);
+  const [triageMessage, setTriageMessage] = useState<string | null>(null);
 
   useEffect(() => {
     Promise.all([patients(), subscription(), clinicTeam(), queue()])
       .then(([patientList, sub, team, careQueue]) => setData({ patients: patientList, subscription: sub, team, queue: careQueue }))
       .catch((e) => setError(e instanceof Error ? e.message : 'Unable to load clinic overview.'));
+    Promise.all([opdTriageStatus(), opdTriageRouting()]).then(([status, routing]) => { setTriageStatus(status); setTriageConfig(routing); }).catch(() => setTriageStatus({ enabled: false, configured: false }));
   }, []);
+
+  async function saveTriageRouting(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault(); setTriageSaving(true); setTriageMessage(null);
+    try {
+      await updateOpdTriageRouting(triageConfig);
+      const status = await opdTriageStatus(); setTriageStatus(status);
+      setTriageMessage(status.enabled ? 'Governance settings saved. Hypertension OPD triage is enabled.' : 'Governance settings saved. Clinical approval or the platform feature flag is still pending.');
+    } catch (e) { setTriageMessage(e instanceof Error ? e.message : 'Unable to save clinical governance settings.'); }
+    finally { setTriageSaving(false); }
+  }
 
   if (error) return <div className="card glass alert-error page-enter"><b>Clinic overview unavailable.</b><p>{error}</p></div>;
   if (!data) return <DashboardSkeleton />;
@@ -104,6 +128,8 @@ function ClinicAdminDashboard() {
         <Stat icon={ClipboardList} label="Patients in follow-up" value={enrolledPatients} detail={`${data.patients.length} active clinic patients`} />
         <Stat icon={ShieldCheck} label="Team members" value={data.team.length} detail={`${data.team.filter((x) => x.status === 'ACTIVE').length} active`} />
       </section>
+
+      <ClinicRoiCalculator enrolledPatients={enrolledPatients} />
 
       <section className="grid g2 section">
         <div className="card glass page-enter admin-revenue-teaser">
@@ -138,6 +164,17 @@ function ClinicAdminDashboard() {
         </div>
       </section>
 
+      <section className="card glass section page-enter clinic-governance">
+        <div className="section-head governance-heading"><div><div className="eyebrow">Clinical governance setup</div><h2>Hypertension triage readiness</h2><span className={`governance-status ${triageStatus?.enabled ? 'enabled' : triageStatus?.configured ? 'pending' : 'unconfigured'}`}><i/>{triageStatus?.enabled ? 'Enabled' : triageStatus?.configured ? 'Approved · awaiting enablement' : 'Not configured'}</span></div><div className="governance-icon"><ShieldCheck size={19}/></div></div>
+        <p className="governance-intro">Assign an active backup clinician and set acknowledgement targets for staff escalation. Triage remains governed by the centrally approved adult hypertension protocol and medical-director approval.</p>
+        <div className="governance-reference"><ShieldCheck size={16}/><span><b>Guideline reference</b><small>Ministry of Health and Family Welfare · Hypertension Standard Treatment Guidelines</small></span><a href="https://clinicalestablishments.mohfw.gov.in/en/standard-treatment-guidelines" target="_blank" rel="noreferrer">View guideline <ArrowUpRight size={13}/></a></div>
+        <form className="glass-subtle governance-form" onSubmit={(event) => void saveTriageRouting(event)}>
+          <div className="governance-fields"><label>Backup clinician<select required value={triageConfig.backupClinicianId} onChange={(event) => setTriageConfig((current) => ({ ...current, backupClinicianId: event.target.value }))}><option value="">Select an active clinician</option>{data.team.filter((member) => member.status === 'ACTIVE' && member.roles.includes('CLINICIAN')).map((member) => <option key={member._id} value={member._id}>{member.name}</option>)}</select><small>Receives escalation if the assigned clinician does not acknowledge.</small></label><label>RED acknowledgement target<span className="governance-unit">Seconds</span><input required type="number" min={1} max={86400} value={triageConfig.redAcknowledgementTimeoutSeconds} onChange={(event) => setTriageConfig((current) => ({ ...current, redAcknowledgementTimeoutSeconds: Number(event.target.value) }))} /><small>Target before the backup clinician is notified.</small></label><label>ORANGE acknowledgement target<span className="governance-unit">Seconds</span><input required type="number" min={1} max={86400} value={triageConfig.orangeAcknowledgementTimeoutSeconds} onChange={(event) => setTriageConfig((current) => ({ ...current, orangeAcknowledgementTimeoutSeconds: Number(event.target.value) }))} /><small>Target before the backup clinician is notified.</small></label></div>
+          <div className="governance-form-footer"><p>Acknowledgement targets support staff escalation. They do not delay clinician assessment under the approved protocol.</p><button className="primary" disabled={triageSaving || !triageStatus}>{triageSaving ? 'Saving…' : 'Save governance settings'}</button></div>
+          {triageMessage && <div className="inline-feedback page-enter" role="status">{triageMessage}</div>}
+        </form>
+      </section>
+
       <section className="card glass section page-enter">
         <div className="section-head"><div><div className="eyebrow">Care team</div><h2>Team at a glance</h2></div><Link className="muted" href="/team">Manage <ArrowUpRight size={13} /></Link></div>
         <div className="team-grid">
@@ -155,10 +192,88 @@ function ClinicAdminDashboard() {
   );
 }
 
+type RoiSettings = { baseFee: number; includedPatients: number; additionalPatientFee: number; staffHoursSaved: number; staffHourlyCost: number };
+type RevenueRates = { opVisit: number; labPanel: number; monthlyMedicines: number };
+const ROI_DEFAULTS: RoiSettings = { baseFee: 2000, includedPatients: 25, additionalPatientFee: 50, staffHoursSaved: 0, staffHourlyCost: 0 };
+const ROI_REVENUE_DEFAULTS: RevenueRates = { opVisit: 100, labPanel: 100, monthlyMedicines: 100 };
+const roiMoney = (value: number) => `₹${Math.round(value).toLocaleString('en-IN')}`;
+
+function ClinicRoiCalculator({ enrolledPatients }: { enrolledPatients: number }) {
+  const [clinicId, setClinicId] = useState('clinic');
+  const [settings, setSettings] = useState<RoiSettings>(ROI_DEFAULTS);
+  const [rates, setRates] = useState<RevenueRates>(ROI_REVENUE_DEFAULTS);
+  const [loaded, setLoaded] = useState(false);
+
+  useEffect(() => {
+    try {
+      const user = JSON.parse(localStorage.getItem('apexcare_user') || '{}');
+      const id = typeof user.organizationId === 'string' ? user.organizationId : 'clinic';
+      setClinicId(id);
+      const saved = localStorage.getItem(`apexcare_clinic_roi_v1_${id}`);
+      if (saved) {
+        const next = JSON.parse(saved) as Partial<RoiSettings>;
+        const read = (key: keyof RoiSettings) => Number.isFinite(next[key]) ? Math.max(0, Number(next[key])) : ROI_DEFAULTS[key];
+        setSettings({ baseFee: read('baseFee'), includedPatients: read('includedPatients'), additionalPatientFee: read('additionalPatientFee'), staffHoursSaved: read('staffHoursSaved'), staffHourlyCost: read('staffHourlyCost') });
+      }
+      const savedRates = localStorage.getItem(`apexcare_clinic_revenue_rates_v1_${id}`);
+      if (savedRates) {
+        const next = JSON.parse(savedRates) as Partial<RevenueRates>;
+        setRates({ opVisit: Number.isFinite(next.opVisit) ? Math.max(0, Number(next.opVisit)) : 100, labPanel: Number.isFinite(next.labPanel) ? Math.max(0, Number(next.labPanel)) : 100, monthlyMedicines: Number.isFinite(next.monthlyMedicines) ? Math.max(0, Number(next.monthlyMedicines)) : 100 });
+      }
+    } catch { /* Use the stated pricing example and existing projection defaults if browser storage is unavailable. */ }
+    setLoaded(true);
+  }, []);
+
+  function update(key: keyof RoiSettings, value: number) {
+    const next = { ...settings, [key]: Math.max(0, value) };
+    setSettings(next);
+    try { localStorage.setItem(`apexcare_clinic_roi_v1_${clinicId}`, JSON.stringify(next)); } catch { /* Keep the current session values. */ }
+  }
+
+  const monthlyBillingsPerPatient = rates.opVisit + rates.monthlyMedicines + rates.labPanel / 3;
+  const projectedBillings = enrolledPatients * monthlyBillingsPerPatient;
+  const overagePatients = Math.max(0, enrolledPatients - settings.includedPatients);
+  const programCost = settings.baseFee + overagePatients * settings.additionalPatientFee;
+  const staffTimeValue = settings.staffHoursSaved * settings.staffHourlyCost;
+  const valueAfterProgramFee = projectedBillings + staffTimeValue - programCost;
+  const returnMultiple = programCost > 0 ? (projectedBillings + staffTimeValue) / programCost : 0;
+  const chartMax = Math.max(1, projectedBillings, programCost, staffTimeValue);
+  const barWidth = (value: number) => `${Math.max(value > 0 ? 2 : 0, Math.min(100, value / chartMax * 100))}%`;
+  const field = (key: keyof RoiSettings, label: string, prefix?: string) => (
+    <label className="roi-field" key={key}><span>{label}</span><div>{prefix && <b>{prefix}</b>}<input type="number" min="0" step={key === 'includedPatients' ? 1 : key === 'staffHoursSaved' ? 0.5 : 50} value={settings[key]} onChange={(event) => update(key, Number(event.target.value) || 0)} /></div></label>
+  );
+
+  return <section className="roi-panel card glass section page-enter" aria-labelledby="clinic-roi-title">
+    <div className="roi-heading"><div><span className="eyebrow">Clinic business planning</span><h2 id="clinic-roi-title"><Calculator size={20}/> Program ROI calculator</h2><p>Compare projected follow-up billings and staff time value with the monthly program fee.</p></div><span className="roi-example-tag">Starts with your ₹2,000 + ₹50 example</span></div>
+    <div className="roi-layout">
+      <div className="roi-inputs">
+        <div className="roi-input-group"><h3>Program pricing</h3><p>Adjust these assumptions to match the subscription offer.</p><div className="roi-fields">{field('baseFee','Monthly base fee','₹')}{field('includedPatients','Patients included')}{field('additionalPatientFee','Fee per extra patient','₹')}</div></div>
+        <div className="roi-input-group"><h3>Staff time value</h3><p>Enter estimated hours saved across your team per month.</p><div className="roi-fields">{field('staffHoursSaved','Hours saved per month')}{field('staffHourlyCost','Average staff cost per hour','₹')}</div></div>
+        <div className="roi-revenue-source"><TrendingUp size={17}/><span><b>{roiMoney(monthlyBillingsPerPatient)} projected gross billing / enrolled patient / month</b><small>Uses your clinic charge assumptions from Revenue projection (12 OP visits, 4 lab panels and 12 medicine months per year).</small></span><Link href="/clinic-revenue">Edit charges <ArrowUpRight size={13}/></Link></div>
+      </div>
+      <div className="roi-results">
+        <div className="roi-result-top"><span>Estimated monthly value after program fee</span><strong className={valueAfterProgramFee >= 0 ? 'roi-positive' : 'roi-negative'}>{loaded ? `${valueAfterProgramFee >= 0 ? '+' : '−'}${roiMoney(Math.abs(valueAfterProgramFee))}` : '—'}</strong><small>At {enrolledPatients} enrolled patients · estimate, not collected revenue or profit</small></div>
+        <div className="roi-metric-grid"><div><span>Projected gross billings</span><b>{roiMoney(projectedBillings)}<small> / month</small></b></div><div><span>Program fee</span><b>{roiMoney(programCost)}<small> / month</small></b></div><div><span>Staff time value</span><b>{roiMoney(staffTimeValue)}<small> / month</small></b></div><div><span>Value-to-fee ratio</span><b>{returnMultiple.toFixed(1)}<small>×</small></b></div></div>
+        <div className="roi-chart" role="img" aria-label={`Monthly projected gross billings ${roiMoney(projectedBillings)}, program fee ${roiMoney(programCost)}, staff time value ${roiMoney(staffTimeValue)}`}>
+          <RoiBar label="Gross billings estimate" value={projectedBillings} max={chartMax} tone="revenue"/>
+          <RoiBar label="Staff time value" value={staffTimeValue} max={chartMax} tone="time"/>
+          <RoiBar label="Program fee" value={programCost} max={chartMax} tone="cost"/>
+        </div>
+        <div className="roi-cost-formula">Monthly program fee = {roiMoney(settings.baseFee)} base + {overagePatients} extra patients × {roiMoney(settings.additionalPatientFee)} = <b>{roiMoney(programCost)}</b></div>
+      </div>
+    </div>
+    <p className="roi-disclaimer">This is a planning estimate based on clinic-entered charges and staff-time assumptions. It does not include actual collections, unpaid bills, clinic operating costs, or clinical outcomes. Edit the charge estimates and saved assumptions to reflect your clinic.</p>
+  </section>;
+}
+
+function RoiBar({ label, value, max, tone }: { label: string; value: number; max: number; tone: 'revenue'|'time'|'cost' }) {
+  return <div className={`roi-bar-row ${tone}`}><div><span>{label}</span><b>{roiMoney(value)}</b></div><div className="roi-track"><i style={{ width: `${value > 0 ? Math.max(2, value / max * 100) : 0}%` }}/></div></div>;
+}
+
 function ClinicalDashboard() {
-  const [data, setData] = useState<{ patients: Patient[]; signals: ClinicalSignal[]; reviews: ClinicalReviewCase[]; appointments: Appointment[] } | null>(null);
+  const [data, setData] = useState<{ patients: Patient[]; signals: ClinicalSignal[]; reviews: ClinicalReviewCase[]; appointments: Appointment[]; opdTriage: OpdTriageWorklistItem[] } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [filter, setFilter] = useState<'ALL' | 'URGENT' | 'SIGNALS' | 'MEDICATION' | 'CARE_PLANS' | 'APPOINTMENTS'>('ALL');
+  const [filter, setFilter] = useState<'ALL' | 'URGENT' | 'SIGNALS' | 'MEDICATION' | 'CARE_PLANS' | 'APPOINTMENTS' | 'OPD_TRIAGE'>('ALL');
   const [refreshing, setRefreshing] = useState(false);
 
   async function loadWorkspace() {
@@ -169,13 +284,14 @@ function ClinicalDashboard() {
       start.setHours(0, 0, 0, 0);
       const end = new Date(start);
       end.setDate(end.getDate() + 1);
-      const [patientList, signalList, reviewList, appointmentList] = await Promise.all([
+      const [patientList, signalList, reviewList, appointmentList, opdTriage] = await Promise.all([
         patients(),
         clinicalSignals(),
         clinicalReviewQueue(),
         todayAppointments(start.toISOString(), end.toISOString()),
+        opdTriageWorklist(),
       ]);
-      setData({ patients: patientList, signals: signalList, reviews: reviewList, appointments: appointmentList });
+      setData({ patients: patientList, signals: signalList, reviews: reviewList, appointments: appointmentList, opdTriage });
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Unable to load clinical worklist.');
     } finally {
@@ -192,7 +308,7 @@ function ClinicalDashboard() {
 
   type WorklistTask = {
     id: string;
-    category: 'SIGNALS' | 'MEDICATION' | 'CARE_PLANS' | 'APPOINTMENTS';
+    category: 'SIGNALS' | 'MEDICATION' | 'CARE_PLANS' | 'APPOINTMENTS' | 'OPD_TRIAGE';
     priority: 'HIGH' | 'MEDIUM' | 'LOW';
     title: string;
     description: string;
@@ -207,8 +323,25 @@ function ClinicalDashboard() {
   const patientById = new Map<string, Patient>(
     data.patients.map((patient) => [patient._id, patient] as const),
   );
-  const openSignals = data.signals.filter((signal) => signal.status === 'OPEN' || signal.status === 'ACTION_REQUIRED');
+  const openSignals = data.signals.filter((signal) => signal.status === 'OPEN');
   const tasks: WorklistTask[] = [
+    ...data.opdTriage.map((visit) => {
+      const patient = typeof visit.patientId === 'object' ? visit.patientId : patientById.get(visit.patientId);
+      const patientId = typeof visit.patientId === 'object' ? visit.patientId._id : visit.patientId;
+      const level = visit.effectiveTriageLevel ?? visit.triageEvaluations?.at(-1)?.triageLevel ?? 'NEEDS_CLINICIAN_REVIEW';
+      return {
+        id: `opd-triage-${visit._id}`,
+        category: 'OPD_TRIAGE' as const,
+        priority: ['RED', 'ORANGE', 'NEEDS_CLINICIAN_REVIEW'].includes(level) ? 'HIGH' as const : level === 'YELLOW' ? 'MEDIUM' as const : 'LOW' as const,
+        title: `${level.replaceAll('_', ' ')} OPD triage`,
+        description: `${visit.triageEvaluations?.at(-1)?.assignedQueue?.replaceAll('_', ' ') ?? 'Clinician review'}${visit.reason ? ` · ${visit.reason}` : ''}`,
+        patientId,
+        patientName: patient ? `${patient.name.first} ${patient.name.last || ''}`.trim() : `Patient ${patientId.slice(-6)}`,
+        mrn: patient?.medicalRecordNumber,
+        href: `/patients/${patientId}?section=opd`,
+        createdAt: visit.visitAt,
+      };
+    }),
     ...data.appointments.map((appointment) => {
       const patient = typeof appointment.patientId === 'object' ? appointment.patientId : patientById.get(appointment.patientId);
       const patientId = typeof appointment.patientId === 'object' ? appointment.patientId._id : appointment.patientId;
@@ -236,7 +369,7 @@ function ClinicalDashboard() {
         patientId: signal.patientId,
         patientName: patient ? `${patient.name.first} ${patient.name.last || ''}`.trim() : `Patient ${signal.patientId.slice(-6)}`,
         mrn: patient?.medicalRecordNumber,
-        href: `/patients/${signal.patientId}`,
+        href: `/patients/${signal.patientId}?section=signals`,
         createdAt: signal.createdAt,
       };
     }),
@@ -269,7 +402,7 @@ function ClinicalDashboard() {
         patientId: patient._id,
         patientName: `${patient.name.first} ${patient.name.last || ''}`.trim(),
         mrn: patient.medicalRecordNumber,
-        href: `/patients/${patient._id}`,
+        href: `/patients/${patient._id}/care-plan-drafts`,
       })),
   ];
 
@@ -291,6 +424,7 @@ function ClinicalDashboard() {
     if (filter === 'MEDICATION') return task.category === 'MEDICATION';
     if (filter === 'CARE_PLANS') return task.category === 'CARE_PLANS';
     if (filter === 'APPOINTMENTS') return task.category === 'APPOINTMENTS';
+    if (filter === 'OPD_TRIAGE') return task.category === 'OPD_TRIAGE';
     return true;
   });
   const urgentCount = tasks.filter((task) => task.priority === 'HIGH').length;
@@ -298,7 +432,7 @@ function ClinicalDashboard() {
   const carePlanCount = tasks.filter((task) => task.category === 'CARE_PLANS').length;
 
   const categoryLabel = (category: WorklistTask['category']) =>
-    category === 'SIGNALS' ? 'Clinical signal' : category === 'MEDICATION' ? 'Medication review' : category === 'APPOINTMENTS' ? 'Appointment' : 'Care plan';
+    category === 'SIGNALS' ? 'Clinical signal' : category === 'MEDICATION' ? 'Medication review' : category === 'APPOINTMENTS' ? 'Appointment' : category === 'OPD_TRIAGE' ? 'OPD triage' : 'Care plan';
   const priorityTone = (priority: WorklistTask['priority']): 'danger' | 'warn' | 'blue' =>
     priority === 'HIGH' ? 'danger' : priority === 'MEDIUM' ? 'warn' : 'blue';
 
@@ -308,7 +442,7 @@ function ClinicalDashboard() {
         <div>
           <div className="eyebrow">Your clinical worklist</div>
           <h2>What needs your clinical attention today?</h2>
-          <p>Start with high-priority exceptions, then work through medication verification and care-plan reviews. Operational follow-up remains with the coordinator.</p>
+          <p>Start with urgent OPD triage and other high-priority exceptions, then work through medication verification and care-plan reviews. Operational follow-up remains with the coordinator.</p>
         </div>
         <button className="secondary" onClick={() => void loadWorkspace()} disabled={refreshing}>
           <Activity size={14} /> {refreshing ? 'Refreshing…' : 'Refresh tasks'}
@@ -357,6 +491,7 @@ function ClinicalDashboard() {
             ['MEDICATION', 'Medication'],
             ['CARE_PLANS', 'Care plans'],
             ['APPOINTMENTS', 'Today’s appointments'],
+            ['OPD_TRIAGE', 'OPD triage'],
           ] as const).map(([value, label]) => (
             <button
               key={value}
@@ -402,7 +537,7 @@ function ClinicalDashboard() {
           <div className="empty-state compact">
             <CheckCircle2 size={24} />
             <b>{filter === 'ALL' ? 'Your clinical worklist is clear' : 'No tasks in this category'}</b>
-            <span>{filter === 'ALL' ? 'There are no open clinical signals, medication reviews, or care plans awaiting review.' : 'Try another filter to see other outstanding work.'}</span>
+          <span>{filter === 'ALL' ? 'There are no urgent OPD triage encounters, clinical signals, medication reviews, or care plans awaiting review.' : 'Try another filter to see other outstanding work.'}</span>
           </div>
         )}
         <p className="muted" style={{ marginTop: 16, fontSize: 12 }}>

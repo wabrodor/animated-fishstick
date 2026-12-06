@@ -4,9 +4,10 @@ import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Activity, ArrowRight, ShieldCheck, Stethoscope, UserRound, UsersRound } from 'lucide-react';
 import { login } from '@/lib/api';
+import { logoutSession } from '@/lib/auth-session';
 import type { Role } from '@/types/api';
 
-type Experience = 'clinic' | 'apex' | 'patient';
+type Experience = 'clinic' | 'apex' | 'patient' | 'platform';
 
 const config: Record<Experience, {
   eyebrow: string;
@@ -16,6 +17,8 @@ const config: Record<Experience, {
   icon: typeof Activity;
   allowedRoles: Role[];
   successPath: string;
+  placeholder: string;
+  securityText: string;
 }> = {
   clinic: {
     eyebrow: 'Secure clinic access',
@@ -25,6 +28,8 @@ const config: Record<Experience, {
     icon: Stethoscope,
     allowedRoles: ['CLINIC_ADMIN', 'CLINICIAN', 'CLINIC_COORDINATOR'],
     successPath: '/dashboard',
+    placeholder: 'name@yourclinic.com',
+    securityText: 'Your clinic workspace is protected. Only authorized clinic team members can access patient information.',
   },
   apex: {
     eyebrow: 'ApexCare operations',
@@ -34,6 +39,8 @@ const config: Record<Experience, {
     icon: UsersRound,
     allowedRoles: ['APEXCARE_COORDINATOR', 'APEXCARE_DIETITIAN', 'APEXCARE_SPECIALIST', 'APEXCARE_DOCTOR', 'PLATFORM_ADMIN'],
     successPath: '/apex',
+    placeholder: 'team@apexcare.in',
+    securityText: 'ApexCare operations access is protected and restricted to authorized network team members.',
   },
   patient: {
     eyebrow: 'Your care, simply presented',
@@ -43,6 +50,19 @@ const config: Record<Experience, {
     icon: UserRound,
     allowedRoles: ['PATIENT'],
     successPath: '/patient',
+    placeholder: 'you@example.com',
+    securityText: 'Your account is protected by ApexCare authentication.',
+  },
+  platform: {
+    eyebrow: 'Platform administration',
+    title: 'Super Admin access.',
+    subtitle: 'Manage clinics, accounts, subscriptions and platform operations.',
+    badge: 'Super Admin workspace',
+    icon: ShieldCheck,
+    allowedRoles: ['PLATFORM_ADMIN'],
+    successPath: '/platform',
+    placeholder: 'admin@apexcare.in',
+    securityText: 'Platform administration is restricted to authorized Super Admin accounts.',
   },
 };
 
@@ -63,9 +83,9 @@ export default function LoginExperience({ experience }: { experience: Experience
       const result = await login(email.trim(), pw);
       const matches = result.user.roles.some((role) => copy.allowedRoles.includes(role));
       if (!matches) {
+        await logoutSession();
         throw Object.assign(new Error(`This account belongs to a different ApexCare workspace.`), { code: 'WRONG_WORKSPACE' });
       }
-      localStorage.setItem('apexcare_token', result.accessToken);
       localStorage.setItem('apexcare_user', JSON.stringify(result.user));
       if (result.user.mustChangePassword) {
         router.push('/account/password');
@@ -80,11 +100,12 @@ export default function LoginExperience({ experience }: { experience: Experience
   }
 
   return (
-    <main className="login login-experience page-enter">
+    <main className={`login login-experience login-experience--${experience} page-enter`}>
       <section className="card glass login-card">
-        <div className="brand">
+        <div className="brand login-brand">
           <div className="mark"><Activity size={20} /></div>
           <div><b>ApexCare</b><small>{copy.badge}</small></div>
+          <span className="login-workspace-label">{experience === 'clinic' ? 'CARE DELIVERY' : experience === 'apex' ? 'NETWORK OPERATIONS' : experience === 'platform' ? 'PLATFORM ADMIN' : 'PATIENT PORTAL'}</span>
         </div>
 
         <div className="login-hero-icon glass-subtle">
@@ -100,7 +121,7 @@ export default function LoginExperience({ experience }: { experience: Experience
         <form onSubmit={submit}>
           <div className="field">
             <label>Email</label>
-            <input required autoComplete="email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@clinic.com" />
+            <input required autoComplete="email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder={copy.placeholder} />
           </div>
           <div className="field">
             <label>Password</label>
@@ -117,7 +138,7 @@ export default function LoginExperience({ experience }: { experience: Experience
 
         <div className="login-security muted">
           <ShieldCheck size={15} />
-          <span>Authentication and authorization are enforced by the ApexCare API.</span>
+          <span>{copy.securityText}</span>
         </div>
       </section>
     </main>

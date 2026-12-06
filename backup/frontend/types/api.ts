@@ -3,16 +3,15 @@ export type Patient = {
   medicalRecordNumber?: string;
   name: { first: string; last?: string };
   dateOfBirth?: string;
-  sexAtBirth?: 'FEMALE' | 'MALE' | 'INTERSEX' | 'NOT_RECORDED';
+  ageAtRegistration?: number;
   phone?: string;
   whatsapp?: string;
   preferredLanguage?: string;
   preferredContactChannel?: 'PHONE' | 'SMS' | 'WHATSAPP' | 'APP';
-  contactProfileLastUpdatedAt?: string;
-  contactProfileLastUpdatedByUserId?: string;
   assignedClinicianId?: string;
-  assignedClinicianName?: string | null;
   enrollmentStatus?: string;
+  programmeConsent?: { acceptedAt?: string | number };
+  labAiProcessingConsent?: { status?: 'GRANTED' | 'DECLINED'; policyVersion?: string; recordedAt?: string; recordedByUserId?: string };
   status?: string;
   conditions?: Array<{ code: string; status?: string; diagnosedAt?: string }>;
 };
@@ -25,7 +24,7 @@ export type CreatePatientInput = {
     last?: string;
   };
 
-  dateOfBirth?: string;
+  ageAtRegistration: number;
 
   sexAtBirth?:
     | 'FEMALE'
@@ -106,21 +105,34 @@ export type VitalRecord = {
   recordedAt: string;
   source?: string;
   bloodPressure?: { systolic?: number; diastolic?: number; pulse?: number };
-  bloodSugar?: { value: number; type: 'FASTING' | 'POST_PRANDIAL' | 'RANDOM' | 'HBA1C'; unit: 'MG_DL' | 'PERCENT' };
   weightKg?: number;
-  symptoms?: string[];
-  notes?: string;
 };
 export type OpdVisit = {
   _id: string;
   visitAt: string;
-  clinicianId?: string;
+  status?: 'OPEN' | 'COMPLETED' | 'PLAN_UPDATE_REQUESTED';
   reason?: string;
+  onset?: string;
+  symptoms?: string[];
   assessment?: string;
-  planAdjustment?: string;
-  carePlanId?: string;
+  outcome?: 'NO_PLAN_CHANGE' | 'PLAN_UPDATE_REQUIRED';
+  clinicianId?: string;
   vitalsRecordId?: string;
-  notes?: string; // legacy display fallback for older records
+  prescriptionDocumentId?: string;
+  planUpdateDraftId?: string;
+  notes?: string;
+  triageOverrideLevel?: string;
+  triageAcknowledgedAt?: string;
+  triageEvaluations?: Array<{ protocolId: string; protocolVersion: string; triageLevel: string; reasonCodes: string[]; pathwayStatus: string; measurementQuality: string; meanSystolic?: number; meanDiastolic?: number; requiresImmediateAcknowledgement: boolean; assignedQueue: string }>;
+};
+export type OpdTriageWorklistItem = {
+  _id: string;
+  visitAt: string;
+  reason?: string;
+  effectiveTriageLevel?: string;
+  triageOverrideLevel?: string;
+  triageEvaluations?: Array<{ triageLevel: string; assignedQueue: string; reasonCodes: string[] }>;
+  patientId: string | { _id: string; name: { first: string; last?: string }; medicalRecordNumber?: string };
 };
 export type ServiceCase = {
   _id: string;
@@ -216,15 +228,13 @@ export type CareQueue = {
 };
 
 export type NewDiagnosisQueueItem = {
-  referralId?: string;
   patientId: string;
+
   medicalRecordNumber?: string;
+
   patientName: string;
-  condition?: string;
+
   diagnosedAt: string | null;
-  referredAt?: string;
-  staffEscalationDueAt?: string;
-  staffEscalatedAt?: string | null;
 
   enrollmentStatus:
     | 'NOT_ENROLLED'
@@ -235,6 +245,11 @@ export type NewDiagnosisQueueItem = {
 
   assignedClinicianId?: string;
   assignedClinicianName?: string | null;
+  condition?: string;
+  referralId?: string;
+  referredAt?: string;
+  staffEscalationDueAt?: string;
+  staffEscalatedAt?: string | null;
 };
 
 export type VisitAssistQuestion = {
@@ -284,6 +299,8 @@ export type Me = {
   email: string;
   roles: Role[];
   organizationId: string;
+  organizationName?: string | null;
+  clinicAdminUser?: { id: string; name: string; username: string } | null;
   mustChangePassword?: boolean;
 };
 
@@ -295,6 +312,14 @@ export type LabDocument = {
   extractionStatus?: string;
   structuringStatus?: string;
   interpretationStatus?: string;
+  processingStage?: string;
+  processingVersion?: number;
+  processingAttempts?: number;
+  safeLastErrorCode?: string;
+  extractionWarningCode?: string;
+  ocrEngine?: string;
+  ocrEngineVersion?: string;
+  ocrWarningCode?: string;
   structuredResultCount?: number;
   uploadedAt?: string;
   createdAt?: string;
@@ -311,6 +336,10 @@ export type LabResult = {
   referenceRangeText?: string;
   abnormalFlag: 'HIGH' | 'LOW' | 'NORMAL' | 'UNKNOWN';
   extractionConfidence?: number;
+  reviewStatus?: 'UNVERIFIED' | 'VERIFIED' | 'SUPERSEDED';
+  sourceText?: string;
+  sourcePage?: number;
+  extractionMethod?: string;
 };
 
 export type LabInterpretation = {
@@ -327,6 +356,20 @@ export type LabInterpretation = {
   patientLanguage?: string;
   provider?: string;
   model?: string;
+  createdAt?: string;
+};
+
+export type Appointment = {
+  _id: string;
+  patientId: string | { _id: string; name: { first: string; last?: string }; medicalRecordNumber?: string };
+  clinicianId: string | { _id: string; name: string };
+  startsAt: string;
+  endsAt: string;
+  type: 'FOLLOW_UP' | 'LAB_REVIEW' | 'GENERAL';
+  reason?: string;
+  status: 'SCHEDULED' | 'NEEDS_RESCHEDULE' | 'COMPLETED' | 'CANCELLED' | 'NO_SHOW';
+  source?: 'MANUAL' | 'CARE_PLAN';
+  rescheduleNote?: string;
   createdAt?: string;
 };
 
@@ -356,6 +399,18 @@ export type Medication = {
   discontinuedAt?: string;
 };
 
+export type MedicationHistoryRecord = {
+  _id: string;
+  medicationRecordId: string;
+  prescriptionDocumentId: string;
+  version: number;
+  action: 'CREATED' | 'UPDATED' | 'DISCONTINUED';
+  snapshot: Medication;
+  reason?: string;
+  changedByUserId: string;
+  changedAt: string;
+};
+
 export type CarePlanExecution = {
   execution: Record<string, any>;
   milestones: Array<Record<string, any>>;
@@ -366,10 +421,8 @@ export type CarePlanExecution = {
 export type PrescriptionDocument = {
   _id: string;
   fileName?: string;
-  mimeType?: string;
-  sizeBytes?: number;
-  status?: 'CAPTURED' | 'ANALYZING' | 'VERIFICATION_REQUIRED' | 'VERIFIED' | 'NEEDS_CLINICAL_REVIEW' | string;
-  analysisStatus?: 'NOT_STARTED' | 'PENDING' | 'COMPLETED' | 'FAILED' | string;
+  status?: string;
+  analysisStatus?: string;
   clinicalReviewReason?: string;
   capturedAt?: string;
   createdAt?: string;
@@ -377,30 +430,10 @@ export type PrescriptionDocument = {
 
 export type MedicationDraft = {
   _id: string;
-  status?: 'DRAFT' | 'VERIFICATION_REQUIRED' | 'VERIFYING' | 'VERIFIED' | 'REJECTED' | string;
+  status?: string;
   clinicalReviewRequired?: boolean;
-  clinicalReviewReason?: string;
-  rawText?: string;
-  medications?: Array<{
-    name: string;
-    strength?: string;
-    dose?: string;
-    route?: string;
-    frequency?: string;
-    duration?: string;
-    instructions?: string;
-    confidence?: number;
-    sourceText?: string;
-  }>;
+  medications?: Array<{ name: string; strength?: string; dose?: string; route?: string; frequency?: string; duration?: string; instructions?: string }>;
   createdAt?: string;
-};
-
-export type PrescriptionOcrStatus = {
-  configured: boolean;
-  medicationStructuringConfigured: boolean;
-  independentVerificationConfigured: boolean;
-  provider: 'paddleocr-vl' | 'openai-compatible' | 'openai-compatible-fallback' | null;
-  timeoutMs: number;
 };
 
 
@@ -415,6 +448,13 @@ export type ClinicalReviewCase = {
   reasonCode?: string;
   clinicReviewDueAt?: string;
   createdAt?: string;
+};
+
+export type ClinicalReviewDetail = {
+  reviewCase: ClinicalReviewCase;
+  draft?: MedicationDraft | null;
+  document?: PrescriptionDocument | null;
+  events: Array<{ _id: string; eventType: string; actorType: string; reason?: string; createdAt?: string }>;
 };
 
 export type CoordinatorEscalation = {
@@ -451,7 +491,6 @@ export type ClinicTeamMember = {
 export type ApexCareReferral = {
   _id: string;
   patientId: string;
-  clinicOrganizationId?: string;
   condition?: string;
   status?: string;
   referredAt?: string;
@@ -459,37 +498,194 @@ export type ApexCareReferral = {
   staffEscalatedAt?: string | null;
 };
 
+export type ApexCareCoordinatorCallStatus =
+  | 'PENDING'
+  | 'CONTACTED'
+  | 'NO_ANSWER'
+  | 'ESCALATED';
+
+/** Outcomes a coordinator is allowed to submit to the call-outcome endpoint. */
+export type ApexCareCoordinatorCallOutcome = Exclude<
+  ApexCareCoordinatorCallStatus,
+  'PENDING'
+>;
+
+export type ApexCareGeneralHistoryStatus =
+  | 'NOT_STARTED'
+  | 'IN_PROGRESS'
+  | 'RECORDED';
+
+export type ApexCareGeneralHistorySection =
+  | 'PAST_MEDICAL'
+  | 'FAMILY'
+  | 'SOCIAL'
+  | 'ALLERGIES'
+  | 'REPRODUCTIVE'
+  | 'PRIOR_INVESTIGATIONS';
+
+/**
+ * Yes / No / Unknown / Declined is intentionally explicit. Do not use a
+ * boolean here: Unknown and Declined are clinically and operationally distinct.
+ */
+export type ApexCareGeneralHistoryAnswerValue =
+  | 'YES'
+  | 'NO'
+  | 'UNKNOWN'
+  | 'DECLINED';
+
+export type ApexCareGeneralHistoryAnswer = {
+  questionId: string;
+  section: ApexCareGeneralHistorySection;
+  question: string;
+  answer: ApexCareGeneralHistoryAnswerValue;
+  /** Conditional details collected only when the question requires follow-up. */
+  details?: string;
+};
+
+export type ApexCareGeneralHistory = {
+  _id: string;
+  enrollmentId: string;
+  patientId: string;
+  status: 'IN_PROGRESS' | 'RECORDED';
+  questionnaireVersion: string;
+  answers: ApexCareGeneralHistoryAnswer[];
+  notes?: string;
+  carePlanReturnReason?: string;
+  collectedByUserId?: string;
+  collectedAt?: string;
+  recordedAt?: string;
+  events?: Array<{
+    eventType: 'DRAFT_SAVED' | 'RECORDED' | 'RETURNED_FOR_CLARIFICATION';
+    actorUserId: string;
+    actorRole: 'APEXCARE_COORDINATOR' | 'CLINICIAN';
+    createdAt: string;
+  }>;
+  createdAt?: string;
+  updatedAt?: string;
+};
+
+/** Read-only history snapshot returned to the assigned clinic clinician. */
+export type ApexCareGeneralHistoryPatientSnapshot = {
+  _id: string;
+  patientId: string;
+  status: 'RECORDED';
+  source: 'APEXCARE_COORDINATOR';
+  questionnaireVersion: string;
+  answers: ApexCareGeneralHistoryAnswer[];
+  notes?: string;
+  collectedAt?: string;
+  collectedByName?: string;
+  recordedAt?: string;
+  updatedAt?: string;
+};
+
+/** Client input; collector identity and persisted status are assigned by the API. */
+export type SaveApexCareGeneralHistoryInput = {
+  questionnaireVersion: string;
+  answers: ApexCareGeneralHistoryAnswer[];
+  notes?: string;
+  /** True when the coordinator is recording the completed intake as history. */
+  record?: boolean;
+};
+
 export type ApexCareEnrollment = {
   _id: string;
   patientId: string;
   clinicOrganizationId?: string;
-  status?: 'PENDING' | 'ACTIVE' | 'PAUSED' | 'ENDED' | string;
-  enrolledAt?: string;
-  coordinatorCallStatus?: 'PENDING' | 'CONTACTED' | 'NO_ANSWER' | 'ESCALATED' | string;
+  coordinatorCallStatus?: ApexCareCoordinatorCallStatus;
   coordinatorCallDueAt?: string;
   coordinatorCalledAt?: string;
-  dietitianAssessmentStatus?: 'PENDING' | 'COMPLETED' | string;
-  carePlanGenerationStatus?: 'NOT_STARTED' | 'QUEUED' | 'PROCESSING' | 'COMPLETED' | 'FAILED' | string;
-  carePlanGenerationAttempt?: number;
+  generalHistoryId?: string | null;
+  generalHistoryStatus?: ApexCareGeneralHistoryStatus;
+  generalHistoryUpdatedAt?: string | null;
+  generalHistoryRecordedAt?: string | null;
+  generalHistoryCompletedAt?: string | null; // legacy compatibility only
+  dietitianAssessmentStatus?: 'PENDING' | 'COMPLETED';
+  nutritionPlanId?: string;
+  carePlanGenerationStatus?: string;
+  carePlanGenerationJobId?: string | null;
   carePlanGenerationError?: string | null;
   carePlanDraftId?: string;
-  carePlanGenerationJobId?: string | null;
-  patient?: {
-    _id: string;
-    name: { first: string; last?: string };
-    phone?: string | null;
-    whatsapp?: string | null;
-    dateOfBirth?: string | null;
-    sexAtBirth?: 'FEMALE' | 'MALE' | 'INTERSEX' | 'NOT_RECORDED' | null;
-    preferredLanguage?: string;
-    conditions?: Array<{ code: string; status?: string; diagnosedAt?: string }>;
+  status?: 'PENDING' | 'ACTIVE' | 'PAUSED' | 'ENDED';
+  enrolledAt?: string;
+  createdAt?: string;
+  updatedAt?: string;
+  patient?: Pick<Patient, '_id' | 'name' | 'conditions' | 'medicalRecordNumber' | 'phone' | 'preferredContactChannel' | 'preferredLanguage'>;
+  assessment?: { _id?: string; remarks?: string; assessmentData?: Record<string, unknown>; completedAt?: string } | null;
+  nutritionPlan?: NutritionPlan | null;
+  dietitianReferrals?: Array<{ _id: string; reason: string; status: string; createdAt?: string }>;
+  returnedCarePlanDraft?: ApexCareReturnedPlan | null;
+};
+
+export type ApexCareReturnedPlan = {
+  _id: string;
+  rejectionReason?: string;
+  rejectedAt?: string;
+  plan: {
+    summary: string;
+    goals: Array<{ title: string; target?: string; unit?: string; rationale?: string }>;
+    tasks: Array<{ type: string; title: string; dueDay: number; rationale?: string }>;
+    clinicalInterventionNeeded: boolean;
+    confidence: number;
+    safetyNotes: string[];
   };
-  assessment?: {
-    remarks: string;
-    assessmentData?: Record<string, unknown>;
-    completedAt?: string | null;
-    dietitianUserId?: string;
-  } | null;
+};
+
+export type NutritionPlan = {
+  _id: string;
+  patientId: string;
+  enrollmentId: string;
+  carePlanId?: string;
+  version: number;
+  status: 'READY' | 'ACTIVE' | 'SUPERSEDED';
+  reviewReason: 'ROUTINE_90_DAY' | 'CLINICIAN_REFERRAL';
+  summary: string;
+  dietaryPattern?: string;
+  foodPreferences?: string;
+  allergiesOrIntolerances?: string;
+  activityLevel?: string;
+  nutritionGoals?: string;
+  nextReviewAt: string;
+  createdAt?: string;
+};
+
+export type ApexCareFallbackDraft = {
+  _id: string;
+  patientId: string;
+  condition: string;
+  status: 'CLINICIAN_REVIEW' | 'GENERATED' | 'APPROVED' | 'REJECTED' | 'EXPIRED';
+  draftType?: 'INITIAL' | 'AMENDMENT';
+  basedOnVersion?: number;
+  fallbackEligibleAt?: string;
+  changeSummary?: string;
+  plan: {
+    summary: string;
+    goals: Array<{ title: string; target?: string; rationale?: string }>;
+    tasks: Array<{ type: string; title: string; dueDay: number; rationale?: string }>;
+    clinicalInterventionNeeded: boolean;
+    confidence: number;
+    safetyNotes: string[];
+  };
+};
+
+export type ApexCareMedicationReviewCase = {
+  _id: string;
+  patientId: string;
+  prescriptionDocumentId: string;
+  medicationDraftId: string;
+  status: string;
+  reason?: string;
+  reasonCode?: string;
+  apexcareAssignedUserId?: string | null;
+  clinicReviewDueAt?: string;
+  createdAt?: string;
+};
+
+export type ApexCareMedicationReviewDetail = {
+  reviewCase: ApexCareMedicationReviewCase;
+  draft?: { _id: string; status: string; medications?: Array<{ name: string; strength?: string; dose?: string; route?: string; frequency?: string; duration?: string; instructions?: string; confidence?: number; sourceText?: string }> } | null;
+  document?: { _id: string; fileName?: string; mimeType?: string; status?: string; analysisStatus?: string; clinicalReviewReason?: string; createdAt?: string } | null;
+  events: Array<{ _id: string; eventType: string; actorType: string; reason?: string; createdAt?: string }>;
 };
 
 export type DietitianServiceCase = {

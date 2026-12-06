@@ -16,13 +16,6 @@ export function AuthGate({
     let cancelled = false;
 
     async function checkSession() {
-      const token = localStorage.getItem("apexcare_token");
-
-      if (!token) {
-        router.replace("/clinic/login");
-        return;
-      }
-
       try {
         const user = await me();
 
@@ -35,16 +28,18 @@ export function AuthGate({
 
         setReady(true);
       } catch {
-        localStorage.removeItem("apexcare_token");
         localStorage.removeItem("apexcare_user");
         router.replace("/clinic/login");
       }
     }
 
     checkSession();
+    const expired = () => router.replace('/clinic/login');
+    window.addEventListener('apexcare:auth-expired', expired);
 
     return () => {
       cancelled = true;
+      window.removeEventListener('apexcare:auth-expired', expired);
     };
   }, [router]);
 

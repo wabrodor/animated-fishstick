@@ -301,6 +301,48 @@
   margin-top: 14px;
 }
 
+.patient360-grid > *,
+.patient360-main > *,
+.patient360-side > * { min-width:0; }
+
+.patient360-grid > .card {
+  padding:clamp(16px,2vw,22px);
+  border:1px solid var(--color-line);
+  box-shadow:0 12px 32px rgba(24,54,82,.045);
+}
+
+.patient360-header {
+  border:1px solid var(--color-line);
+  box-shadow:0 14px 36px rgba(24,54,82,.055);
+}
+
+.patient360-nav {
+  padding:6px;
+  border:1px solid var(--color-line);
+  box-shadow:0 8px 24px rgba(24,54,82,.06);
+  overscroll-behavior-x:contain;
+}
+
+.patient360-tab { min-height:40px; }
+
+.patient-bp-chart-wrap { display:grid; gap:12px; padding:14px 12px 8px; border:1px solid var(--color-line); border-radius:18px; background:linear-gradient(180deg,rgba(234,243,255,.55),rgba(255,255,255,.78)); }
+.patient-bp-chart-legend { display:flex; align-items:center; flex-wrap:wrap; gap:12px; color:var(--color-muted); font-size:11px; }
+.patient-bp-chart-legend span { display:flex; align-items:center; gap:6px; font-weight:700; }
+.patient-bp-chart-legend i { width:9px; height:9px; border-radius:50%; background:#1677ff; }
+.patient-bp-chart-legend i.diastolic { background:#18a989; }
+.patient-bp-chart-legend small { margin-left:auto; color:var(--color-muted); }
+.patient-bp-chart-scroll { overflow-x:auto; overscroll-behavior-x:contain; }
+.patient-bp-chart { display:block; width:100%; min-width:440px; height:225px; overflow:visible; }
+.patient-bp-chart line { stroke:rgba(45,73,105,.12); stroke-dasharray:4 6; }
+.patient-bp-chart text { fill:#718096; font:10px system-ui,sans-serif; }
+.patient-bp-line { fill:none; stroke-width:3; stroke-linecap:round; stroke-linejoin:round; }
+.patient-bp-line.systolic { stroke:#1677ff; }
+.patient-bp-line.diastolic { stroke:#18a989; }
+.patient-bp-point { stroke:#fff; stroke-width:2; }
+.patient-bp-point.systolic { fill:#1677ff; }
+.patient-bp-point.diastolic { fill:#18a989; }
+.patient-bp-chart .patient-bp-date { text-anchor:middle; font-size:9px; }
+
 .patient360-main,
 .patient360-side {
   display: grid;
@@ -569,8 +611,15 @@
 @media (max-width: 700px) {
   .patient360-header {
     display: grid;
-    padding: 18px;
+    padding: 16px;
+    gap:14px;
+    border-radius:20px;
   }
+
+  .patient360-identity { align-items:flex-start; gap:12px; min-width:0; }
+  .patient360-identity > div:last-child { min-width:0; }
+  .patient360-identity p { line-height:1.5; overflow-wrap:anywhere; }
+  .patient360-avatar { width:48px; height:48px; flex:0 0 48px; border-radius:15px; }
 
   .patient360-status {
     justify-content: flex-start;
@@ -586,7 +635,12 @@
 
   .patient360-nav {
     top: 8px;
+    margin-top:12px;
   }
+
+  .patient360-grid { gap:11px; margin-top:11px; }
+  .patient360-grid > .card { padding:15px; border-radius:18px; }
+  .patient360-main,.patient360-side { gap:11px; }
 }
 
 @media (max-width: 480px) {
@@ -597,6 +651,10 @@
   .patient360-identity h2 {
     font-size: 23px;
   }
+
+  .patient360-nav { top:4px; border-radius:14px; }
+  .patient360-tab { min-height:42px; padding:9px 12px; }
+  .patient360-grid > .card { padding:13px; }
 }
 /* ============================================================
    Clinical Progress Summary

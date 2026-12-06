@@ -37,6 +37,7 @@ let coordinatorToken: string;
 let doctorToken: string;
 let otherOrganizationCoordinatorToken: string;
 let clinicClinicianToken: string;
+let clinicCoordinatorToken: string;
 let unassignedClinicClinicianToken: string;
 
 beforeAll(async () => {
@@ -78,9 +79,10 @@ beforeEach(async () => {
   apexcareOrganizationId = String(apex._id);
   clinicOrganizationId = String(clinic._id);
 
-  const [clinicClinician, unassignedClinicClinician] = await User.create([
+  const [clinicClinician, unassignedClinicClinician, clinicCoordinator] = await User.create([
     { organizationId: clinic._id, name: 'Clinic Clinician', email: 'clinic-clinician@test.local', passwordHash: 'not-used', roles: ['CLINICIAN'] },
     { organizationId: clinic._id, name: 'Unassigned Clinic Clinician', email: 'unassigned-clinician@test.local', passwordHash: 'not-used', roles: ['CLINICIAN'] },
+    { organizationId: clinic._id, name: 'Clinic Coordinator', email: 'clinic-coordinator@test.local', passwordHash: 'not-used', roles: ['CLINIC_COORDINATOR'] },
   ]);
   const [coordinator, doctor, otherCoordinator] = await User.create([
     { organizationId: apex._id, name: 'Apex Coordinator', email: 'apex-coordinator@test.local', passwordHash: 'not-used', roles: ['APEXCARE_COORDINATOR'] },
@@ -111,6 +113,7 @@ beforeEach(async () => {
   doctorToken = issueAccessToken({ userId: String(doctor._id), organizationId: apexcareOrganizationId, roles: ['APEXCARE_DOCTOR'] });
   otherOrganizationCoordinatorToken = issueAccessToken({ userId: String(otherCoordinator._id), organizationId: String(otherApex._id), roles: ['APEXCARE_COORDINATOR'] });
   clinicClinicianToken = issueAccessToken({ userId: String(clinicClinician._id), organizationId: clinicOrganizationId, roles: ['CLINICIAN'] });
+  clinicCoordinatorToken = issueAccessToken({ userId: String(clinicCoordinator._id), organizationId: clinicOrganizationId, roles: ['CLINIC_COORDINATOR'] });
   unassignedClinicClinicianToken = issueAccessToken({ userId: String(unassignedClinicClinician._id), organizationId: clinicOrganizationId, roles: ['CLINICIAN'] });
 });
 
@@ -132,7 +135,7 @@ describe('ApexCare general-history recording and Patient 360 snapshot', () => {
       .post('/api/v1/patients')
       .set(auth(clinicClinicianToken))
       .send({ medicalRecordNumber: 'AGE-MISSING-001', name: { first: 'Test' }, diagnosis: { condition: 'HYPERTENSION' } });
-    expect(response.status).toBe(400);
+    expect(response.status).toBe(422);
     expect(await Patient.countDocuments({ organizationId: clinicOrganizationId, medicalRecordNumber: 'AGE-MISSING-001' })).toBe(0);
   });
 
@@ -152,7 +155,7 @@ describe('ApexCare general-history recording and Patient 360 snapshot', () => {
 
     const response = await request(app)
       .post(`/api/v1/patients/${patientId}/enrol`)
-      .set(auth(clinicClinicianToken))
+      .set(auth(clinicCoordinatorToken))
       .send({ communicationConsent: true, consentMethod: 'VERBAL', consentVersion: 'test-v1' });
 
     expect(response.status).toBe(422);
@@ -219,13 +222,32 @@ describe('ApexCare general-history recording and Patient 360 snapshot', () => {
     expect(enrollment?.generalHistoryRecordedAt).toBeTruthy();
     expect(enrollment?.coordinatorCallStatus).toBe('CONTACTED');
     expect(enrollment?.coordinatorCalledAt).toBeTruthy();
+    expect(enrollment?.carePlanGenerationStatus).toBe('QUEUED');
+    expect(enrollment?.carePlanGenerationJobId).toBe(`hypertension-draft-${enrollmentId}-${String(recorded.body.data._id)}-1`);
+    const queues = await import('../queues.js');
+    expect(vi.mocked(queues.scheduleHypertensionDraftGeneration)).toHaveBeenLastCalledWith(expect.objectContaining({ enrollmentId, assessmentId: String(recorded.body.data._id), attempt: 1 }));
     expect(await ApexCareGeneralHistory.countDocuments({ enrollmentId })).toBe(1);
 
     const coordinatorQueue = await request(app).get('/api/v1/apexcare/coordinator-queue').set(auth(coordinatorToken));
-    expect(coordinatorQueue.body.data).toHaveLength(0);
+    expect(coordinatorQueue.body.data).toHaveLength(1);
+    expect(coordinatorQueue.body.data[0].carePlanGenerationStatus).toBe('QUEUED');
 
     const legacyReviewQueue = await request(app).get('/api/v1/apexcare/general-history-review-queue').set(auth(doctorToken));
     expect(legacyReviewQueue.status).toBe(404);
+  });
+
+  it('builds compact coordinator-history and active-medicine summaries', async () => {
+    const { summarizeGeneralHistory, summarizeActiveMedicines } = await import('../ai-care-plan.js');
+    const history = summarizeGeneralHistory([
+      { section: 'PAST_MEDICAL', questionId: 'kidney-disease', answer: 'YES', details: 'Stage 2, reported in 2023.' },
+      { section: 'SOCIAL', questionId: 'tobacco-use', answer: 'NO' },
+      { section: 'ALLERGIES', questionId: 'medicine-allergy', answer: 'DECLINED' },
+    ]);
+    expect(history).toContain('kidney disease (Stage 2, reported in 2023.)');
+    expect(history).toContain('denied: tobacco use');
+    expect(history).toContain('declined: medicine allergy');
+    expect(summarizeActiveMedicines([{ name: 'Amlodipine', strength: '5 mg', dose: '1 tablet', route: 'oral', frequency: 'daily' }]))
+      .toBe('Amlodipine · 5 mg · 1 tablet · oral · daily');
   });
 
   it('serves a read-only history snapshot to the assigned clinic clinician in Patient 360', async () => {

@@ -1,4 +1,5 @@
 import type { NextFunction, Request, Response } from 'express';
+import { randomUUID } from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import { env } from './config.js';
 import type { Role } from './models.js';
@@ -16,7 +17,7 @@ export function issueAccessToken(context: AccessTokenContext): string {
   return jwt.sign(
     { userId: context.userId, organizationId: context.organizationId, roles: context.roles },
     env.JWT_ACCESS_SECRET,
-    { expiresIn: env.JWT_ACCESS_TTL as jwt.SignOptions['expiresIn'], issuer: JWT_ISSUER, audience: JWT_AUDIENCE, algorithm: 'HS256' },
+    { expiresIn: env.JWT_ACCESS_TTL as jwt.SignOptions['expiresIn'], issuer: JWT_ISSUER, audience: JWT_AUDIENCE, algorithm: 'HS256', jwtid: randomUUID() },
   );
 }
 
@@ -47,6 +48,11 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
       message: 'This organization is not active.'
     }
   });
+  return;
+}
+
+if (user.roles.includes('PLATFORM_ADMIN') && (user.roles.length !== 1 || organization.type !== 'APEXCARE')) {
+  res.status(403).json({ error: { code: 'PLATFORM_ROLE_CONFIGURATION_INVALID', message: 'Super Admin accounts must be dedicated to platform administration.' } });
   return;
 }
 

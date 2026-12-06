@@ -1,0 +1,47 @@
+.roi-panel{padding:clamp(18px,2.4vw,27px)}
+.roi-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:20px;margin-bottom:20px}
+.roi-heading h2{display:flex;align-items:center;gap:8px;margin:5px 0;font-size:21px;letter-spacing:-.035em;color:var(--ink)}
+.roi-heading h2 svg{color:var(--accent)}
+.roi-heading p{margin:0;color:var(--muted);font-size:12px;line-height:1.5}
+.roi-example-tag{padding:7px 10px;border-radius:999px;background:var(--color-primary-soft);color:var(--color-primary-hover);font-size:10px;font-weight:750;white-space:nowrap}
+.roi-layout{display:grid;grid-template-columns:minmax(290px,.85fr) minmax(0,1.15fr);gap:16px;align-items:stretch}
+.roi-inputs,.roi-results{border:1px solid var(--line);border-radius:18px;background:rgba(255,255,255,.53);padding:17px;min-width:0}
+.roi-inputs{display:grid;align-content:start;gap:17px}
+.roi-input-group h3{margin:0 0 3px;color:var(--ink);font-size:13px}
+.roi-input-group>p{margin:0 0 11px;color:var(--muted);font-size:10px;line-height:1.45}
+.roi-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+.roi-field{display:grid;gap:6px;min-width:0;color:var(--muted);font-size:10px;font-weight:650}
+.roi-field>div{display:flex;align-items:center;gap:5px;min-width:0;border:1px solid var(--line);border-radius:10px;background:var(--color-surface);padding:0 9px;color:var(--color-primary-hover)}
+.roi-field>div b{font-size:11px}
+.roi-field input{width:100%;min-width:0;border:0;outline:0;background:transparent;color:var(--ink);padding:9px 0;font:inherit;font-size:12px;font-weight:700;font-variant-numeric:tabular-nums}
+.roi-revenue-source{display:grid;grid-template-columns:auto 1fr auto;align-items:start;gap:9px;padding:11px;border-radius:12px;background:var(--color-primary-soft);color:var(--color-primary-hover)}
+.roi-revenue-source>span b,.roi-revenue-source>span small{display:block}
+.roi-revenue-source>span b{font-size:10px;line-height:1.4}
+.roi-revenue-source>span small{margin-top:3px;color:var(--muted);font-size:9px;line-height:1.45}
+.roi-revenue-source>a{display:inline-flex;align-items:center;gap:3px;color:var(--color-primary-hover);font-size:9px;font-weight:750;text-decoration:none;white-space:nowrap}
+.roi-results{display:grid;align-content:start;gap:17px;background:linear-gradient(145deg,rgba(255,255,255,.87),rgba(234,243,255,.62))}
+.roi-result-top{display:grid;gap:4px}
+.roi-result-top>span{color:var(--muted);font-size:10px;font-weight:650}
+.roi-result-top>strong{font-size:32px;line-height:1.1;letter-spacing:-.045em;font-variant-numeric:tabular-nums}
+.roi-result-top .roi-positive{color:var(--color-success)}
+.roi-result-top .roi-negative{color:var(--color-danger)}
+.roi-result-top>small{color:var(--muted);font-size:9px}
+.roi-metric-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.roi-metric-grid>div{display:grid;gap:5px;padding:10px;border:1px solid var(--line);border-radius:11px;background:rgba(255,255,255,.72)}
+.roi-metric-grid span{color:var(--muted);font-size:9px}
+.roi-metric-grid b{color:var(--ink);font-size:15px;font-variant-numeric:tabular-nums}
+.roi-metric-grid b small{color:var(--muted);font-size:9px;font-weight:500}
+.roi-chart{display:grid;gap:12px;padding-top:1px}
+.roi-bar-row>div:first-child{display:flex;justify-content:space-between;gap:8px;margin-bottom:5px;font-size:9px}
+.roi-bar-row>div:first-child span{color:var(--muted)}
+.roi-bar-row>div:first-child b{color:var(--ink);font-variant-numeric:tabular-nums}
+.roi-track{height:8px;overflow:hidden;border-radius:99px;background:rgba(100,116,139,.12)}
+.roi-track i{display:block;height:100%;border-radius:inherit;background:var(--color-primary);transition:width .25s ease}
+.roi-bar-row.time .roi-track i{background:var(--color-teal)}
+.roi-bar-row.cost .roi-track i{background:#9aa8b8}
+.roi-cost-formula{padding:9px 11px;border-radius:10px;background:rgba(255,255,255,.66);color:var(--muted);font-size:9px;line-height:1.5}
+.roi-cost-formula b{color:var(--ink)}
+.roi-disclaimer{margin:13px 2px 0;color:var(--muted);font-size:9px;line-height:1.55}
+@media(max-width:900px){.roi-layout{grid-template-columns:1fr}.roi-inputs,.roi-results{padding:15px}}
+@media(max-width:560px){.roi-heading{display:grid;gap:11px}.roi-example-tag{justify-self:start}.roi-heading h2{font-size:18px}.roi-fields{grid-template-columns:1fr 1fr}.roi-revenue-source{grid-template-columns:auto 1fr}.roi-revenue-source>a{grid-column:2}.roi-result-top>strong{font-size:28px}}
+@media(prefers-reduced-motion:reduce){.roi-track i{transition:none}}

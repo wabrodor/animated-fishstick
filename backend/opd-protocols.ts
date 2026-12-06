@@ -37,10 +37,20 @@ export function getOpdProtocol(conditionCode: string): OpdProtocolRegistration |
   return registrations.get(conditionCode.trim().toUpperCase());
 }
 
+export function isOpdProtocolApproved(conditionCode: string, approvalReference?: string): boolean {
+  const protocol = getOpdProtocol(conditionCode);
+  const reference = approvalReference?.trim();
+  return Boolean(protocol && protocol.status === 'ACTIVE' && reference && protocol.approvalReference === reference);
+}
+
+const approvalReference = env.OPD_HTN_TRIAGE_APPROVAL_REFERENCE;
 registerOpdProtocol({
   conditionCode: 'HYPERTENSION',
   protocolId: 'APEX_HTN_OPD_ADULT',
-  version: '1.0.0',
-  status: 'DISABLED_PENDING_CLINICAL_APPROVAL',
-  sourceDocument: 'ApexCare_Hypertension_OPD_Escalation_Protocol_Codex.md',
+  version: '1.1',
+  status: approvalReference ? 'ACTIVE' : 'DISABLED_PENDING_CLINICAL_APPROVAL',
+  sourceDocument: 'ApexCare_Hypertension_OPD_Protocol_CLEANED.md',
+  ...(approvalReference ? { approvalReference } : {}),
 });
+import { env } from './config.js';
+

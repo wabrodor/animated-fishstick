@@ -8,7 +8,7 @@ import { env } from '../config.js';
 import { issueAccessToken, requireOrganizationType, requireRoles, type AuthenticatedRequest } from '../auth.js';
 import { enqueueOutboxEvent } from '../outbox.js';
 import { listNotifications, markAllNotificationsRead, markNotificationRead } from '../notifications.js';
-import { scheduleApexCareReferralEscalation, scheduleCarePlanReviewSla, scheduleCareTaskReminder, scheduleCoordinatorCallSla, scheduleHypertensionDraftGeneration, schedulePrescriptionAnalysis, schedulePrescriptionVerification } from '../queues.js';
+import { scheduleApexCareReferralEscalation, scheduleCarePlanReviewSla, scheduleCareTaskReminder, scheduleCoordinatorCallSla, scheduleHypertensionDraftGeneration, scheduleNutritionPlanReview, schedulePrescriptionAnalysis, schedulePrescriptionVerification } from '../queues.js';
 import { buildHypertensionProgressSummary } from '../ai.js';
 import { generateHypertensionVisitAssist } from '../visit-assist.js';
 import { approveHypertensionCarePlanDraft, approveHypertensionCarePlanDraftAsApexCare, generateHypertensionCarePlanDraft } from '../ai-care-plan.js';
@@ -20,7 +20,7 @@ import { listCoordinatorEscalations, resolveCoordinatorEscalation } from '../coo
 import { ensureLabClinicalSignals, listClinicalSignals, reviewClinicalSignal } from '../clinical-signal.js';
 import { readPrescriptionImage, savePrescriptionImage } from '../storage.js';
 import { createLabDocument } from '../lab-document.js';
-import { ApexCareEnrollment, ApexCareGeneralHistory, ApexCareReferral, CarePlan, CarePlanDraft, CarePlanMilestone, CareTask, PatientCommunication, Diagnosis, DietitianAssessment, Organization, Patient, PatientClinicRelationship, PrescriptionDocument, MedicationDraft, MedicationRecord, MedicationHistory, ClinicalReviewCase, ClinicalReviewEvent, LabResult, ProgramConsent, Subscription, User, VitalRecord, OpdVisit, ServiceCase, VisitReview, PatientReview, LabDocument, LabInterpretation, type Role } from '../models.js';
+import { ApexCareEnrollment, ApexCareGeneralHistory, ApexCareReferral, CarePlan, CarePlanDraft, NutritionPlan, CarePlanMilestone, CareTask, PatientCommunication, Diagnosis, DietitianAssessment, Organization, Patient, PatientClinicRelationship, PrescriptionDocument, MedicationDraft, MedicationRecord, MedicationHistory, ClinicalReviewCase, ClinicalReviewEvent, LabResult, ProgramConsent, Subscription, User, VitalRecord, OpdVisit, ServiceCase, VisitReview, PatientReview, LabDocument, LabInterpretation, type Role } from '../models.js';
 import { APEX_GENERAL_HISTORY_QUESTIONNAIRE_VERSION, APEX_GENERAL_HISTORY_QUESTIONS } from '../apexcare-general-history-questionnaire.js';
 
 import * as Common from './shared.js';
@@ -118,11 +118,15 @@ protectedRouter.post('/patients/:patientId/service-cases', requireRoles('CLINICI
       _id: routeParam(req.params.patientId, 'patientId'),
       organizationId: auth.organizationId,
       status: 'ACTIVE',
-    }).select('assignedClinicianId').lean();
+    }).select('assignedClinicianId name').lean();
     if (!patient) { res.status(404).json({ error: { code: 'PATIENT_NOT_FOUND', message: 'Patient not found.' } }); return; }
     if (String(patient.assignedClinicianId) !== auth.userId) {
       res.status(403).json({ error: { code: 'PATIENT_NOT_ASSIGNED', message: 'Only the assigned clinician can request an ApexCare service.' } });
       return;
+    }
+    if (input.sourceOpdVisitId) {
+      const sourceVisit = await OpdVisit.findOne({ _id: input.sourceOpdVisitId, patientId: patient._id, organizationId: auth.organizationId, clinicianId: auth.userId }).select('_id').lean();
+      if (!sourceVisit) { res.status(404).json({ error: { code: 'OPD_VISIT_NOT_FOUND', message: 'The linked OPD encounter was not found for this patient.' } }); return; }
     }
     const patientId = routeParam(req.params.patientId, 'patientId');
     const apexcareOrganization = await findApexCareOrganization();
@@ -146,8 +150,19 @@ protectedRouter.post('/patients/:patientId/service-cases', requireRoles('CLINICI
       clinicOrganizationId: auth.organizationId,
       apexcareOrganizationId: apexcareOrganization._id,
       patientId,
+      ...(input.sourceOpdVisitId ? { sourceOpdVisitId: input.sourceOpdVisitId } : {}),
       requestedByUserId: auth.userId,
     });
+    if (serviceCase.service === 'DIETITIAN') {
+      await enqueueOutboxEvent({
+        organizationId: String(apexcareOrganization._id),
+        eventKey: `apexcare-service-case-requested:${serviceCase._id}`,
+        eventType: 'APEXCARE_SERVICE_CASE_REQUESTED',
+        aggregateType: 'ServiceCase',
+        aggregateId: String(serviceCase._id),
+        payload: { patientId, patientName: `${patient.name.first} ${patient.name.last || ''}`.trim(), reason: serviceCase.reason },
+      });
+    }
     res.status(201).json({ data: serviceCase });
   } catch (error) { next(error); }
 });
@@ -234,8 +249,38 @@ protectedRouter.get('/patients/:patientId/hypertension/care-plan-drafts', requir
     if (!['CARE_PLAN_REVIEW', 'ACTIVE_CARE'].includes(patient.enrollmentStatus)) {
       res.status(409).json({ error: { code: 'CARE_PLAN_NOT_AVAILABLE', message: 'The patient must be enrolled in ApexCare before care-plan drafts are available.' } }); return;
     }
-    const drafts = await CarePlanDraft.find({ organizationId: auth.organizationId, patientId: routeParam(req.params.patientId, 'patientId') }).sort({ createdAt: -1 }).limit(20).lean();
+    const drafts = await CarePlanDraft.find({ organizationId: auth.organizationId, patientId: routeParam(req.params.patientId, 'patientId'), status: { $in: ['GENERATED', 'CLINICIAN_REVIEW'] } }).sort({ createdAt: -1 }).limit(10).lean();
     res.json({ data: drafts });
+  } catch (error) { next(error); }
+});
+
+protectedRouter.get('/patients/:patientId/hypertension/care-plan-history', requireRoles('CLINICIAN'), async (req: Request, res, next) => {
+  try {
+    const auth = authContext(req);
+    const patientId = routeParam(req.params.patientId, 'patientId');
+    const patient = await Patient.findOne({ _id: patientId, organizationId: auth.organizationId, status: 'ACTIVE' }).select('assignedClinicianId enrollmentStatus').lean();
+    if (!patient) { res.status(404).json({ error: { code: 'PATIENT_NOT_FOUND', message: 'Patient not found.' } }); return; }
+    if (String(patient.assignedClinicianId) !== auth.userId) { res.status(403).json({ error: { code: 'PATIENT_NOT_ASSIGNED', message: 'Only the assigned clinician can view care-plan history.' } }); return; }
+    if (!['CARE_PLAN_REVIEW', 'ACTIVE_CARE'].includes(patient.enrollmentStatus)) {
+      res.status(409).json({ error: { code: 'CARE_PLAN_NOT_AVAILABLE', message: 'Care-plan history is available after ApexCare enrolment.' } }); return;
+    }
+    const [drafts, plans, activePlan] = await Promise.all([
+      CarePlanDraft.find({ organizationId: auth.organizationId, patientId, condition: 'HYPERTENSION', status: { $in: ['REJECTED', 'EXPIRED'] } }).sort({ createdAt: -1 }).limit(20).lean(),
+      CarePlan.find({ organizationId: auth.organizationId, patientId, condition: 'HYPERTENSION', status: { $in: ['PAUSED', 'COMPLETED', 'CANCELLED'] } }).sort({ startDate: -1 }).limit(20).lean(),
+      CarePlan.findOne({ organizationId: auth.organizationId, patientId, condition: 'HYPERTENSION', status: 'ACTIVE' }).select('version versionHistory').lean(),
+    ]);
+    res.json({ data: { drafts, plans, previousVersions: activePlan?.versionHistory ?? [] } });
+  } catch (error) { next(error); }
+});
+
+protectedRouter.get('/patients/:patientId/nutrition-plans', requireRoles('CLINICIAN', 'CLINIC_COORDINATOR', 'CLINIC_ADMIN'), async (req: Request, res, next) => {
+  try {
+    const auth = authContext(req);
+    const patientId = routeParam(req.params.patientId, 'patientId');
+    const patient = await findAccessiblePatient(patientId, auth.organizationId, auth.roles, auth.userId);
+    if (!patient) { res.status(404).json({ error: { code: 'PATIENT_NOT_FOUND', message: 'Patient not found.' } }); return; }
+    const plans = await NutritionPlan.find({ clinicOrganizationId: auth.organizationId, patientId }).sort({ version: -1 }).limit(20).lean();
+    res.json({ data: plans });
   } catch (error) { next(error); }
 });
 
@@ -262,15 +307,62 @@ protectedRouter.patch('/patients/:patientId/hypertension/care-plan-drafts/:draft
 protectedRouter.patch('/patients/:patientId/hypertension/care-plan-drafts/:draftId/reject', requireRoles('CLINICIAN'), async (req: Request, res, next) => {
   try {
     const auth = authContext(req);
-    const patient = await Patient.findOne({ _id: routeParam(req.params.patientId, 'patientId'), organizationId: auth.organizationId, status: 'ACTIVE' }).select('assignedClinicianId').lean();
+    const input = z.object({ reason: z.string().trim().min(3).max(1000) }).safeParse(req.body);
+    if (!input.success) { res.status(422).json({ error: { code: 'INVALID_CARE_PLAN_REJECTION', message: 'Enter a rejection reason between 3 and 1000 characters.' } }); return; }
+    const patientId = routeParam(req.params.patientId, 'patientId');
+    const draftId = routeParam(req.params.draftId, 'draftId');
+    const patient = await Patient.findOne({ _id: patientId, organizationId: auth.organizationId, status: 'ACTIVE' }).select('assignedClinicianId name').lean();
     if (!patient) { res.status(404).json({ error: { code: 'PATIENT_NOT_FOUND', message: 'Patient not found.' } }); return; }
     if (String(patient.assignedClinicianId) !== auth.userId) { res.status(403).json({ error: { code: 'PATIENT_NOT_ASSIGNED', message: 'Only the assigned clinician can reject a draft care plan.' } }); return; }
     const draft = await CarePlanDraft.findOneAndUpdate(
-      { _id: routeParam(req.params.draftId, 'draftId'), patientId: routeParam(req.params.patientId, 'patientId'), organizationId: auth.organizationId, condition: 'HYPERTENSION', status: { $in: ['GENERATED', 'CLINICIAN_REVIEW'] } },
-      { $set: { status: 'REJECTED', rejectedByUserId: auth.userId, rejectedAt: new Date() } },
+      { _id: draftId, patientId, organizationId: auth.organizationId, condition: 'HYPERTENSION', status: { $in: ['GENERATED', 'CLINICIAN_REVIEW'] } },
+      { $set: { status: 'REJECTED', rejectedByUserId: auth.userId, rejectedAt: new Date(), rejectionReason: input.data.reason, reviewCallbackStatus: 'CLOSED' } },
       { new: true },
     ).lean();
     if (!draft) { res.status(404).json({ error: { code: 'CARE_PLAN_DRAFT_NOT_FOUND', message: 'Generated hypertension care-plan draft not found or already processed.' } }); return; }
+
+    // Return ApexCare-generated plans to the coordinator who collected the source history.
+    if (!draft.sourceOpdVisitId) {
+      const enrollment = await ApexCareEnrollment.findOne({ patientId, clinicOrganizationId: auth.organizationId, status: 'ACTIVE' }).select('_id apexcareOrganizationId carePlanDraftId').lean();
+      if (enrollment) {
+        const history = await ApexCareGeneralHistory.findOne({ enrollmentId: enrollment._id }).select('collectedByUserId events').lean();
+        const fallbackCoordinator = history?.collectedByUserId ? null : await User.findOne({ organizationId: enrollment.apexcareOrganizationId, status: 'ACTIVE', roles: 'APEXCARE_COORDINATOR' }).select('_id').lean();
+        const recipientUserId = history?.collectedByUserId || fallbackCoordinator?._id;
+
+        if (history) {
+          await ApexCareGeneralHistory.updateOne(
+            { _id: history._id, enrollmentId: enrollment._id },
+            {
+              $set: { carePlanReturnReason: input.data.reason, lastUpdatedByUserId: auth.userId },
+              $push: { events: { eventType: 'RETURNED_FOR_CLARIFICATION', actorUserId: auth.userId, actorRole: 'CLINICIAN', notes: input.data.reason, createdAt: new Date() } },
+            },
+          );
+        }
+
+        // Preserve the rejected plan as a dedicated coordinator revision work item.
+        await ApexCareEnrollment.updateOne(
+          { _id: enrollment._id, patientId, clinicOrganizationId: auth.organizationId, status: 'ACTIVE' },
+          { $set: { returnedCarePlanDraftId: draft._id, carePlanGenerationStatus: 'FAILED', carePlanGenerationError: `Clinician requested revision: ${input.data.reason}` }, $unset: { carePlanDraftId: 1, carePlanGenerationJobId: 1 } },
+        );
+
+        if (recipientUserId) {
+          await enqueueOutboxEvent({
+            organizationId: String(enrollment.apexcareOrganizationId),
+            eventKey: `care-plan-draft-rejected:${draft._id}`,
+            eventType: 'CARE_PLAN_DRAFT_REJECTED',
+            aggregateType: 'CarePlanDraft',
+            aggregateId: String(draft._id),
+            payload: {
+              patientId,
+              patientName: `${patient.name.first} ${patient.name.last || ''}`.trim(),
+              recipientUserId: String(recipientUserId),
+              href: '/apex/queue',
+              reason: input.data.reason,
+            },
+          });
+        }
+      }
+    }
     res.json({ data: draft });
   } catch (error) { next(error); }
 });
@@ -282,7 +374,14 @@ protectedRouter.patch('/patients/:patientId/hypertension/care-plan-drafts/:draft
     if (!patient) { res.status(404).json({ error: { code: 'PATIENT_NOT_FOUND', message: 'Patient not found.' } }); return; }
     if (String(patient.assignedClinicianId) !== auth.userId) { res.status(403).json({ error: { code: 'PATIENT_NOT_ASSIGNED', message: 'Only the assigned clinician can approve a draft care plan.' } }); return; }
     const plan = await approveHypertensionCarePlanDraft(auth.organizationId, routeParam(req.params.patientId, 'patientId'), routeParam(req.params.draftId, 'draftId'), auth.userId);
-    if (plan && !('error' in plan)) await Patient.updateOne({ _id: routeParam(req.params.patientId, 'patientId'), organizationId: auth.organizationId }, { $set: { enrollmentStatus: 'ACTIVE_CARE' } });
+    if (plan && !('error' in plan)) {
+      const patientId = routeParam(req.params.patientId, 'patientId');
+      await Patient.updateOne({ _id: patientId, organizationId: auth.organizationId }, { $set: { enrollmentStatus: 'ACTIVE_CARE' } });
+      const reviewAt = new Date(Date.now() + 90 * 24 * 60 * 60 * 1000);
+      const waitingPlans = await NutritionPlan.find({ clinicOrganizationId: auth.organizationId, patientId, status: 'READY' }).select('_id').lean();
+      await NutritionPlan.updateMany({ clinicOrganizationId: auth.organizationId, patientId, status: 'READY' }, { $set: { status: 'ACTIVE', carePlanId: plan._id, nextReviewAt: reviewAt }, $unset: { reviewDueNotifiedAt: 1 } });
+      await Promise.allSettled(waitingPlans.map((nutritionPlan) => scheduleNutritionPlanReview(String(nutritionPlan._id), reviewAt)));
+    }
     if (!plan) { res.status(404).json({ error: { code: 'CARE_PLAN_DRAFT_NOT_FOUND', message: 'Generated hypertension care-plan draft not found or already processed.' } }); return; }
     if ('error' in plan) {
       const status = plan.error === 'INVALID_CARE_PLAN_DRAFT' ? 422 : 409;

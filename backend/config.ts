@@ -7,7 +7,14 @@ const envSchema = z.object({
   TRUST_PROXY: z.coerce.number().int().min(0).default(0),
   MONGO_URI: z.string().min(1),
   JWT_ACCESS_SECRET: z.string().min(32),
-  JWT_ACCESS_TTL: z.string().default('15m'),
+  JWT_ACCESS_TTL: z.string().default('5m'),
+  REFRESH_SESSION_IDLE_DAYS: z.coerce.number().int().positive().max(365).default(30),
+  REFRESH_SESSION_ABSOLUTE_DAYS: z.coerce.number().int().positive().max(730).default(90),
+  REFRESH_ROTATION_GRACE_SECONDS: z.coerce.number().int().min(1).max(30).default(5),
+  REFRESH_COOKIE_NAME: z.string().trim().min(1).default('apexcare_refresh'),
+  REFRESH_COOKIE_SECURE: z.enum(['true', 'false']).optional(),
+  REFRESH_COOKIE_SAME_SITE: z.enum(['lax', 'strict', 'none']).default('lax'),
+  REFRESH_COOKIE_DOMAIN: z.string().trim().min(1).optional(),
   CORS_ORIGINS: z.string().default('http://localhost:3000'),
   REDIS_URL: z.string().default('redis://localhost:6379'),
   // A configured provider key enables AI features locally; a separate external
@@ -50,7 +57,12 @@ const envSchema = z.object({
   LAB_PDF_MAX_UPLOAD_BYTES: z.coerce.number().int().positive().max(25 * 1024 * 1024).default(10 * 1024 * 1024),
   APPOINTMENT_TIME_ZONE: z.string().min(1).default('Asia/Kolkata'),
   APPOINTMENT_DEFAULT_TIME: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/).default('10:00'),
+  OPD_HTN_TRIAGE_ENABLED: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
+  OPD_HTN_TRIAGE_APPROVAL_REFERENCE: z.string().trim().min(1).optional(),
 }).superRefine((value, context) => {
+  if (value.NODE_ENV === 'production' && value.OPD_HTN_TRIAGE_ENABLED && !value.OPD_HTN_TRIAGE_APPROVAL_REFERENCE) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ['OPD_HTN_TRIAGE_APPROVAL_REFERENCE'], message: 'A medical-director approval reference is required to enable hypertension OPD triage in production.' });
+  }
   if (value.PRESCRIPTION_OCR_ENABLED && !value.PRESCRIPTION_OCR_BASE_URL) {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ['PRESCRIPTION_OCR_BASE_URL'], message: 'Required when prescription OCR is enabled.' });
   }
@@ -83,9 +95,16 @@ const envSchema = z.object({
 });
 
 const parsedEnv = envSchema.parse(process.env);
+if (parsedEnv.REFRESH_COOKIE_SAME_SITE === 'none' && parsedEnv.REFRESH_COOKIE_SECURE !== 'true' && parsedEnv.NODE_ENV !== 'production') {
+  throw new Error('REFRESH_COOKIE_SAME_SITE=none requires REFRESH_COOKIE_SECURE=true.');
+}
+if (parsedEnv.REFRESH_COOKIE_SAME_SITE === 'none' && parsedEnv.REFRESH_COOKIE_SECURE === 'false') {
+  throw new Error('REFRESH_COOKIE_SAME_SITE=none requires a secure refresh cookie.');
+}
 const configuredGroq = Boolean(parsedEnv.GROQ_API_KEY);
 export const env = {
   ...parsedEnv,
+  REFRESH_COOKIE_SECURE: parsedEnv.REFRESH_COOKIE_SECURE === undefined ? parsedEnv.NODE_ENV === 'production' : parsedEnv.REFRESH_COOKIE_SECURE === 'true',
   AI_PROVIDER: parsedEnv.AI_PROVIDER ?? (configuredGroq ? 'groq-compatible' : 'openai-compatible'),
   AI_API_KEY: parsedEnv.AI_API_KEY ?? parsedEnv.GROQ_API_KEY,
   AI_BASE_URL: parsedEnv.AI_BASE_URL ?? (configuredGroq ? 'https://api.groq.com/openai/v1' : undefined),

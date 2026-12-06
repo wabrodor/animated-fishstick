@@ -119,6 +119,44 @@ protectedRouter.get('/care-queue', requireRoles('CLINIC_ADMIN', 'CLINIC_COORDINA
   } catch (error) { next(error); }
 });
 
+const carePlanCallbackAttemptSchema = z.object({
+  outcome: z.enum(['REACHED', 'NO_ANSWER', 'LEFT_MESSAGE', 'RETRY_SCHEDULED', 'ESCALATED']),
+  notes: z.string().trim().max(1000).optional(),
+  nextAction: z.string().trim().min(1).max(500),
+  nextActionDueAt: z.coerce.date().optional(),
+});
+
+protectedRouter.get('/coordinator/care-plan-callbacks', requireRoles('CLINIC_ADMIN', 'CLINIC_COORDINATOR'), async (req: Request, res, next) => {
+  try {
+    const auth = authContext(req);
+    const drafts = await CarePlanDraft.find({ organizationId: auth.organizationId, status: { $in: ['GENERATED', 'CLINICIAN_REVIEW'] }, reviewCallbackStatus: { $in: ['OPEN', 'RETRY', 'ESCALATED'] } }).sort({ reviewCallbackCreatedAt: 1 }).limit(200).lean();
+    const patients = await Patient.find({ organizationId: auth.organizationId, status: 'ACTIVE', _id: { $in: drafts.map((draft) => draft.patientId) } }).select('_id name medicalRecordNumber assignedClinicianId').lean();
+    const byId = new Map(patients.map((patient) => [String(patient._id), patient]));
+    res.json({ data: drafts.flatMap((draft) => {
+      const patient = byId.get(String(draft.patientId));
+      if (!patient) return [];
+      const latestAttempt = draft.reviewCallbackAttempts?.at(-1);
+      return [{ ...draft, patient, reason: 'Clinician care-plan review exceeded its configured SLA.', priority: 'HIGH', owner: 'CLINIC_COORDINATOR', dueAt: draft.reviewCallbackCreatedAt ?? draft.clinicianReviewDueAt, outcome: latestAttempt?.outcome ?? 'NOT_ATTEMPTED', nextAction: latestAttempt?.nextAction ?? 'Contact the clinic clinician and record the outcome.' }];
+    }) });
+  } catch (error) { next(error); }
+});
+
+protectedRouter.post('/coordinator/care-plan-callbacks/:draftId/attempts', requireRoles('CLINIC_COORDINATOR'), async (req: Request, res, next) => {
+  try {
+    const auth = authContext(req);
+    const input = parseOrReply(carePlanCallbackAttemptSchema, req.body, res);
+    if (!input) return;
+    const draftId = routeParam(req.params.draftId, 'draftId');
+    const draft = await CarePlanDraft.findOneAndUpdate(
+      { _id: draftId, organizationId: auth.organizationId, status: { $in: ['GENERATED', 'CLINICIAN_REVIEW'] }, reviewCallbackStatus: { $in: ['OPEN', 'RETRY', 'ESCALATED'] } },
+      { $set: { reviewCallbackStatus: input.outcome === 'ESCALATED' ? 'ESCALATED' : input.outcome === 'RETRY_SCHEDULED' || input.outcome === 'NO_ANSWER' ? 'RETRY' : 'OPEN' }, $push: { reviewCallbackAttempts: { attemptedAt: new Date(), attemptedByUserId: auth.userId, ...input } } },
+      { new: true, runValidators: true },
+    ).lean();
+    if (!draft) { res.status(404).json({ error: { code: 'CARE_PLAN_CALLBACK_NOT_FOUND', message: 'An open callback for this patient was not found.' } }); return; }
+    res.json({ data: draft });
+  } catch (error) { next(error); }
+});
+
 protectedRouter.patch('/coordinator/tasks/:taskId/contact', requireRoles('CLINIC_COORDINATOR'), async (req: Request, res, next) => {
   try {
     const auth = authContext(req);

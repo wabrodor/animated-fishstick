@@ -109,6 +109,7 @@ export type VitalRecord = {
 };
 export type OpdVisit = {
   _id: string;
+  appointmentId?: string;
   visitAt: string;
   status?: 'OPEN' | 'COMPLETED' | 'PLAN_UPDATE_REQUESTED';
   reason?: string;
@@ -121,6 +122,18 @@ export type OpdVisit = {
   prescriptionDocumentId?: string;
   planUpdateDraftId?: string;
   notes?: string;
+  triageOverrideLevel?: string;
+  triageAcknowledgedAt?: string;
+  triageEvaluations?: Array<{ protocolId: string; protocolVersion: string; triageLevel: string; reasonCodes: string[]; pathwayStatus: string; measurementQuality: string; meanSystolic?: number; meanDiastolic?: number; requiresImmediateAcknowledgement: boolean; assignedQueue: string }>;
+};
+export type OpdTriageWorklistItem = {
+  _id: string;
+  visitAt: string;
+  reason?: string;
+  effectiveTriageLevel?: string;
+  triageOverrideLevel?: string;
+  triageEvaluations?: Array<{ triageLevel: string; assignedQueue: string; reasonCodes: string[] }>;
+  patientId: string | { _id: string; name: { first: string; last?: string }; medicalRecordNumber?: string };
 };
 export type ServiceCase = {
   _id: string;
@@ -373,6 +386,24 @@ export type ClinicalSignal = {
   createdAt?: string;
 };
 
+export type ApexCareExpertOpinion = {
+  _id: string;
+  patientId: string;
+  labDocumentId: string;
+  clinicalSignalId: string;
+  requestedAt: string;
+  status: 'APEXCARE_REVIEW' | 'CLINICIAN_REVIEW' | 'CLOSED';
+  verdict?: string;
+  recommendations?: string[];
+  clinicianDecision?: 'ACCEPTED' | 'MODIFIED' | 'DECLINED';
+  clinicianDecisionNotes?: string;
+  carePlanDraftId?: string;
+  patient?: { _id: string; name: { first?: string; last?: string }; medicalRecordNumber?: string };
+  document?: { _id: string; fileName: string; uploadedAt?: string; structuringStatus?: string } | null;
+  results?: LabResult[];
+  interpretation?: LabInterpretation;
+};
+
 export type Medication = {
   _id: string;
   name: string;
@@ -538,13 +569,14 @@ export type ApexCareGeneralHistory = {
   questionnaireVersion: string;
   answers: ApexCareGeneralHistoryAnswer[];
   notes?: string;
+  carePlanReturnReason?: string;
   collectedByUserId?: string;
   collectedAt?: string;
   recordedAt?: string;
   events?: Array<{
-    eventType: 'DRAFT_SAVED' | 'RECORDED';
+    eventType: 'DRAFT_SAVED' | 'RECORDED' | 'RETURNED_FOR_CLARIFICATION';
     actorUserId: string;
-    actorRole: 'APEXCARE_COORDINATOR';
+    actorRole: 'APEXCARE_COORDINATOR' | 'CLINICIAN';
     createdAt: string;
   }>;
   createdAt?: string;
@@ -588,6 +620,7 @@ export type ApexCareEnrollment = {
   generalHistoryRecordedAt?: string | null;
   generalHistoryCompletedAt?: string | null; // legacy compatibility only
   dietitianAssessmentStatus?: 'PENDING' | 'COMPLETED';
+  nutritionPlanId?: string;
   carePlanGenerationStatus?: string;
   carePlanGenerationJobId?: string | null;
   carePlanGenerationError?: string | null;
@@ -598,6 +631,59 @@ export type ApexCareEnrollment = {
   updatedAt?: string;
   patient?: Pick<Patient, '_id' | 'name' | 'conditions' | 'medicalRecordNumber' | 'phone' | 'preferredContactChannel' | 'preferredLanguage'>;
   assessment?: { _id?: string; remarks?: string; assessmentData?: Record<string, unknown>; completedAt?: string } | null;
+  nutritionPlan?: NutritionPlan | null;
+  dietitianReferrals?: Array<{ _id: string; reason: string; status: string; createdAt?: string }>;
+  dietitianWorkReasons?: Array<'INITIAL_ASSESSMENT' | 'REVIEW_DUE' | 'CLINICIAN_REFERRAL'>;
+  returnedCarePlanDraft?: ApexCareReturnedPlan | null;
+};
+
+export type ApexCareReturnedPlan = {
+  _id: string;
+  rejectionReason?: string;
+  rejectedAt?: string;
+  plan: {
+    summary: string;
+    goals: Array<{ title: string; target?: string; unit?: string; rationale?: string }>;
+    tasks: Array<{ type: string; title: string; dueDay: number; rationale?: string }>;
+    clinicalInterventionNeeded: boolean;
+    confidence: number;
+    safetyNotes: string[];
+  };
+};
+
+export type NutritionPlan = {
+  _id: string;
+  patientId: string;
+  enrollmentId: string;
+  carePlanId?: string;
+  version: number;
+  status: 'READY' | 'ACTIVE' | 'SUPERSEDED';
+  reviewReason: 'ROUTINE_90_DAY' | 'CLINICIAN_REFERRAL';
+  summary: string;
+  dietaryPattern?: string;
+  foodPreferences?: string;
+  allergiesOrIntolerances?: string;
+  activityLevel?: string;
+  nutritionGoals?: string;
+  nextReviewAt: string;
+  createdAt?: string;
+};
+
+export type ApexCareDietitianOverview = {
+  pendingAssessments: number;
+  assignedReferrals: number;
+  reviewsDue: number;
+  activePlans: number;
+};
+
+export type ApexCareActiveNutritionPlan = NutritionPlan & {
+  patient: Pick<Patient, '_id' | 'name' | 'conditions' | 'medicalRecordNumber' | 'phone'> | null;
+};
+
+export type ApexCareActiveNutritionPlanPage = {
+  data: ApexCareActiveNutritionPlan[];
+  pagination: { page: number; limit: number; total: number; pages: number };
+  searchRequired?: boolean;
 };
 
 export type ApexCareFallbackDraft = {

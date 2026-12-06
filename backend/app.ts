@@ -15,7 +15,7 @@ app.disable('x-powered-by');
 app.set('trust proxy', env.TRUST_PROXY);
 app.use(helmet({ contentSecurityPolicy: false }));
 app.use((_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
-app.use(cors({ origin: (origin, callback) => callback(null, !origin || allowedOrigins.includes(origin)), methods: ['GET', 'POST', 'PUT', 'PATCH'], allowedHeaders: ['Content-Type', 'Authorization', 'Idempotency-Key', 'X-File-Name'] }));
+app.use(cors({ origin: (origin, callback) => callback(null, !origin || allowedOrigins.includes(origin)), credentials: true, methods: ['GET', 'POST', 'PUT', 'PATCH'], allowedHeaders: ['Content-Type', 'Authorization', 'Idempotency-Key', 'X-File-Name'] }));
 app.use(express.json({ limit: '8mb', strict: true }));
 
 const authRateLimit = rateLimit({
@@ -25,7 +25,7 @@ const authRateLimit = rateLimit({
   legacyHeaders: false,
   message: { error: { code: 'RATE_LIMITED', message: 'Too many authentication attempts. Try again later.' } },
 });
-app.use(pinoHttp({ redact: ['req.headers.authorization', 'req.body.password'] }));
+app.use(pinoHttp({ redact: ['req.headers.authorization', 'req.headers.cookie', 'req.body.password', 'res.headers.set-cookie'] }));
 
 app.get('/health', (_req, res) => res.status(200).json({ status: 'ok' }));
 app.get('/ready', async (_req, res) => {
@@ -52,6 +52,7 @@ app.get('/ready', async (_req, res) => {
 });
 app.use('/api/v1/auth/login', authRateLimit);
 app.use('/api/v1/auth/register-organization', authRateLimit);
+app.use('/api/v1/auth/refresh', rateLimit({ windowMs: 60_000, limit: 30, standardHeaders: 'draft-7', legacyHeaders: false, message: { error: { code: 'RATE_LIMITED', message: 'Too many session refresh requests. Try again shortly.' } } }));
 app.use('/api/v1', publicRouter);
 app.use('/api/v1', requireAuth, protectedRouter);
 

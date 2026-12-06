@@ -14,6 +14,7 @@ import {
   RefreshCw,
   CalendarDays,
   MessageSquareText,
+  MoreHorizontal,
   Check,
   ClipboardList,
   Clock3,
@@ -27,11 +28,8 @@ import {
 import { Shell, Gate } from "@/components/Shell";
 
 import {
-  approveDraft,
-  updateDraftPlan,
   clinicalSignals,
   diagnoses,
-  drafts,
   labDocuments,
   labInterpretation,
   labResults,
@@ -49,18 +47,25 @@ import {
   reviewClinicalSignal,
   reviewLabInterpretation,
   opd,
+  opdTriageStatus,
   createOpdVisit,
+  acknowledgeOpdTriage,
+  overrideOpdTriage,
   completeOpdVisit,
   patientById,
   patientCases,
+  createPatientServiceCase,
   patientVitals,
   patientApexGeneralHistory,
+  patientExpertOpinions,
+  requestApexCareExpertOpinion,
+  decideApexCareExpertOpinion,
   prescriptionDocuments,
   medicationDrafts,
   transitionMilestone,
   plans,
+  patientNutritionPlans,
   progressSummary,
-  rejectDraft,
   uploadPrescription,
   submitMedicationDraft,
   finalizeMedicationDraft,
@@ -85,13 +90,13 @@ import type {
   MedicationDraft,
   ApexCareGeneralHistoryPatientSnapshot,
   ApexCareGeneralHistoryAnswer,
+  NutritionPlan,
 } from "@/types/api";
 
 import { ClinicalProgressSummary } from '@/components/ClinicalProgressSummary';
 import { APEX_GENERAL_HISTORY_SECTIONS } from '@/lib/apex-general-history';
 
-type Section = "overview" | "care" | "vitals" | "labs" | "appointments" | "medications" | "opd" | "services";
-type DraftPlanView = { summary: string; goals: Array<{ title: string; target?: string; rationale?: string }>; tasks: Array<{ type: string; title: string; dueDay: number; rationale?: string }>; clinicalInterventionNeeded: boolean; confidence: number; safetyNotes: string[] };
+type Section = "overview" | "care" | "vitals" | "labs" | "signals" | "appointments" | "medications" | "opd" | "services";
 
 function Badge({ s }: { s?: string }) {
   const tone =
@@ -154,6 +159,7 @@ export default function PatientPage() {
   const [diagnosesList, setDiagnosesList] = useState<Diagnosis[]>([]);
 
   const [carePlans, setCarePlans] = useState<CarePlan[]>([]);
+  const [nutritionPlans, setNutritionPlans] = useState<NutritionPlan[]>([]);
 
   const [vitals, setVitals] = useState<VitalRecord[]>([]);
 
@@ -172,6 +178,9 @@ export default function PatientPage() {
   const [appointmentBusy, setAppointmentBusy] = useState(false);
   const [appointmentFeedback, setAppointmentFeedback] = useState<{ text: string; error: boolean } | null>(null);
   const [signals, setSignals] = useState<ClinicalSignal[]>([]);
+  const [expertOpinions, setExpertOpinions] = useState<import('@/types/api').ApexCareExpertOpinion[]>([]);
+  const [expertDecisionNotes, setExpertDecisionNotes] = useState<Record<string, string>>({});
+  const [opdAppointmentId, setOpdAppointmentId] = useState('');
   const [medicationList, setMedicationList] = useState<Medication[]>([]);
   const [medicationHistoryList, setMedicationHistoryList] = useState<MedicationHistoryRecord[]>([]);
   const [prescriptions, setPrescriptions] = useState<PrescriptionDocument[]>([]);
@@ -183,6 +192,20 @@ export default function PatientPage() {
   const [prescriptionMessage, setPrescriptionMessage] = useState<string | null>(null);
   const [opdBusy, setOpdBusy] = useState(false);
   const [opdMessage, setOpdMessage] = useState<string | null>(null);
+  const [opdTriageEnabled, setOpdTriageEnabled] = useState(false);
+  const [opdPregnancyStatus, setOpdPregnancyStatus] = useState<'NO' | 'YES' | 'POSSIBLE' | 'UNKNOWN'>('UNKNOWN');
+  const [opdPostpartum, setOpdPostpartum] = useState<'NO' | 'YES' | 'UNKNOWN'>('UNKNOWN');
+  const [opdEmergency, setOpdEmergency] = useState<Record<string, 'YES' | 'NO' | 'UNKNOWN'>>({ focalNeurologicalDeficit: 'UNKNOWN', alteredConsciousness: 'UNKNOWN', seizure: 'UNKNOWN', suddenSevereHeadache: 'UNKNOWN', acuteVisualLoss: 'UNKNOWN', chestPain: 'UNKNOWN', severeBreathlessness: 'UNKNOWN', aorticSyndromeConcern: 'UNKNOWN', syncopeOrInstability: 'UNKNOWN' });
+  const [opdRepeats, setOpdRepeats] = useState([{ systolic: '', diastolic: '' }, { systolic: '', diastolic: '' }, { systolic: '', diastolic: '' }]);
+  const [opdRepeatArm, setOpdRepeatArm] = useState<'LEFT' | 'RIGHT' | 'NOT_RECORDED'>('NOT_RECORDED');
+  const [opdCuffSize, setOpdCuffSize] = useState('');
+  const [opdDeviceIdentifier, setOpdDeviceIdentifier] = useState('');
+  const [opdDeviceType, setOpdDeviceType] = useState('');
+  const [opdMedicationIssue, setOpdMedicationIssue] = useState<'YES' | 'NO' | 'UNKNOWN'>('UNKNOWN');
+  const [opdRecentTreatmentChange, setOpdRecentTreatmentChange] = useState<'YES' | 'NO' | 'UNKNOWN'>('UNKNOWN');
+  const [opdAdverseEffect, setOpdAdverseEffect] = useState<'YES' | 'NO' | 'UNKNOWN'>('UNKNOWN');
+  const [opdMedicationListConfirmed, setOpdMedicationListConfirmed] = useState<'YES' | 'NO' | 'UNKNOWN'>('UNKNOWN');
+  const [opdNonRed, setOpdNonRed] = useState<Record<string, 'YES' | 'NO' | 'UNKNOWN'>>({ isolatedHeadache: 'UNKNOWN', nosebleed: 'UNKNOWN', anxietyPanic: 'UNKNOWN', dizziness: 'UNKNOWN', palpitations: 'UNKNOWN', mildBreathlessness: 'UNKNOWN' });
   const [opdReason, setOpdReason] = useState('');
   const [opdOnset, setOpdOnset] = useState('');
   const [opdSymptoms, setOpdSymptoms] = useState('');
@@ -190,15 +213,14 @@ export default function PatientPage() {
   const [opdDiastolic, setOpdDiastolic] = useState('');
   const [opdContext, setOpdContext] = useState('');
   const [opdAssessment, setOpdAssessment] = useState<Record<string, string>>({});
+  const [opdDisposition, setOpdDisposition] = useState<Record<string, 'NO_CHRONIC_PLAN_CHANGE' | 'REQUEST_CARE_PLAN_REVISION' | 'REFER_OR_TRANSFER'>>({});
+  const [opdReferralDestination, setOpdReferralDestination] = useState<Record<string, string>>({});
+  const [opdOverrideLevel, setOpdOverrideLevel] = useState<Record<string, string>>({});
+  const [opdOverrideReason, setOpdOverrideReason] = useState<Record<string, string>>({});
+  const [opdDietitianReason, setOpdDietitianReason] = useState<Record<string, string>>({});
   const [generalHistory, setGeneralHistory] = useState<ApexCareGeneralHistoryPatientSnapshot | null>(null);
   const [generalHistoryLoading, setGeneralHistoryLoading] = useState(false);
   const [generalHistoryError, setGeneralHistoryError] = useState<string | null>(null);
-
-  const [careDrafts, setCareDrafts] = useState<Array<Record<string, unknown>>>(
-    [],
-  );
-  const [editingDraftId, setEditingDraftId] = useState<string | null>(null);
-  const [draftEdits, setDraftEdits] = useState<Record<string, DraftPlanView>>({});
 
   const [clinicalSummary, setClinicalSummary] = useState<Record<
     string,
@@ -248,6 +270,7 @@ export default function PatientPage() {
     const patientRecord = await patientById(patientId);
 
     setPatient(patientRecord);
+    try { const triageStatus = await opdTriageStatus(); setOpdTriageEnabled(triageStatus.enabled); } catch { setOpdTriageEnabled(false); }
 
     const appointmentsResult = await Promise.allSettled([patientAppointments(patientId)]);
     if (appointmentsResult[0].status === 'fulfilled') setAppointments(appointmentsResult[0].value);
@@ -258,12 +281,14 @@ export default function PatientPage() {
       vitalsResult,
       opdResult,
       serviceResult,
+      nutritionResult,
     ] = await Promise.allSettled([
       diagnoses(patientId),
       plans(patientId),
       patientVitals(patientId),
       opd(patientId),
       patientCases(patientId),
+      patientNutritionPlans(patientId),
     ]);
 
     if (diagnosisResult.status === "fulfilled") {
@@ -285,6 +310,7 @@ export default function PatientPage() {
     if (serviceResult.status === "fulfilled") {
       setServices(serviceResult.value);
     }
+    if (nutritionResult.status === "fulfilled") setNutritionPlans(nutritionResult.value);
 
     const [medsResult, prescriptionResult, medicationHistoryResult] = await Promise.allSettled([
       medications(patientId),
@@ -310,11 +336,13 @@ export default function PatientPage() {
     if (clinician || coordinator) {
       setGeneralHistoryLoading(true);
       setGeneralHistoryError(null);
-      const [labsResult, signalResult, historyResult] = await Promise.allSettled([
+      const [labsResult, signalResult, historyResult, expertOpinionResult] = await Promise.allSettled([
         labDocuments(patientId),
         clinician ? clinicalSignals(patientId) : Promise.resolve([]),
         clinician ? patientApexGeneralHistory(patientId) : Promise.resolve(null),
+        clinician ? patientExpertOpinions(patientId) : Promise.resolve([]),
       ]);
+      if (expertOpinionResult.status === 'fulfilled') setExpertOpinions(expertOpinionResult.value);
       if (historyResult.status === 'fulfilled') {
         setGeneralHistory(historyResult.value);
       } else {
@@ -340,14 +368,7 @@ export default function PatientPage() {
     // --------------------------------------------------------
 
     if (clinician) {
-      const [draftsResult, summaryResult] = await Promise.allSettled([
-        drafts(patientId),
-        progressSummary(patientId),
-      ]);
-
-      if (draftsResult.status === "fulfilled") {
-        setCareDrafts(draftsResult.value);
-      }
+      const [summaryResult] = await Promise.allSettled([progressSummary(patientId)]);
 
       if (summaryResult.status === "fulfilled") {
         setClinicalSummary(summaryResult.value);
@@ -368,6 +389,11 @@ export default function PatientPage() {
       );
     });
   }, [patientId, clinician]);
+
+  useEffect(() => {
+    const requested = new URLSearchParams(window.location.search).get('section');
+    if (requested && ['overview', 'care', 'vitals', 'labs', 'signals', 'appointments', 'medications', 'opd', 'services'].includes(requested)) setSection(requested as Section);
+  }, []);
 
   async function handleMilestone(milestoneId: string, action: 'COMPLETE' | 'SKIP') {
     if (!activePlan) return;
@@ -467,6 +493,13 @@ export default function PatientPage() {
     } finally { setAppointmentBusy(false); }
   }
 
+  function openAppointmentInOpd(appointment: Appointment) {
+    setOpdAppointmentId(appointment._id);
+    setOpdReason(appointment.reason || `${appointment.type.replaceAll('_', ' ').toLowerCase()} visit`);
+    setOpdMessage('This OPD encounter will be linked to the selected appointment. It is marked complete only when the clinician completes the visit.');
+    setSection('opd');
+  }
+
   async function handleAppointmentChange(appointmentId: string, input: { startsAt?: string; status?: 'CANCELLED' | 'NO_SHOW'; rescheduleNote?: string }) {
     setAppointmentBusy(true);
     setAppointmentFeedback(null);
@@ -479,17 +512,43 @@ export default function PatientPage() {
     } finally { setAppointmentBusy(false); }
   }
 
-  async function handleSignalReview(signalId: string, decision: 'ACTION_REQUIRED' | 'REVIEWED' | 'DISMISSED') {
+  async function handleSignalReview(signalId: string, decision: 'ACTION_REQUIRED' | 'REVIEWED' | 'DISMISSED', notes?: string) {
     setClinicalActionBusy(`signal:${signalId}`);
     setMessage("");
     try {
-      const updated = await reviewClinicalSignal(signalId, { decision });
-      setSignals((current) => current.map((signal) => signal._id === signalId ? updated : signal));
+      const result = await reviewClinicalSignal(signalId, { decision, notes });
+      if (decision === 'ACTION_REQUIRED' || decision === 'DISMISSED' || decision === 'REVIEWED') {
+        setSignals((current) => current.map((signal) => signal._id === signalId ? result.signal : signal));
+      }
+      setMessage(decision === 'ACTION_REQUIRED' ? 'Follow-up assigned to the clinic coordinator and added to their prioritized task list.' : decision === 'DISMISSED' ? 'Clinical signal dismissed.' : 'Clinical signal reviewed.');
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Unable to review the clinical signal.');
     } finally {
       setClinicalActionBusy(null);
     }
+  }
+
+  async function handleExpertOpinionRequest(signal: ClinicalSignal) {
+    const evidence = signal.evidence && typeof signal.evidence === 'object' ? signal.evidence as Record<string, unknown> : {};
+    const documentId = String(evidence.labDocumentId || '');
+    if (!documentId) { setMessage('This lab signal is missing its source report link. Open the lab report and confirm the source before requesting review.'); return; }
+    setClinicalActionBusy(`expert:${signal._id}`); setMessage('');
+    try { await requestApexCareExpertOpinion(patientId, documentId, signal._id); setExpertOpinions(await patientExpertOpinions(patientId)); setMessage('Expert opinion requested. The referred report is now in the ApexCare coordinator queue.'); }
+    catch (error) { setMessage(error instanceof Error ? error.message : 'Unable to request an expert opinion.'); }
+    finally { setClinicalActionBusy(null); }
+  }
+
+  async function handleExpertOpinionDecision(caseId: string, decision: 'ACCEPTED' | 'MODIFIED' | 'DECLINED') {
+    const notes = expertDecisionNotes[caseId]?.trim();
+    if (decision !== 'DECLINED' && !notes) { setMessage('Record the clinician-confirmed care-plan change before generating an amendment.'); return; }
+    setClinicalActionBusy(`expert-decision:${caseId}`); setMessage('');
+    try {
+      const result = await decideApexCareExpertOpinion(patientId, caseId, { decision, notes });
+      setExpertOpinions((current) => current.filter((item) => item._id !== caseId));
+      setMessage(result.carePlanDraft ? 'A care-plan amendment draft is ready for your review and approval.' : 'Expert opinion declined and recorded.');
+      setExpertDecisionNotes((current) => ({ ...current, [caseId]: '' }));
+    } catch (error) { setMessage(error instanceof Error ? error.message : 'Unable to record the expert-opinion decision.'); }
+    finally { setClinicalActionBusy(null); }
   }
 
   async function handlePrescriptionCapture(file: File, opdVisitId?: string) {
@@ -515,13 +574,26 @@ export default function PatientPage() {
       const systolic = hasSystolic ? Number(opdSystolic) : undefined;
       const diastolic = hasDiastolic ? Number(opdDiastolic) : undefined;
       if (hasSystolic && (!Number.isFinite(systolic) || !Number.isFinite(diastolic))) throw new Error('Enter valid blood pressure values.');
+      const isHypertensionPatient = patient?.conditions?.some((condition) => condition.code === 'HYPERTENSION' && ['CONFIRMED', 'CONTROLLED'].includes(condition.status || ''));
+      const triageIntake = isHypertensionPatient && opdTriageEnabled ? {
+        pregnancyStatus: opdPregnancyStatus, postpartumWithinSixWeeks: opdPostpartum, emergencyScreen: opdEmergency,
+        nonRedSymptoms: opdNonRed,
+        screeningReadings: hasSystolic && systolic !== undefined && diastolic !== undefined ? [{ systolic, diastolic, recordedAt: new Date().toISOString(), arm: 'NOT_RECORDED', position: 'UNKNOWN', quality: 'VALID' }] : [],
+        repeatReadings: opdRepeats.filter((reading) => reading.systolic.trim() && reading.diastolic.trim()).map((reading) => ({ systolic: Number(reading.systolic), diastolic: Number(reading.diastolic), recordedAt: new Date().toISOString(), arm: opdRepeatArm, position: 'SEATED', cuffSize: opdCuffSize, deviceIdentifier: opdDeviceIdentifier, deviceType: opdDeviceType, quality: 'VALID' })),
+        medicationContext: { currentListConfirmed: opdMedicationListConfirmed, missedDoses: opdMedicationIssue, recentTreatmentChange: opdRecentTreatmentChange, suspectedAdverseEffect: opdAdverseEffect },
+        relevantHistory: {},
+      } : undefined;
+      if (triageIntake && Object.values(opdEmergency).some((answer) => answer === 'UNKNOWN')) throw new Error('Answer every emergency symptom screen with Yes or No before submitting.');
+      if (triageIntake && triageIntake.repeatReadings.length !== 3) throw new Error('Enter all three standardized repeat blood pressure readings.');
       await createOpdVisit(patientId, {
         reason: opdReason,
+        ...(opdAppointmentId ? { appointmentId: opdAppointmentId } : {}),
         onset: opdOnset || undefined,
         symptoms: opdSymptoms.split(',').map((item) => item.trim()).filter(Boolean),
-        ...(hasSystolic && systolic !== undefined && diastolic !== undefined ? { vitals: { source: 'OPD', recordedAt: new Date().toISOString(), bloodPressure: { systolic, diastolic, unit: 'MMHG' as const }, measurementContext: opdContext || undefined } } : {}),
+        ...(triageIntake ? { triageIntake } : {}),
+        ...(!triageIntake && hasSystolic && systolic !== undefined && diastolic !== undefined ? { vitals: { source: 'OPD', recordedAt: new Date().toISOString(), bloodPressure: { systolic, diastolic, unit: 'MMHG' as const }, measurementContext: opdContext || undefined } } : {}),
       });
-      setOpdReason(''); setOpdOnset(''); setOpdSymptoms(''); setOpdSystolic(''); setOpdDiastolic(''); setOpdContext('');
+      setOpdReason(''); setOpdOnset(''); setOpdSymptoms(''); setOpdSystolic(''); setOpdDiastolic(''); setOpdContext(''); setOpdAppointmentId('');
       setOpdMessage('OPD encounter opened and routed to the assigned clinician.');
       await refresh();
     } catch (error) { setOpdMessage(error instanceof Error ? error.message : 'Unable to open OPD encounter.'); }
@@ -531,13 +603,46 @@ export default function PatientPage() {
   async function handleCompleteOpdEncounter(visit: OpdVisit, outcome: 'NO_PLAN_CHANGE' | 'PLAN_UPDATE_REQUIRED') {
     const assessment = opdAssessment[visit._id]?.trim();
     if (!assessment) { setOpdMessage('Enter the clinician assessment before completing the encounter.'); return; }
+    const disposition = opdDisposition[visit._id] ?? (outcome === 'PLAN_UPDATE_REQUIRED' ? 'REQUEST_CARE_PLAN_REVISION' : 'NO_CHRONIC_PLAN_CHANGE');
+    const destination = opdReferralDestination[visit._id]?.trim();
+    if (disposition === 'REFER_OR_TRANSFER' && !destination) { setOpdMessage('Enter the referral or transfer destination.'); return; }
     setOpdBusy(true); setOpdMessage(null);
     try {
-      await completeOpdVisit(patientId, visit._id, { assessment, outcome, ...(outcome === 'PLAN_UPDATE_REQUIRED' ? { planAdjustment: 'Clinician requested a care-plan amendment after review.' } : {}) });
+      await completeOpdVisit(patientId, visit._id, { assessment, outcome, disposition, ...(disposition === 'REFER_OR_TRANSFER' ? { referralDestination: destination, handoverAt: new Date().toISOString() } : {}), ...(outcome === 'PLAN_UPDATE_REQUIRED' ? { planAdjustment: 'Clinician requested a care-plan amendment after review.' } : {}) });
       setOpdAssessment((current) => ({ ...current, [visit._id]: '' }));
       setOpdMessage(outcome === 'NO_PLAN_CHANGE' ? 'Encounter completed; the active care plan was left unchanged.' : 'Care-plan amendment draft created for clinician approval.');
       await refresh();
     } catch (error) { setOpdMessage(error instanceof Error ? error.message : 'Unable to complete OPD encounter.'); }
+    finally { setOpdBusy(false); }
+  }
+
+  async function handleAcknowledgeOpdTriage(visitId: string) {
+    setOpdBusy(true); setOpdMessage(null);
+    try { await acknowledgeOpdTriage(patientId, visitId); setOpdMessage('OPD triage acknowledged.'); await refresh(); }
+    catch (error) { setOpdMessage(error instanceof Error ? error.message : 'Unable to acknowledge OPD triage.'); }
+    finally { setOpdBusy(false); }
+  }
+
+  async function handleOverrideOpdTriage(visitId: string) {
+    const reason = opdOverrideReason[visitId]?.trim();
+    const level = opdOverrideLevel[visitId];
+    if (!reason || !level) { setOpdMessage('Select a triage level and record the clinical reason for the override.'); return; }
+    setOpdBusy(true); setOpdMessage(null);
+    try { await overrideOpdTriage(patientId, visitId, level, reason); setOpdMessage('Clinician triage override saved in the audit trail.'); await refresh(); }
+    catch (error) { setOpdMessage(error instanceof Error ? error.message : 'Unable to save triage override.'); }
+    finally { setOpdBusy(false); }
+  }
+
+  async function handleOpdDietitianReferral(visit: OpdVisit) {
+    const reason = opdDietitianReason[visit._id]?.trim();
+    if (!reason) { setOpdMessage('Record the clinician’s reason for the dietitian referral.'); return; }
+    setOpdBusy(true); setOpdMessage(null);
+    try {
+      await createPatientServiceCase(patientId, { service: 'DIETITIAN', reason: `OPD ${visit._id}: ${reason}`, sourceOpdVisitId: visit._id });
+      setOpdDietitianReason((current) => ({ ...current, [visit._id]: '' }));
+      setOpdMessage('Dietitian referral added to the existing ApexCare service workflow and linked to this OPD encounter.');
+      await refresh();
+    } catch (error) { setOpdMessage(error instanceof Error ? error.message : 'Unable to request the dietitian referral.'); }
     finally { setOpdBusy(false); }
   }
 
@@ -585,6 +690,22 @@ export default function PatientPage() {
     (item) => item.condition === "HYPERTENSION",
   );
 
+  const zeroAdherenceSignal = signals.find((signal) => {
+    if (!['OPEN', 'ACTION_REQUIRED'].includes(signal.status)) return false;
+    if (signal.sourceType !== 'ADHERENCE_REVIEW' || !signal.evidence || typeof signal.evidence !== 'object') return false;
+    const evidence = signal.evidence as Record<string, unknown>;
+    return Number(evidence.totalDueTasks) > 0 && Number(evidence.completionRate) === 0;
+  });
+  const abnormalLabSignal = signals.find((signal) => ['OPEN', 'ACTION_REQUIRED'].includes(signal.status) && (signal.kind === 'ABNORMAL_LAB' || signal.kind === 'URGENT_LAB'));
+  const coordinatorHandoffPending = signals.some((signal) => signal.status === 'ACTION_REQUIRED');
+  const canOfferSignalActions = Boolean(clinician && zeroAdherenceSignal && abnormalLabSignal && !coordinatorHandoffPending);
+  const bloodPressureTrend = vitals.filter((item) => Number.isFinite(item.bloodPressure?.systolic) && Number.isFinite(item.bloodPressure?.diastolic)).slice(0, 10).reverse();
+  const bpValues = bloodPressureTrend.flatMap((item) => [item.bloodPressure!.systolic!, item.bloodPressure!.diastolic!]);
+  const bpMin = bpValues.length ? Math.floor((Math.min(...bpValues) - 8) / 10) * 10 : 50;
+  const bpMax = bpValues.length ? Math.ceil((Math.max(...bpValues) + 8) / 10) * 10 : 180;
+  const bpX = (index: number) => bloodPressureTrend.length <= 1 ? 300 : 36 + index * (528 / (bloodPressureTrend.length - 1));
+  const bpY = (value: number) => 176 - ((value - bpMin) / Math.max(1, bpMax - bpMin)) * 140;
+
   const carePlanDays = useMemo(() => {
     if (!activePlan?.startDate) {
       return null;
@@ -603,67 +724,6 @@ export default function PatientPage() {
 async function handleEnrollmentCompleted() {
   await refresh();
 }
-
-  // ==========================================================
-  // CLINICIAN: AI CARE PLAN
-  // ==========================================================
-
-  async function approve(draftId: string) {
-    setBusy(true);
-    setMessage("");
-
-    try {
-      await approveDraft(patientId, draftId);
-
-      await refresh();
-
-      setMessage("Care plan approved and activated.");
-    } catch (error) {
-      setMessage(
-        error instanceof Error ? error.message : "Unable to approve draft.",
-      );
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function reject(draftId: string) {
-    setBusy(true);
-    setMessage("");
-
-    try {
-      await rejectDraft(patientId, draftId);
-
-      await refresh();
-
-      setMessage("Draft rejected.");
-    } catch (error) {
-      setMessage(
-        error instanceof Error ? error.message : "Unable to reject draft.",
-      );
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  function startDraftEdit(draftId: string, plan: DraftPlanView) {
-    setDraftEdits((current) => ({ ...current, [draftId]: JSON.parse(JSON.stringify(plan)) as DraftPlanView }));
-    setEditingDraftId(draftId);
-  }
-
-  async function saveDraftEdit(draftId: string) {
-    const plan = draftEdits[draftId];
-    if (!plan) return;
-    setBusy(true); setMessage("");
-    try {
-      const updated = await updateDraftPlan(patientId, draftId, plan as unknown as Record<string, unknown>);
-      setCareDrafts((current) => current.map((draft) => String(draft._id) === draftId ? updated : draft));
-      setEditingDraftId(null);
-      setMessage("Clinician edits saved to the draft. Review and approve it when ready.");
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Unable to save draft edits.");
-    } finally { setBusy(false); }
-  }
 
   // ==========================================================
   // LOADING
@@ -936,6 +996,7 @@ async function handleEnrollmentCompleted() {
                 ["vitals", "Vitals"],
                 ...((clinician || coordinator || admin) ? [["appointments", "Appointments"]] : []),
                 ...((clinician || coordinator) ? [["labs", "Labs"]] : []),
+                ...((clinician || coordinator) ? [["signals", "Clinical signals"]] : []),
                 ["medications", "Medicines"],
                 ["opd", "OPD"],
                 ["services", "ApexCare"],
@@ -1248,80 +1309,20 @@ async function handleEnrollmentCompleted() {
                   </section>
                 )}
 
-                {clinician && (
-                  <section className="card glass">
-                    <div className="section-head">
-                      <div>
-                        <div className="eyebrow">ApexCare handoff</div>
+                <section className="card glass">
+                  <div className="section-head"><div><div className="eyebrow">Dietitian care · separate from clinician care plan</div><h2>Nutrition plan</h2></div><Badge s={nutritionPlans[0]?.status} /></div>
+                  {nutritionPlans[0] ? <>
+                    <p>{nutritionPlans[0].summary}</p>
+                    <ul>{[nutritionPlans[0].nutritionGoals, nutritionPlans[0].dietaryPattern, nutritionPlans[0].foodPreferences, nutritionPlans[0].allergiesOrIntolerances, nutritionPlans[0].activityLevel].filter(Boolean).map((item, index) => <li key={index}>{item}</li>)}</ul>
+                    <small>Dietitian review due {new Date(nutritionPlans[0].nextReviewAt).toLocaleDateString()} · {nutritionPlans[0].reviewReason === 'CLINICIAN_REFERRAL' ? 'Clinician referral' : 'Routine 90-day review'}</small>
+                  </> : <div className="empty-state">No nutrition plan recorded yet.</div>}
+                </section>
 
-                        <h2>Care-plan drafts</h2>
-                      </div>
-
-                      <ShieldCheck size={18} />
-                    </div>
-
-                    {!careDrafts.length && (
-                      <div className="empty-state">
-                        <b>No ApexCare care-plan draft is available yet.</b>
-                        <span>Care-plan generation is owned by ApexCare after enrolment. The clinician reviews a generated draft when it reaches this workspace.</span>
-                      </div>
-                    )}
-
-                    {careDrafts.slice(0, 3).map((draft, index) => {
-                      const id = String(draft._id || index);
-
-                      const status = String(draft.status || "UNKNOWN");
-
-                      const plan = draft.plan as DraftPlanView | undefined;
-                      const editing = editingDraftId === id;
-                      const viewPlan = editing ? draftEdits[id] || plan : plan;
-
-                      return (
-                        <div className="draft-card" key={id}>
-                          <div className="section-head">
-                            <div><b>Hypertension care plan · 90 days</b><div className="muted">Version {Number(draft.version || 1)} · {String(draft.source || 'RULES')} draft · clinician approval required</div></div>
-
-                            <Badge s={status} />
-                          </div>
-
-                          {Boolean(draft.inputSnapshot) && <div className="mini-item"><b>Source data & verification</b><span>Review all values against the record. Unknown values remain unknown. {(() => { const completeness = (draft.inputSnapshot as { dataCompleteness?: { score?: number; missing?: string[] } }).dataCompleteness; return `Completeness ${completeness?.score ?? '—'}% · Missing: ${(completeness?.missing || ['not provided']).join(', ')}`; })()}</span></div>}
-
-                          <label className="draft-plan-field"><b>Plan summary</b>{editing ? <textarea value={viewPlan?.summary || ''} onChange={(event) => setDraftEdits((current) => ({ ...current, [id]: { ...viewPlan!, summary: event.target.value } }))} rows={3} /> : <p>{viewPlan?.summary || 'Summary not provided.'}</p>}</label>
-
-                          <div className="draft-plan-section"><b>Care goals</b>{viewPlan?.goals?.map((goal, goalIndex) => <div className="draft-plan-row" key={`${goal.title}-${goalIndex}`}>{editing ? <><input aria-label="Goal title" value={goal.title} onChange={(event) => setDraftEdits((current) => { const next = { ...viewPlan! }; next.goals = [...next.goals]; next.goals[goalIndex] = { ...goal, title: event.target.value }; return { ...current, [id]: next }; })} /><input aria-label="Goal target" value={goal.target || ''} placeholder="Target / schedule" onChange={(event) => setDraftEdits((current) => { const next = { ...viewPlan! }; next.goals = [...next.goals]; next.goals[goalIndex] = { ...goal, target: event.target.value }; return { ...current, [id]: next }; })} /></> : <><strong>{goal.title}</strong><span>{goal.target || 'Target to be confirmed'}</span>{goal.rationale && <small>{goal.rationale}</small>}</>}</div>)}</div>
-
-                          <div className="draft-plan-section"><b>90-day tasks</b>{viewPlan?.tasks?.map((task, taskIndex) => <div className="draft-plan-row" key={`${task.title}-${taskIndex}`}>{editing ? <><input aria-label="Task title" value={task.title} onChange={(event) => setDraftEdits((current) => { const next = { ...viewPlan! }; next.tasks = [...next.tasks]; next.tasks[taskIndex] = { ...task, title: event.target.value }; return { ...current, [id]: next }; })} /><label>Day <input aria-label="Due day" type="number" min="0" max="90" value={task.dueDay} onChange={(event) => setDraftEdits((current) => { const next = { ...viewPlan! }; next.tasks = [...next.tasks]; next.tasks[taskIndex] = { ...task, dueDay: Number(event.target.value) }; return { ...current, [id]: next }; })} /></label></> : <><strong>Day {task.dueDay} · {task.title}</strong><span>{task.type.replaceAll('_', ' ')}</span>{task.rationale && <small>{task.rationale}</small>}</>}</div>)}</div>
-
-                          <div className="mini-item"><b>Clinical review flag</b><span>{viewPlan?.clinicalInterventionNeeded ? 'Clinician attention requested' : 'No additional flag recorded'} · AI confidence {Math.round((viewPlan?.confidence || 0) * 100)}% (not a clinical certainty score)</span></div>
-                          <div className="mini-item"><b>Safety and verification notes</b><span>{viewPlan?.safetyNotes?.join(' · ') || 'No safety notes provided.'}</span></div>
-
-                          {(status === "GENERATED" || status === "CLINICIAN_REVIEW") && (
-                            <div className="toolbar">
-                              {editing ? <><button className="secondary" disabled={busy} onClick={() => void saveDraftEdit(id)}>Save edits</button><button className="secondary" disabled={busy} onClick={() => setEditingDraftId(null)}>Cancel</button></> : <button className="secondary" disabled={busy} onClick={() => plan && startDraftEdit(id, plan)}>Edit draft</button>}
-                              <button
-                                className="secondary"
-                                disabled={busy || editing}
-                                onClick={() => reject(id)}
-                              >
-                                <X size={14} />
-                                Reject
-                              </button>
-
-                              <button
-                                className="primary"
-                                disabled={busy || editing}
-                                onClick={() => approve(id)}
-                              >
-                                <Check size={14} />
-                                Approve & activate
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </section>
-                )}
+                {clinician && <section className="card glass care-drafts-entry">
+                  <div className="care-drafts-entry-icon"><ClipboardList size={20} /></div>
+                  <div className="care-drafts-entry-copy"><div className="eyebrow">Clinician review</div><h2>Care-plan drafts</h2><p>Review generated plans in the dedicated full-page workspace.</p></div>
+                  <Link className="primary" href={`/patients/${patientId}/care-plan-drafts`}>Review care plans <ArrowUpRight size={15} /></Link>
+                </section>}
               </div>
             )}
 
@@ -1342,34 +1343,15 @@ async function handleEnrollmentCompleted() {
                     <HeartPulse size={19} color="#1677ff" />
                   </div>
 
-                  <div className="chart">
-                    {vitals
-                      .slice(0, 10)
-                      .reverse()
-                      .map((item) => {
-                        const value = item.bloodPressure?.systolic || 0;
-
-                        const height = Math.max(
-                          15,
-                          Math.min(100, ((value - 90) / 80) * 100),
-                        );
-
-                        return (
-                          <div
-                            className="barwrap"
-                            key={item._id}
-                            title={`${value} mmHg`}
-                          >
-                            <div
-                              className="bar"
-                              style={{
-                                height: `${height}%`,
-                              }}
-                            />
-                          </div>
-                        );
-                      })}
-                  </div>
+                  {!bloodPressureTrend.length ? <div className="empty-state">No blood-pressure trend available.</div> : <div className="patient-bp-chart-wrap">
+                    <div className="patient-bp-chart-legend"><span><i className="systolic" /> Systolic</span><span><i className="diastolic" /> Diastolic</span><small>mmHg · {bloodPressureTrend.length} readings</small></div>
+                    <div className="patient-bp-chart-scroll"><svg className="patient-bp-chart" viewBox="0 0 600 220" role="img" aria-label={`Blood pressure trend from ${bloodPressureTrend.length} readings`} preserveAspectRatio="none">
+                      {[0, 1, 2, 3].map((line) => { const y = 24 + line * 48; const value = Math.round(bpMax - line * ((bpMax - bpMin) / 3)); return <g key={line}><line x1="30" x2="570" y1={y} y2={y} /><text x="2" y={y + 4}>{value}</text></g>; })}
+                      <polyline className="patient-bp-line systolic" points={bloodPressureTrend.map((item, index) => `${bpX(index)},${bpY(item.bloodPressure!.systolic!)}`).join(' ')} />
+                      <polyline className="patient-bp-line diastolic" points={bloodPressureTrend.map((item, index) => `${bpX(index)},${bpY(item.bloodPressure!.diastolic!)}`).join(' ')} />
+                      {bloodPressureTrend.map((item, index) => <g key={item._id}><circle className="patient-bp-point systolic" cx={bpX(index)} cy={bpY(item.bloodPressure!.systolic!)} r="4" /><circle className="patient-bp-point diastolic" cx={bpX(index)} cy={bpY(item.bloodPressure!.diastolic!)} r="4" /><text className="patient-bp-date" x={bpX(index)} y="210">{new Date(item.recordedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}</text></g>)}
+                    </svg></div>
+                  </div>}
                 </section>
 
                 <section className="card glass">
@@ -1415,8 +1397,8 @@ async function handleEnrollmentCompleted() {
             {(clinician || coordinator || admin) && section === "appointments" && (
               <div className="patient360-grid">
                 <section className="card glass">
-                  {coordinator || admin ? <>
-                  <div className="section-head"><div><div className="eyebrow">Clinic schedule</div><h2>Book an appointment</h2><p className="muted">Care-plan follow-ups are scheduled automatically. Coordinators can also book or adjust 30-minute slots when patients request a change.</p></div></div>
+                  {clinician || coordinator || admin ? <>
+                  <div className="section-head"><div><div className="eyebrow">Clinic schedule</div><h2>Book an appointment</h2><p className="muted">Care-plan follow-ups are scheduled automatically. Clinicians and coordinators can book a visit or adjust a slot.</p></div></div>
                   <div className="toolbar" style={{ alignItems: 'end', flexWrap: 'wrap' }}>
                     <label>Start time<input type="datetime-local" step={1800} value={appointmentStart} onChange={(event) => setAppointmentStart(event.target.value)} /></label>
                     <label>Visit type<select value={appointmentType} onChange={(event) => setAppointmentType(event.target.value as Appointment['type'])}><option value="FOLLOW_UP">Follow-up</option><option value="LAB_REVIEW">Lab review</option><option value="GENERAL">General visit</option></select></label>
@@ -1429,9 +1411,10 @@ async function handleEnrollmentCompleted() {
                   {appointments.map((appointment) => {
                     const clinicianName = typeof appointment.clinicianId === 'object' ? appointment.clinicianId.name : 'Assigned clinician';
                     const hasEnded = new Date(appointment.endsAt).getTime() <= Date.now();
-                    return <article className="lab-report-card" key={appointment._id}>
+                    return <article className="lab-report-card patient-appointment-card" key={appointment._id}>
                       <div className="section-head"><div><b>{appointment.type?.replaceAll('_', ' ') || 'FOLLOW UP'}</b><span>{new Date(appointment.startsAt).toLocaleString()} · {clinicianName}</span>{appointment.reason && <small>{appointment.reason}</small>}{appointment.source === 'CARE_PLAN' && <small>Scheduled from care plan</small>}</div><Badge s={appointment.status} /></div>
-                      {(coordinator || admin) && ['SCHEDULED', 'NEEDS_RESCHEDULE'].includes(appointment.status) && <div className="toolbar">
+                      {(coordinator || clinician) && ['SCHEDULED', 'NEEDS_RESCHEDULE'].includes(appointment.status) && <div className="toolbar">
+                        <button className="secondary" type="button" onClick={() => openAppointmentInOpd(appointment)}>Record this visit in OPD</button>
                         <button className="secondary" type="button" disabled={appointmentBusy} onClick={() => void handleAppointmentChange(appointment._id, { status: 'CANCELLED' })}>Cancel</button>
                         {appointmentStart && <><input aria-label="Patient rescheduling request" maxLength={500} value={appointmentRescheduleNote} onChange={(event) => setAppointmentRescheduleNote(event.target.value)} placeholder="Patient’s requested change" /><button className="secondary" type="button" disabled={appointmentBusy || !appointmentRescheduleNote.trim()} onClick={() => void handleAppointmentChange(appointment._id, { startsAt: new Date(appointmentStart).toISOString(), rescheduleNote: appointmentRescheduleNote.trim() })}>Move to selected time</button></>}
                         {hasEnded && <button className="secondary" type="button" disabled={appointmentBusy} onClick={() => void handleAppointmentChange(appointment._id, { status: 'NO_SHOW' })}>Mark no-show</button>}
@@ -1442,8 +1425,9 @@ async function handleEnrollmentCompleted() {
               </div>
             )}
 
-            {(clinician || coordinator) && section === "labs" && (
+            {(clinician || coordinator) && (section === "labs" || section === "signals") && (
               <div className="patient360-grid">
+                {section === "labs" && <>
                 <section className="card glass">
                   <div className="section-head">
                     <div>
@@ -1455,15 +1439,14 @@ async function handleEnrollmentCompleted() {
                     </button>
                   </div>
 
-                  <div className="privacy-note" style={{ marginBottom: 14 }}>
-                    <ShieldCheck size={15} />
-                    <span>External lab AI is blocked unless the clinic enables it and patient consent is recorded. Only minimized result rows and summary fields are sent; the original report stays in clinic storage. Confirm the patient has been informed before recording consent.</span>
-                  </div>
-                  <div className="toolbar" style={{ marginBottom: 14 }}>
-                    <span>Patient AI consent: <b>{patient?.labAiProcessingConsent?.status || 'NOT RECORDED'}</b></span>
-                    <button className="secondary" type="button" disabled={appointmentBusy} onClick={() => void handleLabAiConsent('GRANTED')}>Record consent granted</button>
-                    <button className="secondary" type="button" disabled={appointmentBusy} onClick={() => void handleLabAiConsent('DECLINED')}>Record declined</button>
-                  </div>
+                  <details className="lab-consent-details">
+                    <summary><ShieldCheck size={15} /> AI processing consent <span className="lab-consent-status">{patient?.labAiProcessingConsent?.status || 'Not recorded'}</span></summary>
+                    <p>External lab AI runs only when enabled by the clinic and consent is recorded. Confirm the patient has been informed.</p>
+                    <div className="toolbar">
+                      <button className="secondary" type="button" disabled={appointmentBusy} onClick={() => void handleLabAiConsent('GRANTED')}>Record consent</button>
+                      <button className="secondary" type="button" disabled={appointmentBusy} onClick={() => void handleLabAiConsent('DECLINED')}>Record declined</button>
+                    </div>
+                  </details>
 
                   {coordinator && <label className="secondary" style={{ display: 'inline-flex', alignItems: 'center', gap: 8, marginBottom: 16, cursor: labUploadBusy ? 'wait' : 'pointer' }}>
                     {labUploadBusy ? 'Uploading…' : 'Upload lab PDF'}
@@ -1477,39 +1460,49 @@ async function handleEnrollmentCompleted() {
                     const data = labData[doc._id];
                     const interpretation = data?.interpretation;
                     return (
-                      <div className="lab-report-card" key={doc._id}>
+                      <div className="lab-report-card patient-lab-report" key={doc._id}>
                         <div className="section-head">
                           <div className="person">
                             <div className="service-icon"><FileText size={17} /></div>
-                            <div><b>{doc.fileName}</b><span>{doc.uploadedAt ? new Date(doc.uploadedAt).toLocaleString() : 'Uploaded report'}</span></div>
+                            <div><b>{doc.fileName}</b><span>{doc.uploadedAt ? `Added ${new Date(doc.uploadedAt).toLocaleDateString()}` : 'Uploaded report'}</span></div>
                           </div>
                           <Badge s={interpretation?.clinicianReviewStatus || doc.interpretationStatus || doc.structuringStatus} />
                         </div>
-                        <button className="secondary" type="button" onClick={() => void handleOpenLabFile(doc._id)}>Open original PDF</button>
-
-                        <p className="muted">Processing: {doc.processingStage || doc.extractionStatus || 'Queued'} · Attempts: {doc.processingAttempts ?? 0}</p>
-                        <p className="muted">OCR source: {doc.ocrEngine ? `${doc.ocrEngine}${doc.ocrEngineVersion ? ` ${doc.ocrEngineVersion}` : ''}` : 'Not available'}{doc.ocrWarningCode || doc.extractionWarningCode ? ` · ${doc.ocrWarningCode || doc.extractionWarningCode}` : ''}</p>
-                        {doc.extractionStatus === 'FAILED' && <button className="secondary" disabled={clinicalActionBusy === `lab-retry:${doc._id}`} onClick={() => void handleLabRetry(doc._id, 'OCR')}>Retry OCR</button>}
-                        {doc.extractionStatus === 'COMPLETED' && (doc.structuringStatus === 'FAILED' || (doc.structuringStatus === 'COMPLETED' && doc.structuredResultCount === 0)) && <button className="secondary" disabled={clinicalActionBusy === `lab-retry:${doc._id}`} onClick={() => void handleLabRetry(doc._id, 'AI_EXTRACTION')}>Retry AI extraction</button>}
-                        {doc.structuringStatus === 'COMPLETED' && doc.interpretationStatus === 'FAILED' && <button className="secondary" disabled={clinicalActionBusy === `lab-retry:${doc._id}`} onClick={() => void handleLabRetry(doc._id, 'INTERPRETATION')}>Retry AI interpretation</button>}
+                        <div className="patient-lab-toolbar"><button className="secondary" type="button" onClick={() => void handleOpenLabFile(doc._id)}>View original report</button></div>
+                        {(doc.extractionStatus === 'FAILED' || (doc.extractionStatus === 'COMPLETED' && (doc.structuringStatus === 'FAILED' || (doc.structuringStatus === 'COMPLETED' && doc.structuredResultCount === 0))) || (doc.structuringStatus === 'COMPLETED' && doc.interpretationStatus === 'FAILED')) && <details className="lab-processing-details"><summary>Processing details <span>{doc.processingStage || doc.extractionStatus || 'Queued'}</span></summary>
+                          <p>OCR: {doc.ocrEngine ? `${doc.ocrEngine}${doc.ocrEngineVersion ? ` ${doc.ocrEngineVersion}` : ''}` : 'Not available'}{doc.ocrWarningCode || doc.extractionWarningCode ? ` · ${doc.ocrWarningCode || doc.extractionWarningCode}` : ''} · {doc.processingAttempts ?? 0} attempts</p>
+                          {doc.extractionStatus === 'FAILED' && <button className="secondary" disabled={clinicalActionBusy === `lab-retry:${doc._id}`} onClick={() => void handleLabRetry(doc._id, 'OCR')}>Retry OCR</button>}
+                          {doc.extractionStatus === 'COMPLETED' && (doc.structuringStatus === 'FAILED' || (doc.structuringStatus === 'COMPLETED' && doc.structuredResultCount === 0)) && <button className="secondary" disabled={clinicalActionBusy === `lab-retry:${doc._id}`} onClick={() => void handleLabRetry(doc._id, 'AI_EXTRACTION')}>Retry result extraction</button>}
+                          {doc.structuringStatus === 'COMPLETED' && doc.interpretationStatus === 'FAILED' && <button className="secondary" disabled={clinicalActionBusy === `lab-retry:${doc._id}`} onClick={() => void handleLabRetry(doc._id, 'INTERPRETATION')}>Retry interpretation</button>}
+                        </details>}
 
                         {!!data?.results?.length && (
-                          <div className="lab-result-grid">
-                            {data.results.map((result) => (
-                              <div className={`lab-result ${result.abnormalFlag !== 'NORMAL' ? 'abnormal' : ''}`} key={result._id}>
-                                <div><span>{result.testName}</span><b>{result.valueText}{result.unit ? ` ${result.unit}` : ''}</b></div>
-                                <small>{result.abnormalFlag !== 'NORMAL' ? result.abnormalFlag : result.referenceRangeText || 'Within reference range'} · {result.reviewStatus || 'UNVERIFIED'}{result.sourcePage ? ` · page ${result.sourcePage}` : ''}</small>
-                                {result.sourceText && <small className="muted">Source: {result.sourceText}</small>}
-                              </div>
-                            ))}
-                          </div>
+                          <>
+                            <div className="patient-lab-results-heading"><b>Results</b><span>{data.results.filter((result) => result.abnormalFlag === 'HIGH' || result.abnormalFlag === 'LOW').length ? `${data.results.filter((result) => result.abnormalFlag === 'HIGH' || result.abnormalFlag === 'LOW').length} outside range` : 'No flagged results'}</span></div>
+                            <div className="lab-result-grid patient-lab-result-grid">
+                              {data.results.map((result) => (
+                                <div className={`lab-result patient-lab-result ${result.abnormalFlag === 'HIGH' || result.abnormalFlag === 'LOW' ? 'abnormal' : ''} ${result.abnormalFlag === 'UNKNOWN' ? 'unknown' : ''}`} key={result._id}>
+                                  <div className="patient-lab-result-main"><span>{result.testName}</span><b>{result.valueText}{result.unit ? ` ${result.unit}` : ''}</b></div>
+                                  <div className="patient-lab-result-meta"><span className="patient-lab-flag">{result.abnormalFlag === 'HIGH' ? 'High' : result.abnormalFlag === 'LOW' ? 'Low' : result.abnormalFlag === 'NORMAL' ? 'In range' : 'Check range'}</span>{result.referenceRangeText && <span>Range {result.referenceRangeText}</span>}<span>{result.reviewStatus === 'VERIFIED' ? 'Verified' : result.reviewStatus === 'SUPERSEDED' ? 'Superseded' : 'Unverified'}{result.sourcePage ? ` · p. ${result.sourcePage}` : ''}</span></div>
+                                  {result.sourceText && <details className="patient-lab-source"><summary>Source text</summary><small>{result.sourceText}</small></details>}
+                                </div>
+                              ))}
+                            </div>
+                          </>
                         )}
 
                         {interpretation && (
                           <div className={`interpretation ${interpretation.urgentReview ? 'urgent' : ''}`}>
-                            <div className="interpretation-title"><AlertTriangle size={15} /> <b>AI clinical interpretation</b><span className="muted">{Math.round((interpretation.confidence || 0) * 100)}% confidence</span></div>
-                            <p>{interpretation.clinicianReviewStatus === 'PENDING' ? interpretation.clinicianSummary : (interpretation.clinicianApprovedSummary || interpretation.clinicianSummary)}</p>
-                            {interpretation.suggestedDiscussionPoints?.length ? <ul>{interpretation.suggestedDiscussionPoints.map((point) => <li key={point}>{point}</li>)}</ul> : null}
+                            <div className="interpretation-heading">
+                              <div className="interpretation-icon"><Activity size={19} aria-hidden="true" /></div>
+                              <div className="interpretation-heading-copy"><b>AI clinical interpretation</b><span>Review summary</span></div>
+                              <div className="interpretation-confidence"><b>{Math.round((interpretation.confidence || 0) * 100)}%</b><span>confidence</span></div>
+                            </div>
+                            <div className="interpretation-confidence-track" role="img" aria-label={`${Math.round((interpretation.confidence || 0) * 100)} percent AI confidence`}><span style={{ width: `${Math.min(100, Math.max(0, (interpretation.confidence || 0) * 100))}%` }} /></div>
+                            <div className="interpretation-findings-heading"><b>Key findings</b><span>Check each item against the original report</span></div>
+                            <ul className="interpretation-summary">{(interpretation.clinicianReviewStatus === 'PENDING' ? interpretation.clinicianSummary : (interpretation.clinicianApprovedSummary || interpretation.clinicianSummary)).split(/(?<=[.!?])\s+|;\s*|\n+/).map((item) => item.trim()).filter(Boolean).map((sentence, index) => <li key={`${index}-${sentence}`}><span className="interpretation-bullet" aria-hidden="true" /><span>{sentence}</span></li>)}</ul>
+                            {interpretation.suggestedDiscussionPoints?.length ? <div className="interpretation-discussion"><b>Discussion points</b><ul>{interpretation.suggestedDiscussionPoints.map((point) => <li key={point}>{point}</li>)}</ul></div> : null}
+                            <div className="interpretation-note"><ShieldCheck size={14} aria-hidden="true" /><span>AI-generated summary. Confirm findings and reference ranges in the source report.</span></div>
                             {clinician && interpretation.clinicianReviewStatus === 'PENDING' && (
                               <div className="toolbar">
                                 <button className="secondary" disabled={clinicalActionBusy === `lab:${doc._id}`} onClick={() => handleLabReview(doc._id, 'REJECTED')}>Reject</button>
@@ -1522,23 +1515,43 @@ async function handleEnrollmentCompleted() {
                     );
                   })}
                 </section>
+                </>}
 
-                <section className="card glass">
+                {section === "signals" && <section className="card glass">
                   <div className="section-head"><div><div className="eyebrow">Clinician attention</div><h2>Clinical signals</h2></div><Badge s={signals.length ? 'OPEN' : 'COMPLETED'} /></div>
                   {!signals.length && <div className="empty-state">No clinical signals for this patient.</div>}
-                  {signals.map((signal) => (
-                    <div className="signal-card" key={signal._id}>
-                      <div className="section-head"><div><b>{String(signal.kind || 'UNKNOWN').replaceAll('_', ' ')}</b><p>{signal.summary || 'No additional details provided.'}</p></div><span className={`priority ${String(signal.priority || 'LOW').toLowerCase()}`}>{signal.priority || 'LOW'}</span></div>
-                      <div className="toolbar">
-                        <Badge s={signal.status} />
-                        {clinician && signal.status === 'OPEN' && <>
-                          <button className="secondary" disabled={clinicalActionBusy === `signal:${signal._id}`} onClick={() => handleSignalReview(signal._id, 'DISMISSED')}>Dismiss</button>
-                          <button className="primary" disabled={clinicalActionBusy === `signal:${signal._id}`} onClick={() => handleSignalReview(signal._id, 'ACTION_REQUIRED')}>Action required</button>
-                        </>}
+                  {signals.map((signal) => {
+                    const evidence = signal.evidence && typeof signal.evidence === 'object' ? signal.evidence as Record<string, unknown> : {};
+                    const bullets = String(signal.summary || 'No additional details provided.').split(/(?<=[.!?])\s+|;\s*|\n+/).map((item) => item.trim()).filter(Boolean).slice(0, 4);
+                    const isAdherence = signal.sourceType === 'ADHERENCE_REVIEW';
+                    const labDocumentId = String(evidence.labDocumentId || '');
+                    const abnormalResults = labDocumentId ? (labData[labDocumentId]?.results || []).filter((result) => result.abnormalFlag === 'HIGH' || result.abnormalFlag === 'LOW') : [];
+                    return <article className="signal-card patient-clinical-signal" key={signal._id}>
+                      <div className="patient-signal-heading"><div><div className="eyebrow">{isAdherence ? 'Care-plan adherence' : 'Lab review'}</div><b>{String(signal.kind || 'UNKNOWN').replaceAll('_', ' ')}</b></div><span className={`priority ${String(signal.priority || 'LOW').toLowerCase()}`}>{signal.priority || 'LOW'}</span></div>
+                      <ul className="patient-signal-summary">{bullets.map((item, index) => <li key={`${signal._id}-${index}`}>{item}</li>)}</ul>
+                      {!isAdherence && abnormalResults.length > 0 && <div className="patient-signal-lab-values"><b>Abnormal results</b><ul>{abnormalResults.slice(0, 6).map((result) => <li key={result._id}><span>{result.testName}</span><strong className="abnormal">{result.valueText}{result.unit ? ` ${result.unit}` : ''} · {result.abnormalFlag === 'HIGH' ? 'High' : 'Low'}</strong>{result.referenceRangeText && <small>Range {result.referenceRangeText}</small>}</li>)}</ul></div>}
+                      {isAdherence && <div className="patient-signal-metrics"><span><b>{Math.round(Number(evidence.completionRate || 0) * 100)}%</b> completed</span><span><b>{Number(evidence.overdueTasks || 0)}</b> overdue</span><span><b>{Number(evidence.skippedTasks || 0)}</b> skipped</span></div>}
+                      <div className="patient-signal-footer"><Badge s={signal.status} />{clinician && signal.status === 'OPEN' && <>
+                        <button className="secondary compact-action" disabled={clinicalActionBusy === `signal:${signal._id}`} onClick={() => void handleSignalReview(signal._id, 'DISMISSED')}>Dismiss</button>
+                        {!coordinatorHandoffPending && <button className="secondary compact-action" disabled={clinicalActionBusy === `signal:${signal._id}`} onClick={() => void handleSignalReview(signal._id, 'ACTION_REQUIRED', 'Clinic coordinator to contact the patient and arrange follow-up.')}>Send to coordinator</button>}
+                      </>}
+                      {canOfferSignalActions && <details className="patient-signal-action-menu"><summary><MoreHorizontal size={16} /> Actions</summary><div>
+                        <button type="button" disabled={clinicalActionBusy === `signal:${signal._id}`} onClick={() => void handleSignalReview(signal._id, 'ACTION_REQUIRED', 'Clinic coordinator to contact the patient and arrange follow-up.')}>Transfer to clinic coordinator</button>
+                        <button type="button" onClick={() => { setSection('medications'); setMessage('Review the verified medication and prescription records. Record any clinician-confirmed treatment change in OPD to create an approval-required care-plan amendment.'); }}>Review medicine & care plan</button>
+                        <button type="button" disabled={!abnormalLabSignal || clinicalActionBusy === `expert:${abnormalLabSignal?._id}`} onClick={() => abnormalLabSignal && void handleExpertOpinionRequest(abnormalLabSignal)}>{clinicalActionBusy === `expert:${abnormalLabSignal?._id}` ? 'Sending…' : 'Request ApexCare expert opinion'}</button>
+                      </div></details>}
                       </div>
-                    </div>
-                  ))}
-                </section>
+                    </article>;
+                  })}
+                  {expertOpinions.map((opinion) => <article className="patient-expert-opinion" key={opinion._id}>
+                    <header><div><div className="eyebrow">ApexCare lab opinion</div><b>{opinion.document?.fileName || 'Referred lab report'}</b></div><Badge s={opinion.status} /></header>
+                    {opinion.status === 'APEXCARE_REVIEW' ? <p className="muted">The referred report is with the ApexCare coordinator for review.</p> : <>
+                      <div className="patient-expert-verdict"><b>Team verdict</b><p>{opinion.verdict || 'No verdict recorded.'}</p>{opinion.recommendations?.length ? <ul>{opinion.recommendations.map((item, index) => <li key={`${opinion._id}-${index}`}>{item}</li>)}</ul> : null}</div>
+                      <label>Your confirmed care-plan change<textarea rows={3} maxLength={3000} value={expertDecisionNotes[opinion._id] || ''} onChange={(event) => setExpertDecisionNotes((current) => ({ ...current, [opinion._id]: event.target.value }))} placeholder="Enter the clinical change you agree with, or document your modified plan. This creates a draft for your approval." /></label>
+                      <div className="toolbar"><button className="secondary" disabled={clinicalActionBusy === `expert-decision:${opinion._id}`} onClick={() => void handleExpertOpinionDecision(opinion._id, 'DECLINED')}>Decline opinion</button><button className="secondary" disabled={clinicalActionBusy === `expert-decision:${opinion._id}` || !expertDecisionNotes[opinion._id]?.trim()} onClick={() => void handleExpertOpinionDecision(opinion._id, 'MODIFIED')}>Modify & create draft</button><button className="primary" disabled={clinicalActionBusy === `expert-decision:${opinion._id}` || !expertDecisionNotes[opinion._id]?.trim()} onClick={() => void handleExpertOpinionDecision(opinion._id, 'ACCEPTED')}>Accept & create draft</button></div>
+                    </>}
+                  </article>)}
+                </section>}
               </div>
             )}
 
@@ -1603,12 +1616,25 @@ async function handleEnrollmentCompleted() {
 
                 {coordinator && <form className="glass-subtle" style={{ padding: 16, marginBottom: 20 }} onSubmit={(event) => void handleOpenOpdEncounter(event)}>
                   <h3>Open a return encounter</h3>
-                  <p className="muted">Uses this patient record and routes the encounter to the assigned clinician. Record all required clinic observations; no automated triage is active.</p>
+                  <p className="muted">Uses this patient record and routes the encounter to the assigned clinician. {opdTriageEnabled ? 'Approved clinic-configured hypertension safety intake is active.' : 'Automated triage is disabled; continue the existing manual clinician review workflow.'}</p>
+                  {opdAppointmentId && <div className="patient-opd-appointment-link"><CalendarDays size={15} /><span>Linked to scheduled appointment. It will be marked complete when the clinician completes this OPD encounter.</span><button type="button" className="secondary compact-action" onClick={() => setOpdAppointmentId('')}>Unlink</button></div>}
                   <label>Main complaint<input required maxLength={500} value={opdReason} onChange={(event) => setOpdReason(event.target.value)} /></label>
                   <label>Onset / duration<input value={opdOnset} onChange={(event) => setOpdOnset(event.target.value)} /></label>
                   <label>Symptoms (comma separated)<input value={opdSymptoms} onChange={(event) => setOpdSymptoms(event.target.value)} /></label>
                   <div className="toolbar"><label>Clinic SBP (mmHg)<input inputMode="numeric" value={opdSystolic} onChange={(event) => setOpdSystolic(event.target.value)} /></label><label>Clinic DBP (mmHg)<input inputMode="numeric" value={opdDiastolic} onChange={(event) => setOpdDiastolic(event.target.value)} /></label></div>
                   <label>Measurement context<input placeholder="e.g. seated, arm supported, repeat number" value={opdContext} onChange={(event) => setOpdContext(event.target.value)} /></label>
+                  {opdTriageEnabled && patient?.conditions?.some((condition) => condition.code === 'HYPERTENSION' && ['CONFIRMED', 'CONTROLLED'].includes(condition.status || '')) && <div className="glass-subtle" style={{ padding: 14, margin: '12px 0' }}>
+                    <h3>Hypertension safety intake</h3>
+                    <p className="muted">Deterministic protocol v1.1. This result routes the visit for clinician review; it does not diagnose or prescribe.</p>
+                    <div className="toolbar"><label>Pregnancy status<select value={opdPregnancyStatus} onChange={(event) => setOpdPregnancyStatus(event.target.value as typeof opdPregnancyStatus)}><option value="UNKNOWN">Unknown</option><option value="NO">No</option><option value="YES">Yes</option><option value="POSSIBLE">Possible</option></select></label><label>Postpartum within six weeks?<select value={opdPostpartum} onChange={(event) => setOpdPostpartum(event.target.value as typeof opdPostpartum)}><option value="UNKNOWN">Unknown</option><option value="NO">No</option><option value="YES">Yes</option></select></label></div>
+                    <div className="toolbar"><label>Medication list confirmed?<select value={opdMedicationListConfirmed} onChange={(event) => setOpdMedicationListConfirmed(event.target.value as typeof opdMedicationListConfirmed)}><option value="UNKNOWN">Unknown</option><option value="NO">No</option><option value="YES">Yes</option></select></label><label>Missed hypertension medication doses?<select value={opdMedicationIssue} onChange={(event) => setOpdMedicationIssue(event.target.value as typeof opdMedicationIssue)}><option value="UNKNOWN">Unknown</option><option value="NO">No</option><option value="YES">Yes</option></select></label><label>Recent treatment change?<select value={opdRecentTreatmentChange} onChange={(event) => setOpdRecentTreatmentChange(event.target.value as typeof opdRecentTreatmentChange)}><option value="UNKNOWN">Unknown</option><option value="NO">No</option><option value="YES">Yes</option></select></label><label>Suspected medicine adverse effect?<select value={opdAdverseEffect} onChange={(event) => setOpdAdverseEffect(event.target.value as typeof opdAdverseEffect)}><option value="UNKNOWN">Unknown</option><option value="NO">No</option><option value="YES">Yes</option></select></label><label>Repeat BP arm<select value={opdRepeatArm} onChange={(event) => setOpdRepeatArm(event.target.value as typeof opdRepeatArm)}><option value="NOT_RECORDED">Not recorded</option><option value="LEFT">Left</option><option value="RIGHT">Right</option></select></label></div>
+                    <div className="toolbar"><label>Cuff size<input value={opdCuffSize} onChange={(event) => setOpdCuffSize(event.target.value)} /></label><label>Device type<input value={opdDeviceType} onChange={(event) => setOpdDeviceType(event.target.value)} /></label><label>Device identifier<input value={opdDeviceIdentifier} onChange={(event) => setOpdDeviceIdentifier(event.target.value)} /></label></div>
+                    <div className="toolbar">{opdRepeats.map((reading, index) => <div key={index}><b>Repeat {index + 1} (seated)</b><label>SBP<input inputMode="numeric" value={reading.systolic} onChange={(event) => setOpdRepeats((current) => current.map((item, i) => i === index ? { ...item, systolic: event.target.value } : item))} /></label><label>DBP<input inputMode="numeric" value={reading.diastolic} onChange={(event) => setOpdRepeats((current) => current.map((item, i) => i === index ? { ...item, diastolic: event.target.value } : item))} /></label></div>)}</div>
+                    <h4>Emergency symptom screen (answer each)</h4>
+                    <div className="toolbar">{Object.entries({ focalNeurologicalDeficit: 'Focal neurological deficit', alteredConsciousness: 'Altered consciousness', seizure: 'Seizure', suddenSevereHeadache: 'Sudden severe headache', acuteVisualLoss: 'Acute visual loss', chestPain: 'Chest pain', severeBreathlessness: 'Severe breathlessness', aorticSyndromeConcern: 'Concern for aortic syndrome', syncopeOrInstability: 'Syncope or instability' }).map(([key, label]) => <label key={key}>{label}<select value={opdEmergency[key]} onChange={(event) => setOpdEmergency((current) => ({ ...current, [key]: event.target.value as 'YES' | 'NO' | 'UNKNOWN' }))}><option value="UNKNOWN">Unknown</option><option value="NO">No</option><option value="YES">Yes</option></select></label>)}</div>
+                    <h4>Other symptoms (answer each)</h4>
+                    <div className="toolbar">{Object.entries({ isolatedHeadache: 'Isolated headache', nosebleed: 'Nosebleed', anxietyPanic: 'Anxiety / panic', dizziness: 'Dizziness', palpitations: 'Palpitations', mildBreathlessness: 'Mild breathlessness' }).map(([key, label]) => <label key={key}>{label}<select value={opdNonRed[key]} onChange={(event) => setOpdNonRed((current) => ({ ...current, [key]: event.target.value as 'YES' | 'NO' | 'UNKNOWN' }))}><option value="UNKNOWN">Unknown</option><option value="NO">No</option><option value="YES">Yes</option></select></label>)}</div>
+                  </div>}
                   <button className="primary" disabled={opdBusy}>{opdBusy ? 'Saving…' : 'Open encounter'}</button>
                 </form>}
                 {opdMessage && <div className="inline-feedback page-enter">{opdMessage}</div>}
@@ -1632,6 +1658,7 @@ async function handleEnrollmentCompleted() {
                         <p>{visit.assessment || visit.notes || "No clinician assessment recorded."}</p>
                         {visit.onset && <p><b>Onset:</b> {visit.onset}</p>}
                         {visit.symptoms?.length ? <p><b>Symptoms:</b> {visit.symptoms.join(', ')}</p> : null}
+                        {visit.triageEvaluations?.length ? <div className="glass-subtle" style={{ padding: 12, margin: '10px 0' }}><b>Protocol {visit.triageEvaluations.at(-1)?.protocolVersion} · {visit.triageOverrideLevel || visit.triageEvaluations.at(-1)?.triageLevel}</b><p>Queue: {visit.triageEvaluations.at(-1)?.assignedQueue?.replaceAll('_', ' ')} · Measurement: {visit.triageEvaluations.at(-1)?.measurementQuality?.toLowerCase()}</p>{visit.triageEvaluations.at(-1)?.reasonCodes?.length ? <small>Reason codes: {visit.triageEvaluations.at(-1)?.reasonCodes.join(', ')}</small> : null}{clinician && visit.triageEvaluations.at(-1)?.requiresImmediateAcknowledgement && !visit.triageAcknowledgedAt && <button className="primary" disabled={opdBusy} onClick={() => void handleAcknowledgeOpdTriage(visit._id)}>{opdBusy ? 'Acknowledging…' : 'Acknowledge urgent triage'}</button>}{visit.triageAcknowledgedAt && <p>Clinician acknowledged {new Date(visit.triageAcknowledgedAt).toLocaleString()}</p>}</div> : null}
                         <Badge s={visit.status} />
                         {coordinator && (visit.status === 'COMPLETED' || visit.status === 'PLAN_UPDATE_REQUESTED') && <label className="camera-capture glass-subtle" style={{ marginTop: 10 }}>
                           <input type="file" accept="image/jpeg,image/png,image/webp" onChange={(event) => { const file = event.target.files?.[0]; if (file) void handlePrescriptionCapture(file, visit._id); event.currentTarget.value = ''; }} disabled={prescriptionUploadBusy} />
@@ -1639,6 +1666,12 @@ async function handleEnrollmentCompleted() {
                         </label>}
                         {clinician && visit.status === 'OPEN' && <div className="glass-subtle" style={{ padding: 14, marginTop: 12 }}>
                           <label>Clinician assessment<textarea value={opdAssessment[visit._id] || ''} onChange={(event) => setOpdAssessment((current) => ({ ...current, [visit._id]: event.target.value }))} /></label>
+                          {visit.triageEvaluations?.length ? <>
+                            <label>Clinical disposition<select value={opdDisposition[visit._id] ?? 'NO_CHRONIC_PLAN_CHANGE'} onChange={(event) => setOpdDisposition((current) => ({ ...current, [visit._id]: event.target.value as 'NO_CHRONIC_PLAN_CHANGE' | 'REQUEST_CARE_PLAN_REVISION' | 'REFER_OR_TRANSFER' }))}><option value="NO_CHRONIC_PLAN_CHANGE">No chronic plan change</option><option value="REQUEST_CARE_PLAN_REVISION">Request care-plan revision</option><option value="REFER_OR_TRANSFER">Refer or transfer</option></select></label>
+                            {(opdDisposition[visit._id] === 'REFER_OR_TRANSFER') && <label>Referral / transfer destination<input value={opdReferralDestination[visit._id] || ''} onChange={(event) => setOpdReferralDestination((current) => ({ ...current, [visit._id]: event.target.value }))} /></label>}
+                            <details><summary>Override deterministic triage (clinician only)</summary><label>New triage level<select value={opdOverrideLevel[visit._id] || ''} onChange={(event) => setOpdOverrideLevel((current) => ({ ...current, [visit._id]: event.target.value }))}><option value="">Select a level</option>{['RED', 'ORANGE', 'YELLOW', 'BLUE', 'GREEN', 'NEEDS_CLINICIAN_REVIEW'].map((level) => <option key={level} value={level}>{level.replaceAll('_', ' ')}</option>)}</select></label><label>Clinical reason<textarea value={opdOverrideReason[visit._id] || ''} onChange={(event) => setOpdOverrideReason((current) => ({ ...current, [visit._id]: event.target.value }))} /></label><button className="secondary" disabled={opdBusy} onClick={() => void handleOverrideOpdTriage(visit._id)}>Save audited override</button></details>
+                            {patient?.enrollmentStatus === 'ACTIVE_CARE' && <div className="glass-subtle" style={{ padding: 10, marginTop: 10 }}><b>Dietitian support</b><label>Clinician reason<textarea value={opdDietitianReason[visit._id] || ''} onChange={(event) => setOpdDietitianReason((current) => ({ ...current, [visit._id]: event.target.value }))} placeholder="Nutrition or lifestyle support needed" /></label><button className="secondary" disabled={opdBusy} onClick={() => void handleOpdDietitianReferral(visit)}>Request through ApexCare dietitian workflow</button></div>}
+                          </> : null}
                           <div className="toolbar"><button className="secondary" disabled={opdBusy} onClick={() => void handleCompleteOpdEncounter(visit, 'NO_PLAN_CHANGE')}>Complete, no plan change</button><button className="primary" disabled={opdBusy} onClick={() => void handleCompleteOpdEncounter(visit, 'PLAN_UPDATE_REQUIRED')}>Create plan amendment draft</button></div>
                         </div>}
                       </div>

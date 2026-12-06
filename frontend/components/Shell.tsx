@@ -16,6 +16,7 @@ import {
   WalletCards,
 } from 'lucide-react';
 import { me } from '@/lib/api';
+import { logoutSession } from '@/lib/auth-session';
 import { NotificationCenter } from '@/components/NotificationCenter';
 import type { Me, Role } from '@/types/api';
 
@@ -107,9 +108,8 @@ export function Shell({
         ? 'Care coordination'
         : 'Clinic workspace';
 
-  function logout() {
-    localStorage.removeItem('apexcare_token');
-    localStorage.removeItem('apexcare_user');
+  async function logout() {
+    await logoutSession();
     router.replace('/clinic/login');
   }
 
@@ -211,11 +211,6 @@ export function Gate({ children, fallbackPath = '/clinic/login' }: { children: R
     let active = true;
 
     async function check() {
-      if (!localStorage.getItem('apexcare_token')) {
-        router.replace(fallbackPath);
-        return;
-      }
-
       try {
         const user = await me();
 
@@ -233,16 +228,18 @@ export function Gate({ children, fallbackPath = '/clinic/login' }: { children: R
           setChecked(true);
         }
       } catch {
-        localStorage.removeItem('apexcare_token');
         localStorage.removeItem('apexcare_user');
         router.replace(fallbackPath);
       }
     }
 
     check();
+    const expired = () => router.replace(fallbackPath);
+    window.addEventListener('apexcare:auth-expired', expired);
 
     return () => {
       active = false;
+      window.removeEventListener('apexcare:auth-expired', expired);
     };
   }, [fallbackPath, router]);
 
@@ -267,6 +264,7 @@ export function RoleGate({
   allowed: Role[];
 }) {
   const router = useRouter();
+  const pathname = usePathname();
   const [ready, setReady] = React.useState(false);
   const [allowedForUser, setAllowedForUser] =
     React.useState(false);
@@ -296,18 +294,20 @@ export function RoleGate({
           router.replace('/dashboard');
         }
       } catch {
-        localStorage.removeItem('apexcare_token');
         localStorage.removeItem('apexcare_user');
-        router.replace('/clinic/login');
+        router.replace(pathname.startsWith('/apex') ? '/apex/login' : pathname.startsWith('/patient') ? '/patient/login' : pathname.startsWith('/platform') ? '/platform/login' : '/clinic/login');
       }
     }
 
     checkRole();
+    const expired = () => router.replace(pathname.startsWith('/apex') ? '/apex/login' : pathname.startsWith('/patient') ? '/patient/login' : pathname.startsWith('/platform') ? '/platform/login' : '/clinic/login');
+    window.addEventListener('apexcare:auth-expired', expired);
 
     return () => {
       active = false;
+      window.removeEventListener('apexcare:auth-expired', expired);
     };
-  }, [allowed.join('|'), router]);
+  }, [allowed.join('|'), pathname, router]);
 
   if (!ready || !allowedForUser) {
     return (

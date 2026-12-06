@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { Bell, CheckCheck, Circle } from 'lucide-react';
 import { io, type Socket } from 'socket.io-client';
 import { markAllNotificationsRead, markNotificationRead, notifications, SOCKET_URL } from '@/lib/api';
+import { getAccessToken, refreshAccessToken } from '@/lib/auth-session';
 import type { AppNotification } from '@/types/api';
 
 function priorityClass(priority: AppNotification['priority']) {
@@ -29,11 +30,34 @@ export function NotificationCenter() {
 
   React.useEffect(() => {
     refresh();
-    const token = localStorage.getItem('apexcare_token');
+    const token = getAccessToken();
     if (!token || token === 'demo-token') return;
 
     const socket = io(SOCKET_URL, { auth: { token }, transports: ['websocket', 'polling'], reconnection: true });
     socketRef.current = socket;
+    let refreshing = false;
+    let disposed = false;
+    const onAuthError = async (error: Error) => {
+      if (!['AUTH_REQUIRED', 'AUTH_INVALID'].includes(error.message)) return;
+      if (refreshing || disposed) return;
+      refreshing = true;
+      try {
+        const renewed = await refreshAccessToken();
+        if (disposed) return;
+        socket.auth = { token: renewed };
+        socket.connect();
+      } catch {
+        socket.disconnect();
+      } finally { refreshing = false; }
+    };
+    const onTokenRefreshed = (event: Event) => {
+      const renewed = (event as CustomEvent<{ token: string }>).detail?.token;
+      if (!renewed || disposed) return;
+      socket.auth = { token: renewed };
+      if (!socket.connected) socket.connect();
+    };
+    socket.on('connect_error', onAuthError);
+    window.addEventListener('apexcare:token-refreshed', onTokenRefreshed);
     socket.on('notification:new', (notification: AppNotification) => {
       setItems((current) => [notification, ...current.filter((item) => item._id !== notification._id)].slice(0, 30));
       if (!notification.readAt) setUnreadCount((count) => count + 1);
@@ -46,7 +70,7 @@ export function NotificationCenter() {
       setItems((current) => current.map((item) => ({ ...item, readAt: item.readAt ?? new Date().toISOString() })));
       setUnreadCount(0);
     });
-    return () => { socket.disconnect(); socketRef.current = null; };
+    return () => { disposed = true; window.removeEventListener('apexcare:token-refreshed', onTokenRefreshed); socket.disconnect(); socketRef.current = null; };
   }, [refresh]);
 
   async function read(notification: AppNotification) {

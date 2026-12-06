@@ -1,13 +1,16 @@
 :root {
-  --blue: #1677ff;
-  --blue2: #0754c2;
-  --accent: #1677ff;
-  --surface: rgba(255, 255, 255, 0.92);
-  --ink: #0b1220;
-  --muted: #64748b;
+  --blue: var(--color-primary);
+  --blue2: var(--color-primary-hover);
+  --accent: var(--color-primary);
+  --surface: var(--color-surface-raised);
+  --ink: var(--color-ink);
+  --muted: var(--color-muted);
   --glass: rgba(255, 255, 255, 0.72);
-  --line: rgba(15, 23, 42, 0.08);
-  --shadow: 0 20px 60px rgba(15, 23, 42, 0.1);
+  --line: var(--color-line);
+  --shadow: var(--color-shadow);
+  --success: var(--color-success);
+  --warning: var(--color-warning);
+  --danger: var(--color-danger);
 }
 * {
   box-sizing: border-box;
@@ -73,8 +76,8 @@ button {
   display: grid;
   place-items: center;
   color: #fff;
-  background: linear-gradient(145deg, #4aa0ff, #0864e8);
-  box-shadow: 0 10px 24px rgba(8, 100, 232, 0.28);
+  background: linear-gradient(145deg, var(--color-primary), var(--color-primary-hover));
+  box-shadow: 0 10px 24px rgba(8, 100, 232, 0.22);
 }
 .brand b {
   display: block;
@@ -266,20 +269,20 @@ button {
   border: 1px solid var(--line);
 }
 .success {
-  color: #087a4d;
-  background: rgba(34, 197, 125, 0.1);
+  color: var(--color-success);
+  background: var(--color-success-soft);
 }
 .warn {
-  color: #946300;
-  background: rgba(245, 177, 51, 0.12);
+  color: var(--color-warning);
+  background: var(--color-warning-soft);
 }
 .danger {
-  color: #b4233c;
-  background: rgba(239, 68, 68, 0.1);
+  color: var(--color-danger);
+  background: var(--color-danger-soft);
 }
 .blue {
-  color: var(--blue2);
-  background: rgba(22, 119, 255, 0.1);
+  color: var(--color-primary-hover);
+  background: var(--color-primary-soft);
 }
 .toolbar {
   display: flex;
@@ -308,7 +311,7 @@ button {
   padding: 11px 16px;
   color: white;
   font-weight: 750;
-  background: linear-gradient(135deg, #2183ff, #0754c2);
+  background: linear-gradient(135deg, var(--color-primary), var(--color-primary-hover));
   box-shadow: 0 10px 22px rgba(8, 100, 232, 0.22);
   transition: 0.2s;
 }

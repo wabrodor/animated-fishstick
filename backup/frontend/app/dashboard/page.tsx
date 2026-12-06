@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import {
   Activity,
@@ -31,8 +32,14 @@ import {
   serviceCases,
   coordinatorReviews,
   subscription,
+  todayAppointments,
+  opdTriageWorklist,
+  opdTriageStatus,
+  opdTriageRouting,
+  updateOpdTriageRouting,
 } from '@/lib/api';
 import type {
+  Appointment,
   CareQueue,
   ClinicalReviewCase,
   ClinicalSignal,
@@ -44,6 +51,7 @@ import type {
   CoordinatorEscalation,
   ApexCareReferral,
   SubscriptionSummary,
+  OpdTriageWorklistItem,
 } from '@/types/api';
 
 function Badge({ value, tone = 'blue' }: { value?: string | number; tone?: 'blue' | 'success' | 'warn' | 'danger' }) {
@@ -64,12 +72,27 @@ function Stat({ icon: Icon, label, value, tone = 'blue', detail }: { icon: typeo
 function ClinicAdminDashboard() {
   const [data, setData] = useState<{ patients: Patient[]; subscription: SubscriptionSummary; team: ClinicTeamMember[]; queue: CareQueue } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [triageStatus, setTriageStatus] = useState<{ enabled: boolean; configured: boolean } | null>(null);
+  const [triageConfig, setTriageConfig] = useState({ emergencyRouteName: '', emergencyContact: '', paediatricRouteName: '', paediatricContact: '', obstetricRouteName: '', obstetricContact: '', backupClinicianId: '', redAcknowledgementTimeoutSeconds: 60, orangeAcknowledgementTimeoutSeconds: 300 });
+  const [triageSaving, setTriageSaving] = useState(false);
+  const [triageMessage, setTriageMessage] = useState<string | null>(null);
 
   useEffect(() => {
     Promise.all([patients(), subscription(), clinicTeam(), queue()])
       .then(([patientList, sub, team, careQueue]) => setData({ patients: patientList, subscription: sub, team, queue: careQueue }))
       .catch((e) => setError(e instanceof Error ? e.message : 'Unable to load clinic overview.'));
+    Promise.all([opdTriageStatus(), opdTriageRouting()]).then(([status, routing]) => { setTriageStatus(status); setTriageConfig(routing); }).catch(() => setTriageStatus({ enabled: false, configured: false }));
   }, []);
+
+  async function saveTriageRouting(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault(); setTriageSaving(true); setTriageMessage(null);
+    try {
+      await updateOpdTriageRouting(triageConfig);
+      const status = await opdTriageStatus(); setTriageStatus(status);
+      setTriageMessage(status.enabled ? 'Clinic routing saved. Hypertension OPD triage is enabled.' : 'Clinic routing saved. The feature flag or production approval is still pending.');
+    } catch (e) { setTriageMessage(e instanceof Error ? e.message : 'Unable to save OPD routing.'); }
+    finally { setTriageSaving(false); }
+  }
 
   if (error) return <div className="card glass alert-error page-enter"><b>Clinic overview unavailable.</b><p>{error}</p></div>;
   if (!data) return <DashboardSkeleton />;
@@ -77,8 +100,9 @@ function ClinicAdminDashboard() {
   const utilization = data.subscription.activePatientLimit
     ? Math.round((data.subscription.activePatientCount / data.subscription.activePatientLimit) * 100)
     : 0;
-  const openWork = data.queue.counts.overdueVisits + data.queue.counts.incompleteLabs + data.queue.counts.missedCareTasks;
-  const planningPatientValue = data.subscription.activePatientCount * 100;
+  const enrolledPatients = data.patients.filter((patient) =>
+    Boolean(patient.programmeConsent?.acceptedAt) && ['ENROLLED', 'CARE_PLAN_REVIEW', 'ACTIVE_CARE'].includes(patient.enrollmentStatus || ''),
+  ).length;
 
   return (
     <>
@@ -95,27 +119,17 @@ function ClinicAdminDashboard() {
       </section>
 
       <section className="grid g4 section">
-        <Stat icon={Users} label="Active patients" value={data.subscription.activePatientCount} detail={`${data.subscription.availablePatientSlots} slots available`} />
+        <Stat icon={Users} label="Active patient records" value={data.patients.length} detail={`${data.subscription.availablePatientSlots} slots available`} />
         <Stat icon={Activity} label="Capacity used" value={`${utilization}%`} detail={`Limit ${data.subscription.activePatientLimit}`} />
-        <Stat icon={ClipboardList} label="Open operations" value={openWork} tone="warn" detail="Visits, labs and tasks" />
+        <Stat icon={ClipboardList} label="Patients in follow-up" value={enrolledPatients} detail={`${data.patients.length} active clinic patients`} />
         <Stat icon={ShieldCheck} label="Team members" value={data.team.length} detail={`${data.team.filter((x) => x.status === 'ACTIVE').length} active`} />
       </section>
 
       <section className="grid g2 section">
-        <div className="card glass page-enter">
-          <div className="section-head"><div><div className="eyebrow">Live workload snapshot</div><h2>Operational workload</h2><span className="muted">Current open counts from the care queue, not historical trends.</span></div><Activity size={20} /></div>
-          <div className="admin-chart-bars">
-            {[
-              { label: 'Overdue visits', value: data.queue.counts.overdueVisits },
-              { label: 'Incomplete labs', value: data.queue.counts.incompleteLabs },
-              { label: 'Missed care tasks', value: data.queue.counts.missedCareTasks },
-              { label: 'Pending reviews', value: data.queue.counts.pendingReviews },
-            ].map((item) => {
-              const maxValue = Math.max(1, data.queue.counts.overdueVisits, data.queue.counts.incompleteLabs, data.queue.counts.missedCareTasks, data.queue.counts.pendingReviews);
-              return <div className="admin-chart-row" key={item.label}><div className="admin-chart-label"><span>{item.label}</span><b>{item.value}</b></div><div className="admin-chart-track"><div className="admin-chart-fill" style={{ width: `${Math.max(item.value > 0 ? 4 : 0, (item.value / maxValue) * 100)}%` }} /></div></div>;
-            })}
-          </div>
-          <Link className="secondary full-action" href="/operations">Open operations overview <ArrowUpRight size={14} /></Link>
+        <div className="card glass page-enter admin-revenue-teaser">
+          <div className="section-head"><div><div className="eyebrow">Financial planning</div><h2>Patient follow-up projections</h2><span className="muted">Estimate gross billing by patient using your OP, lab and medicine charges.</span></div><WalletCards size={20} /></div>
+          <div className="revenue-card"><span>Patients currently in follow-up</span><strong>{enrolledPatients}</strong><small>Set clinic-specific charges and view a 12-month projection for each patient.</small></div>
+          <Link className="secondary full-action" href="/clinic-revenue">Open revenue projection <ArrowUpRight size={14} /></Link>
         </div>
         <div className="card glass page-enter">
           <div className="section-head"><div><div className="eyebrow">Capacity</div><h2>Patient capacity</h2><span className="muted">Current subscription utilization.</span></div><Users size={20} /></div>
@@ -125,12 +139,7 @@ function ClinicAdminDashboard() {
 
       <section className="grid g2 section">
         <div className="card glass page-enter">
-          <div className="section-head"><div><div className="eyebrow">Financial planning</div><h2>Patient revenue projection</h2><span className="muted">Planning estimate only; not an accounting ledger.</span></div><WalletCards size={20} /></div>
-          <div className="revenue-card">
-            <span>Current patient-linked planning value</span>
-            <strong>₹{planningPatientValue.toLocaleString('en-IN')}</strong>
-            <small>Based on the current V1 planning assumption of ₹100 per active patient. Change this centrally when commercial pricing is finalized.</small>
-          </div>
+          <div className="section-head"><div><div className="eyebrow">Subscription capacity</div><h2>Clinic plan</h2><span className="muted">Current subscription details.</span></div><WalletCards size={20} /></div>
           <div className="mini-grid">
             <div><small>Subscription</small><b>{data.subscription.planCode}</b></div>
             <div><small>Status</small><Badge value={data.subscription.status} tone={data.subscription.status === 'ACTIVE' ? 'success' : 'warn'} /></div>
@@ -147,6 +156,19 @@ function ClinicAdminDashboard() {
           </div>
           <Link className="secondary full-action" href="/care-queue">Open operational queue <ArrowUpRight size={14} /></Link>
         </div>
+      </section>
+
+      <section className="card glass section page-enter">
+        <div className="section-head"><div><div className="eyebrow">Clinical governance setup</div><h2>Hypertension OPD routing</h2><span className="muted">Feature status: {triageStatus?.enabled ? 'Enabled' : triageStatus?.configured ? 'Configured, awaiting enablement' : 'Not configured'}</span></div><ShieldCheck size={20} /></div>
+        <p className="muted">Set clinic-approved emergency and specialty routes and choose the backup clinician. This does not replace medical-director approval or the backend feature flag.</p>
+        <form className="glass-subtle" style={{ padding: 16 }} onSubmit={(event) => void saveTriageRouting(event)}>
+          <div className="toolbar"><label>Emergency route<input required value={triageConfig.emergencyRouteName} onChange={(event) => setTriageConfig((current) => ({ ...current, emergencyRouteName: event.target.value }))} /></label><label>Emergency contact<input required value={triageConfig.emergencyContact} onChange={(event) => setTriageConfig((current) => ({ ...current, emergencyContact: event.target.value }))} /></label></div>
+          <div className="toolbar"><label>Paediatric route<input required value={triageConfig.paediatricRouteName} onChange={(event) => setTriageConfig((current) => ({ ...current, paediatricRouteName: event.target.value }))} /></label><label>Paediatric contact<input required value={triageConfig.paediatricContact} onChange={(event) => setTriageConfig((current) => ({ ...current, paediatricContact: event.target.value }))} /></label></div>
+          <div className="toolbar"><label>Obstetric route<input required value={triageConfig.obstetricRouteName} onChange={(event) => setTriageConfig((current) => ({ ...current, obstetricRouteName: event.target.value }))} /></label><label>Obstetric contact<input required value={triageConfig.obstetricContact} onChange={(event) => setTriageConfig((current) => ({ ...current, obstetricContact: event.target.value }))} /></label></div>
+          <div className="toolbar"><label>Backup clinician<select required value={triageConfig.backupClinicianId} onChange={(event) => setTriageConfig((current) => ({ ...current, backupClinicianId: event.target.value }))}><option value="">Select an active clinician</option>{data.team.filter((member) => member.status === 'ACTIVE' && member.roles.includes('CLINICIAN')).map((member) => <option key={member._id} value={member._id}>{member.name}</option>)}</select></label><label>RED acknowledgement timeout (seconds)<input required type="number" min={1} max={86400} value={triageConfig.redAcknowledgementTimeoutSeconds} onChange={(event) => setTriageConfig((current) => ({ ...current, redAcknowledgementTimeoutSeconds: Number(event.target.value) }))} /></label><label>ORANGE acknowledgement timeout (seconds)<input required type="number" min={1} max={86400} value={triageConfig.orangeAcknowledgementTimeoutSeconds} onChange={(event) => setTriageConfig((current) => ({ ...current, orangeAcknowledgementTimeoutSeconds: Number(event.target.value) }))} /></label></div>
+          <button className="primary" disabled={triageSaving || !triageStatus}>{triageSaving ? 'Saving…' : 'Save clinic routing'}</button>
+          {triageMessage && <div className="inline-feedback page-enter" role="status">{triageMessage}</div>}
+        </form>
       </section>
 
       <section className="card glass section page-enter">
@@ -167,21 +189,27 @@ function ClinicAdminDashboard() {
 }
 
 function ClinicalDashboard() {
-  const [data, setData] = useState<{ patients: Patient[]; signals: ClinicalSignal[]; reviews: ClinicalReviewCase[] } | null>(null);
+  const [data, setData] = useState<{ patients: Patient[]; signals: ClinicalSignal[]; reviews: ClinicalReviewCase[]; appointments: Appointment[]; opdTriage: OpdTriageWorklistItem[] } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [filter, setFilter] = useState<'ALL' | 'URGENT' | 'SIGNALS' | 'MEDICATION' | 'CARE_PLANS'>('ALL');
+  const [filter, setFilter] = useState<'ALL' | 'URGENT' | 'SIGNALS' | 'MEDICATION' | 'CARE_PLANS' | 'APPOINTMENTS' | 'OPD_TRIAGE'>('ALL');
   const [refreshing, setRefreshing] = useState(false);
 
   async function loadWorkspace() {
     setRefreshing(true);
     setError(null);
     try {
-      const [patientList, signalList, reviewList] = await Promise.all([
+      const start = new Date();
+      start.setHours(0, 0, 0, 0);
+      const end = new Date(start);
+      end.setDate(end.getDate() + 1);
+      const [patientList, signalList, reviewList, appointmentList, opdTriage] = await Promise.all([
         patients(),
         clinicalSignals(),
         clinicalReviewQueue(),
+        todayAppointments(start.toISOString(), end.toISOString()),
+        opdTriageWorklist(),
       ]);
-      setData({ patients: patientList, signals: signalList, reviews: reviewList });
+      setData({ patients: patientList, signals: signalList, reviews: reviewList, appointments: appointmentList, opdTriage });
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Unable to load clinical worklist.');
     } finally {
@@ -198,7 +226,7 @@ function ClinicalDashboard() {
 
   type WorklistTask = {
     id: string;
-    category: 'SIGNALS' | 'MEDICATION' | 'CARE_PLANS';
+    category: 'SIGNALS' | 'MEDICATION' | 'CARE_PLANS' | 'APPOINTMENTS' | 'OPD_TRIAGE';
     priority: 'HIGH' | 'MEDIUM' | 'LOW';
     title: string;
     description: string;
@@ -215,6 +243,39 @@ function ClinicalDashboard() {
   );
   const openSignals = data.signals.filter((signal) => signal.status === 'OPEN' || signal.status === 'ACTION_REQUIRED');
   const tasks: WorklistTask[] = [
+    ...data.opdTriage.map((visit) => {
+      const patient = typeof visit.patientId === 'object' ? visit.patientId : patientById.get(visit.patientId);
+      const patientId = typeof visit.patientId === 'object' ? visit.patientId._id : visit.patientId;
+      const level = visit.effectiveTriageLevel ?? visit.triageEvaluations?.at(-1)?.triageLevel ?? 'NEEDS_CLINICIAN_REVIEW';
+      return {
+        id: `opd-triage-${visit._id}`,
+        category: 'OPD_TRIAGE' as const,
+        priority: ['RED', 'ORANGE', 'NEEDS_CLINICIAN_REVIEW'].includes(level) ? 'HIGH' as const : level === 'YELLOW' ? 'MEDIUM' as const : 'LOW' as const,
+        title: `${level.replaceAll('_', ' ')} OPD triage`,
+        description: `${visit.triageEvaluations?.at(-1)?.assignedQueue?.replaceAll('_', ' ') ?? 'Clinician review'}${visit.reason ? ` · ${visit.reason}` : ''}`,
+        patientId,
+        patientName: patient ? `${patient.name.first} ${patient.name.last || ''}`.trim() : `Patient ${patientId.slice(-6)}`,
+        mrn: patient?.medicalRecordNumber,
+        href: `/patients/${patientId}?section=opd`,
+        createdAt: visit.visitAt,
+      };
+    }),
+    ...data.appointments.map((appointment) => {
+      const patient = typeof appointment.patientId === 'object' ? appointment.patientId : patientById.get(appointment.patientId);
+      const patientId = typeof appointment.patientId === 'object' ? appointment.patientId._id : appointment.patientId;
+      return {
+        id: `appointment-${appointment._id}`,
+        category: 'APPOINTMENTS' as const,
+        priority: 'MEDIUM' as const,
+        title: appointment.status === 'NEEDS_RESCHEDULE' ? 'Follow-up needs scheduling' : 'Today’s appointment',
+        description: `${appointment.type.replaceAll('_', ' ')}${appointment.reason ? ` · ${appointment.reason}` : ''}`,
+        patientId,
+        patientName: patient ? `${patient.name.first} ${patient.name.last || ''}`.trim() : `Patient ${patientId.slice(-6)}`,
+        mrn: patient?.medicalRecordNumber,
+        href: `/patients/${patientId}`,
+        dueAt: appointment.startsAt,
+      };
+    }),
     ...openSignals.map((signal) => {
       const patient = patientById.get(signal.patientId);
       return {
@@ -259,7 +320,7 @@ function ClinicalDashboard() {
         patientId: patient._id,
         patientName: `${patient.name.first} ${patient.name.last || ''}`.trim(),
         mrn: patient.medicalRecordNumber,
-        href: `/patients/${patient._id}`,
+        href: `/patients/${patient._id}/care-plan-drafts`,
       })),
   ];
 
@@ -280,6 +341,8 @@ function ClinicalDashboard() {
     if (filter === 'SIGNALS') return task.category === 'SIGNALS';
     if (filter === 'MEDICATION') return task.category === 'MEDICATION';
     if (filter === 'CARE_PLANS') return task.category === 'CARE_PLANS';
+    if (filter === 'APPOINTMENTS') return task.category === 'APPOINTMENTS';
+    if (filter === 'OPD_TRIAGE') return task.category === 'OPD_TRIAGE';
     return true;
   });
   const urgentCount = tasks.filter((task) => task.priority === 'HIGH').length;
@@ -287,7 +350,7 @@ function ClinicalDashboard() {
   const carePlanCount = tasks.filter((task) => task.category === 'CARE_PLANS').length;
 
   const categoryLabel = (category: WorklistTask['category']) =>
-    category === 'SIGNALS' ? 'Clinical signal' : category === 'MEDICATION' ? 'Medication review' : 'Care plan';
+    category === 'SIGNALS' ? 'Clinical signal' : category === 'MEDICATION' ? 'Medication review' : category === 'APPOINTMENTS' ? 'Appointment' : category === 'OPD_TRIAGE' ? 'OPD triage' : 'Care plan';
   const priorityTone = (priority: WorklistTask['priority']): 'danger' | 'warn' | 'blue' =>
     priority === 'HIGH' ? 'danger' : priority === 'MEDIUM' ? 'warn' : 'blue';
 
@@ -297,7 +360,7 @@ function ClinicalDashboard() {
         <div>
           <div className="eyebrow">Your clinical worklist</div>
           <h2>What needs your clinical attention today?</h2>
-          <p>Start with high-priority exceptions, then work through medication verification and care-plan reviews. Operational follow-up remains with the coordinator.</p>
+          <p>Start with urgent OPD triage and other high-priority exceptions, then work through medication verification and care-plan reviews. Operational follow-up remains with the coordinator.</p>
         </div>
         <button className="secondary" onClick={() => void loadWorkspace()} disabled={refreshing}>
           <Activity size={14} /> {refreshing ? 'Refreshing…' : 'Refresh tasks'}
@@ -306,7 +369,8 @@ function ClinicalDashboard() {
 
       {error && <div className="card glass alert-error section"><b>Some worklist data could not be refreshed.</b><p>{error}</p></div>}
 
-      <section className="grid g3 section clinical-stats-row">
+      <section className="grid g4 section clinical-stats-row">
+        <Stat icon={Users} label="My patients" value={data.patients.length} detail="Active patients assigned to your account" />
         <div className="card glass stat page-enter">
           <ClipboardList size={19} />
           <small>Tasks needing action</small>
@@ -344,6 +408,8 @@ function ClinicalDashboard() {
             ['SIGNALS', 'Clinical signals'],
             ['MEDICATION', 'Medication'],
             ['CARE_PLANS', 'Care plans'],
+            ['APPOINTMENTS', 'Today’s appointments'],
+            ['OPD_TRIAGE', 'OPD triage'],
           ] as const).map(([value, label]) => (
             <button
               key={value}
@@ -371,7 +437,7 @@ function ClinicalDashboard() {
                     <Badge value={categoryLabel(task.category)} />
                     {task.dueAt && (
                       <span className="muted" style={{ fontSize: 12 }}>
-                        Due {new Date(task.dueAt).toLocaleDateString()}
+                        Due {task.category === 'APPOINTMENTS' ? new Date(task.dueAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : new Date(task.dueAt).toLocaleDateString()}
                       </span>
                     )}
                   </div>
@@ -389,7 +455,7 @@ function ClinicalDashboard() {
           <div className="empty-state compact">
             <CheckCircle2 size={24} />
             <b>{filter === 'ALL' ? 'Your clinical worklist is clear' : 'No tasks in this category'}</b>
-            <span>{filter === 'ALL' ? 'There are no open clinical signals, medication reviews, or care plans awaiting review.' : 'Try another filter to see other outstanding work.'}</span>
+          <span>{filter === 'ALL' ? 'There are no urgent OPD triage encounters, clinical signals, medication reviews, or care plans awaiting review.' : 'Try another filter to see other outstanding work.'}</span>
           </div>
         )}
         <p className="muted" style={{ marginTop: 16, fontSize: 12 }}>
@@ -538,16 +604,21 @@ export default function Dashboard() {
 }
 
 function DashboardByRole() {
+  const router = useRouter();
   const [role, setRole] = useState<string | null>(null);
   useEffect(() => {
     try {
       const raw = localStorage.getItem('apexcare_user');
       const parsed = raw ? JSON.parse(raw) : null;
-      setRole(parsed?.roles?.[0] || null);
+      const roles = parsed?.roles || [];
+      const currentRole = roles.includes('CLINIC_COORDINATOR') ? 'CLINIC_COORDINATOR' : roles[0] || null;
+      setRole(currentRole);
+      if (currentRole === 'CLINIC_COORDINATOR') router.replace('/care-queue');
     } catch { setRole(null); }
-  }, []);
+  }, [router]);
 
   if (role === 'CLINIC_ADMIN') return <Shell title="Good morning." subtitle="A business and operations view of your chronic-care clinic."><ClinicAdminDashboard /></Shell>;
   if (role === 'CLINICIAN') return <Shell title="Good morning." subtitle="A focused clinical command center for decisions that need you."><ClinicalDashboard /></Shell>;
+  if (role === 'CLINIC_COORDINATOR') return <Shell title="Opening your care queue…" subtitle="Your coordinator worklist is loading."><div className="empty-state"><span className="loading-orb" /><b>Loading care queue…</b></div></Shell>;
   return <Shell title="Good morning." subtitle="Your patient to-do list and operational care workspace."><StaffDashboard /></Shell>;
 }

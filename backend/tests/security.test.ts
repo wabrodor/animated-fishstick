@@ -32,6 +32,7 @@ let CarePlanMilestone: typeof import('../models.js')['CarePlanMilestone'];
 let ServiceCase: typeof import('../models.js')['ServiceCase'];
 let VitalRecord: typeof import('../models.js')['VitalRecord'];
 let OpdVisit: typeof import('../models.js')['OpdVisit'];
+let OpdTriageEvent: typeof import('../models.js')['OpdTriageEvent'];
 let Subscription: typeof import('../models.js')['Subscription'];
 let ApexCareEnrollment: typeof import('../models.js')['ApexCareEnrollment'];
 let DietitianAssessment: typeof import('../models.js')['DietitianAssessment'];
@@ -112,6 +113,7 @@ beforeAll(async () => {
     ServiceCase,
     VitalRecord,
     OpdVisit,
+    OpdTriageEvent,
     Subscription,
     ApexCareEnrollment,
     DietitianAssessment,
@@ -149,6 +151,7 @@ beforeEach(async () => {
     ServiceCase.deleteMany({}),
     VitalRecord.deleteMany({}),
     OpdVisit.deleteMany({}),
+    OpdTriageEvent.deleteMany({}),
     Subscription.deleteMany({}),
     ApexCareEnrollment.deleteMany({}),
     DietitianAssessment.deleteMany({}),
@@ -611,6 +614,7 @@ describe('security boundaries', () => {
       enrolledAt: new Date(),
       enrolledByUserId: coordinatorId,
     });
+    const opdVisit = await OpdVisit.create({ organizationId, patientId, visitAt: new Date(), recordedByUserId: coordinatorId, clinicianId: clinicianAId, status: 'OPEN', reason: 'Hypertension follow-up' });
 
     const response = await request(app)
       .post(`/api/v1/patients/${patientId}/service-cases`)
@@ -618,10 +622,12 @@ describe('security boundaries', () => {
       .send({
         service: 'DIETITIAN',
         reason: 'Lifestyle counselling requested.',
+        sourceOpdVisitId: String(opdVisit._id),
       });
 
     expect(response.status).toBe(201);
     expect(response.body.data.requestedByUserId).toBe(clinicianAId);
+    expect(String(response.body.data.sourceOpdVisitId)).toBe(String(opdVisit._id));
   });
 
   it('prevents another clinician from creating a service request for an unassigned patient', async () => {
@@ -1479,6 +1485,7 @@ it(
       });
 
     expect(vitalResponse.status).toBe(201);
+    await Patient.updateOne({ _id: patientId, organizationId }, { $set: { dateOfBirth: new Date('1980-01-01') } });
 
     const prescriptionResponse = await request(app)
       .post(`/api/v1/patients/${patientId}/prescription-documents/upload`)
@@ -1486,7 +1493,8 @@ it(
       .send({ fileName: 'prescription.png', mimeType: 'image/png', imageBase64: testPrescriptionImageBase64 });
 
     expect(prescriptionResponse.status).toBe(202);
-    expect(prescriptionResponse.body.data.prescriptionDocument.storageKey).toBeTruthy();
+    expect(prescriptionResponse.body.data.prescriptionDocument.storageKey).toBeUndefined();
+    expect(prescriptionResponse.body.data.prescriptionDocument.storageProvider).toBeUndefined();
 
     const response = await request(app)
       .post(`/api/v1/patients/${patientId}/enrol`)
@@ -1513,6 +1521,7 @@ it(
 );
 
 it('rejects ApexCare enrolment until staff has captured a prescription and vitals', async () => {
+  await Patient.updateOne({ _id: patientId, organizationId }, { $set: { dateOfBirth: new Date('1980-01-01') } });
   const response = await request(app)
     .post(`/api/v1/patients/${patientId}/enrol`)
     .set('Authorization', `Bearer ${coordinatorToken}`)
@@ -1624,7 +1633,7 @@ it('waits for prescription analysis before accepting medication submission', asy
 
   const response = await request(app)
     .post(`/api/v1/patients/${patientId}/prescription-documents/${documentId}/medication-drafts/${draftId}/submit`)
-    .set('Authorization', `Bearer ${coordinatorToken}`)
+    .set('Authorization', `Bearer ${clinicianAToken}`)
     .send({ medications: [{ name: 'Amlodipine', strength: '5 mg', frequency: 'once daily' }] });
 
   expect(response.status).toBe(409);
@@ -1652,7 +1661,7 @@ it('does not allow medication submission after prescription analysis has failed'
 
   const response = await request(app)
     .post(`/api/v1/patients/${patientId}/prescription-documents/${documentId}/medication-drafts/${draftId}/submit`)
-    .set('Authorization', `Bearer ${coordinatorToken}`)
+    .set('Authorization', `Bearer ${clinicianAToken}`)
     .send({ medications: [{ name: 'Amlodipine', strength: '5 mg', frequency: 'once daily' }] });
 
   expect(response.status).toBe(409);
@@ -1672,7 +1681,7 @@ it('creates immutable medication history from a verified medication draft', asyn
 
   const finalizeResponse = await request(app)
     .post(`/api/v1/patients/${patientId}/prescription-documents/${documentId}/medication-drafts/${draftId}/finalize`)
-    .set('Authorization', `Bearer ${coordinatorToken}`)
+    .set('Authorization', `Bearer ${clinicianAToken}`)
     .send({ reason: 'Verified against original prescription image.' });
 
   expect(finalizeResponse.status).toBe(201);
@@ -1822,7 +1831,7 @@ describe('Phase 2D clinical review boundaries', () => {
 
     const response = await request(app)
       .post(`/api/v1/patients/${patientId}/prescription-documents/${documentId}/medication-drafts/${draftId}/finalize`)
-      .set('Authorization', `Bearer ${coordinatorToken}`)
+      .set('Authorization', `Bearer ${clinicianAToken}`)
       .send({ reason: 'Attempted before clinical review.' });
 
     expect(response.status).toBe(409);
@@ -2100,6 +2109,45 @@ describe('ApexCare organization isolation', () => {
     expect(response.body.error.code).toBe('INVALID_APEXCARE_ASSIGNEE');
   });
 
+  it('records coordinator callback attempts for expired care-plan reviews and keeps clinician approval restricted', async () => {
+    const draft = await CarePlanDraft.create({
+      organizationId,
+      patientId,
+      condition: 'HYPERTENSION',
+      status: 'CLINICIAN_REVIEW',
+      generatedByUserId: clinicianAId,
+      source: 'RULES',
+      clinicianReviewDueAt: new Date(Date.now() - 60_000),
+      fallbackEligibleAt: new Date(Date.now() - 60_000),
+      reviewCallbackStatus: 'OPEN',
+      reviewCallbackCreatedAt: new Date(Date.now() - 60_000),
+      inputSnapshot: { verifiedInputs: true },
+      plan: { summary: 'Pending clinician review', goals: [], tasks: [], clinicalInterventionNeeded: false, confidence: 0.5, safetyNotes: [] },
+    });
+
+    const queueResponse = await request(app)
+      .get('/api/v1/coordinator/care-plan-callbacks')
+      .set('Authorization', `Bearer ${coordinatorToken}`)
+      .expect(200);
+    expect(queueResponse.body.data).toHaveLength(1);
+    expect(String(queueResponse.body.data[0]._id)).toBe(String(draft._id));
+
+    await request(app)
+      .post(`/api/v1/coordinator/care-plan-callbacks/${draft._id}/attempts`)
+      .set('Authorization', `Bearer ${clinicianAToken}`)
+      .send({ outcome: 'NO_ANSWER', nextAction: 'Retry tomorrow' })
+      .expect(403);
+
+    const attemptResponse = await request(app)
+      .post(`/api/v1/coordinator/care-plan-callbacks/${draft._id}/attempts`)
+      .set('Authorization', `Bearer ${coordinatorToken}`)
+      .send({ outcome: 'NO_ANSWER', nextAction: 'Retry tomorrow', notes: 'No answer on first call.' })
+      .expect(200);
+    expect(attemptResponse.body.data.reviewCallbackStatus).toBe('RETRY');
+    expect(attemptResponse.body.data.reviewCallbackAttempts).toHaveLength(1);
+    expect(attemptResponse.body.data.status).toBe('CLINICIAN_REVIEW');
+  });
+
   it('allows only the assigned clinician to approve a care-plan amendment and preserves the original version and programme dates', async () => {
     const startDate = new Date();
     startDate.setUTCDate(startDate.getUTCDate() - 5);
@@ -2307,5 +2355,25 @@ describe('ApexCare organization isolation', () => {
     expect(response.status).toBe(403);
     expect(response.body.error.code).toBe('CLINICIAN_DOCUMENTATION_ONLY');
     expect(await OpdVisit.countDocuments({ patientId, organizationId })).toBe(0);
+  });
+
+  it('exposes OPD triage availability without allowing a coordinator to override clinician triage', async () => {
+    const status = await request(app)
+      .get('/api/v1/opd-triage/status')
+      .set('Authorization', `Bearer ${coordinatorToken}`);
+    expect(status.status).toBe(200);
+    expect(status.body.data).toMatchObject({ protocolId: 'APEX_HTN_OPD_ADULT', protocolVersion: '1.1' });
+
+    const opened = await request(app)
+      .post(`/api/v1/patients/${patientId}/opd-visits`)
+      .set('Authorization', `Bearer ${coordinatorToken}`)
+      .send({ reason: 'Triage permission boundary encounter' });
+    expect(opened.status).toBe(201);
+    const override = await request(app)
+      .patch(`/api/v1/patients/${patientId}/opd-visits/${opened.body.data._id}/triage/override`)
+      .set('Authorization', `Bearer ${coordinatorToken}`)
+      .send({ triageLevel: 'GREEN', reason: 'Coordinator attempted override' });
+    expect(override.status).toBe(403);
+    expect(await OpdTriageEvent.countDocuments({ opdVisitId: opened.body.data._id })).toBe(0);
   });
 });
