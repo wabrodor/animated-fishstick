@@ -21,18 +21,31 @@ import { listCoordinatorEscalations, resolveCoordinatorEscalation } from '../coo
 import { ensureLabClinicalSignals, listClinicalSignals, reviewClinicalSignal } from '../clinical-signal.js';
 import { deletePrescriptionImage, readLabPdf, readPrescriptionImage, savePrescriptionImage } from '../storage.js';
 import { createLabDocument } from '../lab-document.js';
-import { ApexCareEnrollment, ApexCareGeneralHistory, ApexCareReferral, Appointment, CarePlan, CarePlanDraft, CarePlanMilestone, CareTask, PatientCommunication, Diagnosis, DietitianAssessment, Organization, Patient, PatientClinicRelationship, PrescriptionDocument, MedicationDraft, MedicationRecord, MedicationHistory, ClinicalReviewCase, ClinicalReviewEvent, LabResult, ProgramConsent, Subscription, User, VitalRecord, OpdVisit, OpdTriageEvent, ServiceCase, VisitReview, PatientReview, LabDocument, LabInterpretation, type Role } from '../models.js';
+import { ApexCareEnrollment, ApexCareGeneralHistory, ApexCareReferral, Appointment, CarePlan, CarePlanDraft, CarePlanMilestone, CareTask, PatientCommunication, Diagnosis, DietitianAssessment, Organization, Patient, PatientClinicRelationship, PrescriptionDocument, MedicationDraft, MedicationRecord, MedicationHistory, ClinicalReviewCase, ClinicalReviewEvent, LabResult, LabOrder, ProgramConsent, Subscription, User, VitalRecord, OpdVisit, OpdTriageEvent, ServiceCase, VisitReview, PatientReview, LabDocument, LabInterpretation, type Role } from '../models.js';
 import { evaluateHypertensionOpdTriage } from '../hypertension-opd-triage.js';
 import { APEX_GENERAL_HISTORY_QUESTIONNAIRE_VERSION, APEX_GENERAL_HISTORY_QUESTIONS } from '../apexcare-general-history-questionnaire.js';
 
 import * as Common from './shared.js';
-const { conditionCodes, objectIdSchema, registerSchema, visitReviewSchema, patientReviewCompletionSchema, coordinatorEscalationResolutionSchema, coordinatorReviewContactSchema, loginSchema, passwordChangeSchema, clinicianPatientSchema, enrolPatientSchema, enrollmentProfileSchema, medicationDraftItemSchema, prescriptionDocumentSchema, medicationSubmitSchema, medicationFinalizeSchema, clinicalReviewDecisionSchema, apexCareClinicalReviewDecisionSchema, coordinatorCallSchema, apexGeneralHistoryAnswerSchema, apexGeneralHistorySaveSchema, medicationDraftCreateSchema, medicationDraftReviewSchema, dietitianAssessmentSchema, staffCreateSchema, staffStatusSchema, vitalRecordSchema, opdVisitSchema, opdTriageIntakeSchema, opdVisitCompletionSchema, opdTriageAcknowledgeSchema, opdTriageOverrideSchema, opdRoutingConfigSchema, carePlanAdjustmentSchema, taskCompleteSchema, serviceCaseSchema, serviceCaseQuerySchema, deactivatePatientSchema, carePlanSchema, hypertensionDraftPlanSchema, parseOrReply, authContext, findApexCareOrganization, routeParam, findAccessiblePatient, publicRouter, protectedRouter, careTaskPriority, isDuplicateKey, reservePatientSlot, isKnownValidationError } = Common;
+const { conditionCodes, objectIdSchema, registerSchema, visitReviewSchema, patientReviewCompletionSchema, coordinatorEscalationResolutionSchema, coordinatorReviewContactSchema, loginSchema, passwordChangeSchema, clinicianPatientSchema, enrolPatientSchema, enrollmentProfileSchema, medicationDraftItemSchema, prescriptionDocumentSchema, medicationSubmitSchema, medicationFinalizeSchema, clinicalReviewDecisionSchema, apexCareClinicalReviewDecisionSchema, coordinatorCallSchema, apexGeneralHistoryAnswerSchema, apexGeneralHistorySaveSchema, medicationDraftCreateSchema, medicationDraftReviewSchema, dietitianAssessmentSchema, diagnosisRecordSchema, staffCreateSchema, staffStatusSchema, vitalRecordSchema, opdVisitSchema, opdTriageIntakeSchema, opdVisitCompletionSchema, opdTriageAcknowledgeSchema, opdTriageOverrideSchema, opdRoutingConfigSchema, carePlanAdjustmentSchema, taskCompleteSchema, serviceCaseSchema, serviceCaseQuerySchema, deactivatePatientSchema, carePlanSchema, hypertensionDraftPlanSchema, parseOrReply, authContext, findApexCareOrganization, routeParam, findAccessiblePatient, publicRouter, protectedRouter, careTaskPriority, isDuplicateKey, reservePatientSlot, isKnownValidationError } = Common;
 
 async function completeLinkedAppointment(appointmentId: mongoose.Types.ObjectId | null | undefined, organizationId: string, clinicianId: string, completedAt: Date) {
   if (!appointmentId) return;
   await Appointment.updateOne({ _id: appointmentId, organizationId }, { $set: { status: 'COMPLETED', statusUpdatedByUserId: clinicianId, statusUpdatedAt: completedAt } });
   const appointment = await Appointment.findById(appointmentId).select('careTaskId').lean();
   if (appointment?.careTaskId) await CareTask.updateOne({ _id: appointment.careTaskId, status: 'PENDING' }, { $set: { status: 'COMPLETED', completedAt, completedByUserId: clinicianId } });
+}
+
+async function handOffCompletedOpd(input: { visit: any; organizationId: string; patientId: string; clinicianId: string; tests: string[]; otherTest?: string }) {
+  const review = await PatientReview.findOne({ organizationId: input.organizationId, patientId: input.patientId, opdVisitId: input.visit._id, status: { $in: ['OPEN', 'IN_PROGRESS'] } }).select('_id').lean();
+  if (!input.tests.length) {
+    if (review) await PatientReview.updateOne({ _id: review._id, organizationId: input.organizationId }, { $set: { workflowStage: 'FINAL_HANDOFF' } });
+    return null;
+  }
+  const order = await LabOrder.create({ organizationId: input.organizationId, patientId: input.patientId, opdVisitId: input.visit._id, ...(review ? { patientReviewId: review._id } : {}), orderedByUserId: input.clinicianId, orderedAt: new Date(), tests: input.tests, otherTest: input.otherTest, status: 'ORDERED' });
+  input.visit.labOrderIds = [...(input.visit.labOrderIds || []), order._id];
+  await input.visit.save();
+  if (review) await PatientReview.updateOne({ _id: review._id, organizationId: input.organizationId }, { $set: { reviewType: 'LAB_ONLY', workflowStage: 'LAB_FOLLOWUP', labOrderId: order._id, status: 'IN_PROGRESS' }, $unset: { clinicianHandoffAt: 1 } });
+  return order;
 }
 
 type OpdTriageIntakeInput = z.infer<typeof opdTriageIntakeSchema>;
@@ -250,9 +263,9 @@ protectedRouter.post('/patients/:patientId/prescription-documents/upload', requi
     if (!patient) { res.status(404).json({ error: { code: 'PATIENT_NOT_FOUND', message: 'Patient not found.' } }); return; }
     const input = parseOrReply(prescriptionDocumentSchema, req.body, res);
     if (!input) return;
-    let linkedVisit: { _id: mongoose.Types.ObjectId; status: string; prescriptionDocumentId?: mongoose.Types.ObjectId | null } | null = null;
+    let linkedVisit: { _id: mongoose.Types.ObjectId; status: string; prescriptionDocumentId?: mongoose.Types.ObjectId | null; planUpdateDraftId?: mongoose.Types.ObjectId | null } | null = null;
     if (input.opdVisitId) {
-      linkedVisit = await OpdVisit.findOne({ _id: input.opdVisitId, patientId, organizationId: auth.organizationId }).select('_id status prescriptionDocumentId').lean();
+      linkedVisit = await OpdVisit.findOne({ _id: input.opdVisitId, patientId, organizationId: auth.organizationId }).select('_id status prescriptionDocumentId planUpdateDraftId').lean();
       if (!linkedVisit) { res.status(404).json({ error: { code: 'OPD_VISIT_NOT_FOUND', message: 'The OPD encounter was not found for this patient.' } }); return; }
       if (!['COMPLETED', 'PLAN_UPDATE_REQUESTED'].includes(linkedVisit.status)) { res.status(409).json({ error: { code: 'OPD_VISIT_NOT_COMPLETED', message: 'A signed prescription can only be linked after clinician documentation is complete.' } }); return; }
       if (linkedVisit.prescriptionDocumentId) { res.status(409).json({ error: { code: 'OPD_PRESCRIPTION_ALREADY_LINKED', message: 'A prescription is already linked to this OPD encounter.' } }); return; }
@@ -280,6 +293,12 @@ protectedRouter.post('/patients/:patientId/prescription-documents/upload', requi
         await PrescriptionDocument.deleteOne({ _id: document._id, patientId, clinicOrganizationId: auth.organizationId });
         await deletePrescriptionImage(stored.storageKey, stored.storageProvider);
         res.status(409).json({ error: { code: 'OPD_PRESCRIPTION_ALREADY_LINKED', message: 'A prescription is already linked to this OPD encounter.' } }); return;
+      }
+      if (linkedVisit.planUpdateDraftId) {
+        await CarePlanDraft.updateOne(
+          { _id: linkedVisit.planUpdateDraftId, organizationId: auth.organizationId, patientId, sourceOpdVisitId: linkedVisit._id, status: 'CLINICIAN_REVIEW' },
+          { $set: { 'inputSnapshot.latestPrescriptionDocumentId': String(document._id), 'inputSnapshot.latestPrescriptionStatus': 'PENDING_VERIFICATION' } },
+        );
       }
     }
     const draft = await MedicationDraft.create({
@@ -429,7 +448,7 @@ protectedRouter.post('/patients/:patientId/enrol', requireRoles('CLINIC_COORDINA
           eventType: 'APEXCARE_PATIENT_ENROLLED',
           aggregateType: 'ApexCareEnrollment',
           aggregateId: String(enrollment._id),
-          payload: { patientId: String(patientUpdated._id), patientName: `${patientUpdated.name.first} ${patientUpdated.name.last || ''}`.trim(), enrollmentId: String(enrollment._id) },
+          payload: { patientId: String(patientUpdated._id), patientName: `${patientUpdated.name?.first ?? 'Patient'} ${patientUpdated.name?.last || ''}`.trim(), enrollmentId: String(enrollment._id) },
         });
       } catch (error) { console.error('ApexCare enrollment notifications could not be created.', error); }
     } catch (error) {
@@ -604,6 +623,19 @@ protectedRouter.post('/patients/:patientId/opd-visits', requireRoles('CLINICIAN'
     if (!input.reason?.trim()) { res.status(422).json({ error: { code: 'OPD_COMPLAINT_REQUIRED', message: 'Record the reason for this OPD encounter.' } }); return; }
     const visitAt = input.visitAt ?? new Date();
     const isCoordinator = auth.roles.includes('CLINIC_COORDINATOR');
+    const reviewHandoffId = input.reviewHandoffId ?? input.patientReviewId;
+    const linkedPatientReview = reviewHandoffId
+      ? await PatientReview.findOne({ _id: reviewHandoffId, patientId, organizationId: auth.organizationId, status: { $in: ['OPEN', 'IN_PROGRESS'] }, clinicianHandoffAt: { $exists: true }, reviewType: 'CLINIC_REVIEW' }).select('_id opdVisitId appointmentId vitalsRecordId').lean()
+      : null;
+    if (reviewHandoffId) {
+      if (!linkedPatientReview) { res.status(404).json({ error: { code: 'PATIENT_REVIEW_NOT_HANDED_OFF', message: 'Complete and send the separate coordinator review intake before linking an OPD encounter.' } }); return; }
+      if (linkedPatientReview.opdVisitId) { res.status(409).json({ error: { code: 'PATIENT_REVIEW_ENCOUNTER_EXISTS', message: 'This patient review is already linked to an OPD encounter.' } }); return; }
+      if (!linkedPatientReview.appointmentId || String(linkedPatientReview.appointmentId) !== input.appointmentId) { res.status(409).json({ error: { code: 'PATIENT_REVIEW_APPOINTMENT_REQUIRED', message: 'Book and select the confirmed patient review appointment before starting clinic intake.' } }); return; }
+    }
+    const linkedReviewVital = linkedPatientReview?.vitalsRecordId
+      ? await VitalRecord.findOne({ _id: linkedPatientReview.vitalsRecordId, patientId, organizationId: auth.organizationId }).lean()
+      : null;
+    if (linkedPatientReview && !linkedReviewVital) { res.status(409).json({ error: { code: 'PATIENT_REVIEW_VITALS_MISSING', message: 'The coordinator intake vital record could not be found. Reopen the review intake before continuing.' } }); return; }
     const isConfirmedHypertension = patient.conditions.some((condition) => condition.code === 'HYPERTENSION' && ['CONFIRMED', 'CONTROLLED'].includes(condition.status));
     const hypertensionProtocol = getOpdProtocol('HYPERTENSION');
     const protocolApproved = isOpdProtocolApproved('HYPERTENSION', env.OPD_HTN_TRIAGE_APPROVAL_REFERENCE);
@@ -630,9 +662,10 @@ protectedRouter.post('/patients/:patientId/opd-visits', requireRoles('CLINICIAN'
     }
     const encounterId = new mongoose.Types.ObjectId();
     const linkedAppointment = input.appointmentId
-      ? await Appointment.findOne({ _id: input.appointmentId, organizationId: auth.organizationId, patientId, clinicianId: patient.assignedClinicianId, status: { $in: ['SCHEDULED', 'NEEDS_RESCHEDULE'] }, startsAt: { $gte: new Date(visitAt.getTime() - 12 * 60 * 60_000), $lte: new Date(visitAt.getTime() + 30 * 60_000) } }).select('_id careTaskId').lean()
-      : await Appointment.findOne({ organizationId: auth.organizationId, patientId, clinicianId: patient.assignedClinicianId, status: { $in: ['SCHEDULED', 'NEEDS_RESCHEDULE'] }, startsAt: { $gte: new Date(visitAt.getTime() - 12 * 60 * 60_000), $lte: new Date(visitAt.getTime() + 30 * 60_000) } }).sort({ startsAt: 1 }).select('_id careTaskId').lean();
+      ? await Appointment.findOne({ _id: input.appointmentId, organizationId: auth.organizationId, patientId, clinicianId: patient.assignedClinicianId, status: { $in: ['SCHEDULED', 'NEEDS_RESCHEDULE'] }, startsAt: { $gte: new Date(visitAt.getTime() - 12 * 60 * 60_000), $lte: new Date(visitAt.getTime() + 30 * 60_000) } }).select('_id careTaskId patientReviewId').lean()
+      : await Appointment.findOne({ organizationId: auth.organizationId, patientId, clinicianId: patient.assignedClinicianId, status: { $in: ['SCHEDULED', 'NEEDS_RESCHEDULE'] }, startsAt: { $gte: new Date(visitAt.getTime() - 12 * 60 * 60_000), $lte: new Date(visitAt.getTime() + 30 * 60_000) } }).sort({ startsAt: 1 }).select('_id careTaskId patientReviewId').lean();
     if (input.appointmentId && !linkedAppointment) { res.status(404).json({ error: { code: 'APPOINTMENT_NOT_LINKABLE', message: 'The selected appointment is not open for this patient and assigned clinician.' } }); return; }
+    if (linkedPatientReview && String(linkedAppointment?.patientReviewId ?? '') !== String(linkedPatientReview._id)) { res.status(409).json({ error: { code: 'PATIENT_REVIEW_APPOINTMENT_MISMATCH', message: 'Choose the appointment booked for this patient review before starting intake.' } }); return; }
     try {
       const visit = await OpdVisit.create({
         _id: encounterId,
@@ -646,6 +679,7 @@ protectedRouter.post('/patients/:patientId/opd-visits', requireRoles('CLINICIAN'
         reason: input.reason,
         onset: input.onset,
         symptoms: input.symptoms,
+        ...(linkedReviewVital ? { vitalsRecordId: linkedReviewVital._id } : {}),
         ...(isCoordinator || input.triageIntake ? {} : { assessment: input.assessment, planAdjustment: input.planAdjustment, clinicianReviewedAt: new Date() }),
         carePlanId: input.carePlanId,
         ...(input.triageIntake ? {
@@ -657,7 +691,7 @@ protectedRouter.post('/patients/:patientId/opd-visits', requireRoles('CLINICIAN'
           relevantHistory: input.triageIntake.relevantHistory,
         } : {}),
       });
-      if (input.vitals) {
+      if (input.vitals && !linkedReviewVital) {
         const vital = await VitalRecord.create({ ...input.vitals, source: 'OPD', organizationId: auth.organizationId, patientId, opdVisitId: encounterId, recordedByUserId: auth.userId });
         visit.vitalsRecordId = vital._id;
         await visit.save();
@@ -671,13 +705,14 @@ protectedRouter.post('/patients/:patientId/opd-visits', requireRoles('CLINICIAN'
         });
         const screeningReadings = input.triageIntake.screeningReadings ?? [];
         const repeatReadings = input.triageIntake.repeatReadings ?? [];
-        const screeningRecords: any[] = screeningReadings.length
+        const linkedScreening: any[] = linkedReviewVital?.bloodPressure ? [{ ...linkedReviewVital, bloodPressure: { ...linkedReviewVital.bloodPressure, readingKind: 'SCREENING', sequence: 1, arm: linkedReviewVital.bloodPressure.arm ?? 'NOT_RECORDED', position: linkedReviewVital.bloodPressure.position ?? 'UNKNOWN', quality: linkedReviewVital.bloodPressure.quality ?? 'VALID' } }] : [];
+        const screeningRecords: any[] = linkedScreening.length ? linkedScreening : screeningReadings.length
           ? await VitalRecord.insertMany(screeningReadings.map((reading, index) => makeVital(reading, 'SCREENING', index + 1))) as any[] : [];
         const repeatRecords: any[] = repeatReadings.length
           ? await VitalRecord.insertMany(repeatReadings.map((reading, index) => makeVital(reading, 'STANDARDIZED_REPEAT', index + 1))) as any[] : [];
         const triage = evaluateHypertensionOpdTriage(buildTriageEvaluationInput(input.triageIntake as Required<OpdTriageIntakeInput>, ageAtDate(patient.dateOfBirth, visitAt), screeningRecords, repeatRecords));
         const allReadings = [...screeningRecords, ...repeatRecords];
-        visit.vitalsRecordIds = allReadings.map((record) => record._id);
+        visit.vitalsRecordIds = [...new Set(allReadings.map((record) => String(record._id)))].map((id) => new mongoose.Types.ObjectId(id));
         if (allReadings[0]) visit.vitalsRecordId = allReadings[0]._id;
         visit.triageEvaluations.push({ ...triage, usedReadingIds: triage.usedReadingIds as unknown as mongoose.Types.ObjectId[], highestReadingId: triage.highestReadingId as unknown as mongoose.Types.ObjectId | undefined, evaluatedByUserId: auth.userId, evaluatedAt: new Date() } as never);
         await visit.save();
@@ -696,6 +731,13 @@ protectedRouter.post('/patients/:patientId/opd-visits', requireRoles('CLINICIAN'
         const completedAt = new Date();
         await Appointment.updateOne({ _id: linkedAppointment._id, organizationId: auth.organizationId }, { $set: { status: 'COMPLETED', statusUpdatedByUserId: auth.userId, statusUpdatedAt: completedAt } });
         if (linkedAppointment.careTaskId) await CareTask.updateOne({ _id: linkedAppointment.careTaskId, status: 'PENDING' }, { $set: { status: 'COMPLETED', completedAt, completedByUserId: auth.userId } });
+      }
+      if (linkedPatientReview) {
+        const updatedReview = await PatientReview.updateOne(
+          { _id: linkedPatientReview._id, organizationId: auth.organizationId, patientId, status: { $in: ['OPEN', 'IN_PROGRESS'] }, opdVisitId: { $exists: false } },
+          { $set: { opdVisitId: encounterId, status: 'IN_PROGRESS', startedAt: new Date(), ...(visit.vitalsRecordId ? { vitalsRecordId: visit.vitalsRecordId } : {}) } },
+        );
+        if (updatedReview.modifiedCount !== 1) throw new Error('PATIENT_REVIEW_ENCOUNTER_LINK_FAILED');
       }
       res.status(201).json({ data: visit });
     } catch (error) {
@@ -733,7 +775,7 @@ protectedRouter.patch('/patients/:patientId/opd-visits/:visitId/complete', requi
     if (input.receivingFacilityContact) visit.receivingFacilityContact = input.receivingFacilityContact;
     if (input.handoverAt) visit.handoverAt = input.handoverAt;
     if (input.clinicianSuspectsAcuteOrganInjury || input.clinicianSignificantRise !== undefined || input.clinicianApprovedPriorityModifier !== undefined) {
-      const records = await VitalRecord.find({ _id: { $in: visit.vitalsRecordIds }, patientId, organizationId: auth.organizationId, opdVisitId: visitId }).lean();
+      const records = await VitalRecord.find({ _id: { $in: visit.vitalsRecordIds }, patientId, organizationId: auth.organizationId, $or: [{ opdVisitId: visitId }, { _id: visit.vitalsRecordId }] }).lean();
       const repeatRecords = records.filter((record) => record.bloodPressure?.readingKind === 'STANDARDIZED_REPEAT');
       const screeningRecords = records.filter((record) => record.bloodPressure?.readingKind === 'SCREENING');
       const old = visit.triageOverrideLevel ?? visit.triageEvaluations.at(-1)?.triageLevel;
@@ -750,10 +792,14 @@ protectedRouter.patch('/patients/:patientId/opd-visits/:visitId/complete', requi
     if (input.outcome === 'NO_PLAN_CHANGE') {
       visit.assessment = input.assessment;
       visit.outcome = input.outcome;
+      visit.orderedInvestigations = input.orderedInvestigations ?? [];
+      visit.otherInvestigation = input.otherInvestigation;
+      visit.medicationChanged = input.medicationChanged ?? false;
       visit.chronicPlanChangeConfirmed = false;
       visit.status = 'COMPLETED';
       visit.clinicianReviewedAt = now;
       await visit.save();
+      await handOffCompletedOpd({ visit, organizationId: auth.organizationId, patientId, clinicianId: auth.userId, tests: input.orderedInvestigations ?? [], otherTest: input.otherInvestigation });
       if (visit.triageEvaluations.length) await OpdTriageEvent.create({ organizationId: auth.organizationId, patientId, opdVisitId: visitId, eventType: 'DISPOSITION_RECORDED', actorUserId: auth.userId, actorRole: 'CLINICIAN', payload: { disposition: visit.clinicianDisposition ?? 'NO_CHRONIC_PLAN_CHANGE', outcome: input.outcome } });
       if (input.disposition === 'REFER_OR_TRANSFER') await OpdTriageEvent.create({ organizationId: auth.organizationId, patientId, opdVisitId: visitId, eventType: 'TRANSFER_RECORDED', actorUserId: auth.userId, actorRole: 'CLINICIAN', payload: { destination: input.referralDestination, method: input.referralMethod, receivingFacilityContact: input.receivingFacilityContact, handoverAt: input.handoverAt } });
       await completeLinkedAppointment(visit.appointmentId, auth.organizationId, auth.userId, now);
@@ -770,11 +816,15 @@ protectedRouter.patch('/patients/:patientId/opd-visits/:visitId/complete', requi
       visit.assessment = input.assessment;
       visit.planAdjustment = input.planAdjustment;
       visit.outcome = input.outcome;
+      visit.orderedInvestigations = input.orderedInvestigations ?? [];
+      visit.otherInvestigation = input.otherInvestigation;
+      visit.medicationChanged = input.medicationChanged ?? false;
       visit.chronicPlanChangeConfirmed = true;
       visit.status = 'PLAN_UPDATE_REQUESTED';
       visit.planUpdateDraftId = draft._id;
       visit.clinicianReviewedAt = now;
       await visit.save();
+      await handOffCompletedOpd({ visit, organizationId: auth.organizationId, patientId, clinicianId: auth.userId, tests: input.orderedInvestigations ?? [], otherTest: input.otherInvestigation });
       if (visit.triageEvaluations.length) await OpdTriageEvent.create({ organizationId: auth.organizationId, patientId, opdVisitId: visitId, eventType: 'DISPOSITION_RECORDED', actorUserId: auth.userId, actorRole: 'CLINICIAN', payload: { disposition: visit.clinicianDisposition ?? 'REQUEST_CARE_PLAN_REVISION', outcome: input.outcome, draftId: String(draft._id) } });
       if (input.disposition === 'REFER_OR_TRANSFER') await OpdTriageEvent.create({ organizationId: auth.organizationId, patientId, opdVisitId: visitId, eventType: 'TRANSFER_RECORDED', actorUserId: auth.userId, actorRole: 'CLINICIAN', payload: { destination: input.referralDestination, method: input.referralMethod, receivingFacilityContact: input.receivingFacilityContact, handoverAt: input.handoverAt } });
       await completeLinkedAppointment(visit.appointmentId, auth.organizationId, auth.userId, now);
@@ -879,6 +929,19 @@ protectedRouter.patch('/patients/:patientId/opd-visits/:visitId/triage/override'
   } catch (error) { next(error); }
 });
 
+protectedRouter.get('/opd/encounters', requireRoles('CLINIC_ADMIN', 'CLINICIAN', 'CLINIC_COORDINATOR'), async (req: Request, res, next) => {
+  try {
+    const auth = authContext(req);
+    const patients = await Patient.find({ organizationId: auth.organizationId, status: 'ACTIVE', ...(auth.roles.includes('CLINICIAN') ? { assignedClinicianId: auth.userId } : {}) }).select('_id name medicalRecordNumber conditions assignedClinicianId').limit(1000).lean();
+    const patientById = new Map(patients.map((patient) => [String(patient._id), patient]));
+    const visits = await OpdVisit.find({ organizationId: auth.organizationId, patientId: { $in: patients.map((patient) => patient._id) }, status: 'OPEN' }).sort({ visitAt: 1 }).limit(200).lean();
+    res.json({ data: visits.map((visit) => {
+      const patient = patientById.get(String(visit.patientId));
+      return { ...visit, patient: patient ? { _id: String(patient._id), name: `${patient.name?.first ?? ''}${patient.name?.last ? ` ${patient.name.last}` : ''}`.trim(), medicalRecordNumber: patient.medicalRecordNumber, condition: patient.conditions.find((item) => item.status !== 'INACTIVE')?.code } : undefined };
+    }).filter((visit) => visit.patient) });
+  } catch (error) { next(error); }
+});
+
 protectedRouter.get('/patients/:patientId/opd-visits', requireRoles('CLINIC_ADMIN', 'CLINICIAN', 'CLINIC_COORDINATOR'), async (req: Request, res, next) => {
   try {
     const auth = authContext(req);
@@ -924,6 +987,23 @@ protectedRouter.post(
       }
 
       const fileName = req.header('X-File-Name')?.trim() || 'lab-report.pdf';
+      const reviewId = req.header('X-Patient-Review-Id')?.trim();
+      const labOrderId = req.header('X-Lab-Order-Id')?.trim();
+      const labOrder = labOrderId
+        ? await LabOrder.findOne({ _id: labOrderId, organizationId: auth.organizationId, patientId, status: { $in: ['ORDERED', 'AWAITING_RESULT'] } }).select('_id patientReviewId').lean()
+        : null;
+      if (labOrderId && (!auth.roles.includes('CLINIC_COORDINATOR') || !labOrder)) {
+        res.status(409).json({ error: { code: 'LAB_ORDER_UPLOAD_NOT_ALLOWED', message: 'This lab order is not open for coordinator result upload.' } }); return;
+      }
+      const labOnlyReview = reviewId
+        ? await PatientReview.findOne({ _id: reviewId, organizationId: auth.organizationId, patientId, reviewType: 'LAB_ONLY', status: { $in: ['OPEN', 'IN_PROGRESS'] }, coordinatorIntakeAt: { $exists: true } }).select('_id').lean()
+        : labOrder?.patientReviewId ? await PatientReview.findOne({ _id: labOrder.patientReviewId, organizationId: auth.organizationId, patientId, reviewType: 'LAB_ONLY', status: { $in: ['OPEN', 'IN_PROGRESS'] } }).select('_id').lean() : null;
+      if (labOrder?.patientReviewId && reviewId && String(labOrder.patientReviewId) !== reviewId) {
+        res.status(409).json({ error: { code: 'LAB_ORDER_REVIEW_MISMATCH', message: 'The selected lab order belongs to a different patient review.' } }); return;
+      }
+      if (reviewId && (!auth.roles.includes('CLINIC_COORDINATOR') || !labOnlyReview)) {
+        res.status(409).json({ error: { code: 'PATIENT_REVIEW_LAB_UPLOAD_NOT_ALLOWED', message: 'A lab result can only be linked from an open lab-only review with completed coordinator intake.' } }); return;
+      }
       const result = await createLabDocument({
         clinicOrganizationId: auth.organizationId,
         apexcareOrganizationId: String(enrollment.apexcareOrganizationId),
@@ -933,6 +1013,13 @@ protectedRouter.post(
         idempotencyKey,
         buffer: req.body,
       });
+      if (labOnlyReview) {
+        await PatientReview.updateOne({ _id: labOnlyReview._id, organizationId: auth.organizationId, patientId }, { $set: { labDocumentId: result.document._id, workflowStage: 'CLINICIAN_LAB_REVIEW' } });
+      }
+      if (labOrder) {
+        await LabOrder.updateOne({ _id: labOrder._id, organizationId: auth.organizationId, patientId }, { $set: { labDocumentId: result.document._id, status: 'RESULT_RECEIVED' } });
+        await LabDocument.updateOne({ _id: result.document._id, clinicOrganizationId: auth.organizationId, patientId }, { $set: { labOrderId: labOrder._id } });
+      }
 
       const { storageKey: _storageKey, storageProvider: _storageProvider, ...publicDocument } = result.document;
       res.status(result.idempotent ? 200 : 202).json({ data: { ...result, document: publicDocument } });
@@ -990,7 +1077,7 @@ protectedRouter.get(
       const patient = await findAccessiblePatient(patientId, auth.organizationId, auth.roles, auth.userId);
       if (!patient) { res.status(404).json({ error: { code: 'PATIENT_NOT_FOUND', message: 'Patient not found.' } }); return; }
       const documents = await LabDocument.find({ clinicOrganizationId: auth.organizationId, patientId })
-        .select('_id source status fileName mimeType sizeBytes sha256 uploadedAt extractionStatus extractionVersion extractionWarningCode ocrEngine ocrEngineVersion ocrProcessedAt ocrWarningCode structuringStatus structuringVersion structuredAt structuredResultCount interpretationStatus processingVersion processingStage processingAttempts safeLastErrorCode createdAt')
+        .select('_id source status fileName mimeType sizeBytes sha256 uploadedAt extractionStatus extractionVersion extractionWarningCode ocrEngine ocrEngineVersion ocrProcessedAt ocrWarningCode structuringStatus structuringError structuringVersion structuredAt structuredResultCount interpretationStatus processingVersion processingStage processingAttempts safeLastErrorCode createdAt')
         .sort({ createdAt: -1 }).limit(100).lean();
       res.json({ data: documents });
     } catch (error) { next(error); }
@@ -1097,6 +1184,10 @@ protectedRouter.patch(
       if (interpretation.clinicianReviewStatus === 'APPROVED' || interpretation.clinicianReviewStatus === 'MODIFIED') {
         await ensureLabClinicalSignals({ organizationId: auth.organizationId, patientId, interpretationId: String(interpretation._id) });
       }
+      await LabOrder.updateMany(
+        { organizationId: auth.organizationId, patientId, labDocumentId: documentId, status: 'RESULT_RECEIVED' },
+        { $set: { status: interpretation.clinicianReviewStatus === 'REJECTED' ? 'FOLLOW_UP_REQUIRED' : 'REVIEWED', clinicianDisposition: interpretation.clinicianReviewStatus, clinicianReviewedByUserId: auth.userId, clinicianReviewedAt: new Date() } },
+      );
       res.json({ data: interpretation });
     } catch (error) { next(error); }
   },

@@ -11,6 +11,7 @@ import {
   VitalRecord,
   CareTask,
   OpdVisit,
+  PatientReview,
   Diagnosis,
   ProgramConsent,
   MedicationRecord,
@@ -554,6 +555,10 @@ export async function createHypertensionOpdAmendmentDraft(input: {
           },
         ];
   });
+  const sourceVisit = await OpdVisit.findOne({ _id: input.opdVisitId, organizationId: input.organizationId, patientId: input.patientId }).select('patientReviewId coordinatorIntakeAnswers prescriptionDocumentId').lean();
+  const separateReviewIntake = sourceVisit?.patientReviewId
+    ? await PatientReview.findOne({ _id: sourceVisit.patientReviewId, organizationId: input.organizationId, patientId: input.patientId }).select('answers').lean()
+    : null;
   const changeSummary = input.planAdjustment.trim().slice(0, 1000);
   const draft = await CarePlanDraft.create({
     organizationId: input.organizationId,
@@ -574,6 +579,8 @@ export async function createHypertensionOpdAmendmentDraft(input: {
       basedOnVersion: currentVersion,
       clinicianAssessment: input.assessment.slice(0, 5000),
       clinicianConfirmedPlanAdjustment: changeSummary,
+      coordinatorIntakeAnswers: separateReviewIntake?.answers?.length ? separateReviewIntake.answers : sourceVisit?.coordinatorIntakeAnswers ?? [],
+      ...(sourceVisit?.prescriptionDocumentId ? { latestPrescriptionDocumentId: String(sourceVisit.prescriptionDocumentId), latestPrescriptionStatus: 'PENDING_VERIFICATION' } : {}),
     },
     plan: {
       summary:
@@ -1060,6 +1067,11 @@ export async function approveHypertensionCarePlanDraft(
     status: { $in: ["GENERATED", "CLINICIAN_REVIEW"] },
   });
   if (!draft) return null;
+
+  const inputSnapshot = draft.inputSnapshot as { latestPrescriptionDocumentId?: string; latestPrescriptionStatus?: string } | undefined;
+  if (inputSnapshot?.latestPrescriptionDocumentId && inputSnapshot.latestPrescriptionStatus !== 'VERIFIED') {
+    return { error: 'OPD_PRESCRIPTION_VERIFICATION_REQUIRED' as const };
+  }
 
   if (!draft.plan) return { error: "INVALID_CARE_PLAN_DRAFT" as const };
   const draftPlan = normalizeDraft(draft.plan);

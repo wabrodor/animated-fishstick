@@ -118,7 +118,7 @@ protectedRouter.post('/apexcare/patients/:patientId/nutrition-plan', requireOrga
         eventType: 'APEXCARE_SERVICE_CASE_COMPLETED',
         aggregateType: 'ServiceCase',
         aggregateId: String(referralCase._id),
-        payload: { patientId, patientName: `${patient.name.first} ${patient.name.last || ''}`.trim(), recipientUserId: String(referralCase.requestedByUserId) },
+        payload: { patientId, patientName: `${patient.name?.first ?? 'Patient'} ${patient.name?.last || ''}`.trim(), recipientUserId: String(referralCase.requestedByUserId) },
       });
     }
     try { await scheduleNutritionPlanReview(String(nutritionPlan._id), reviewAt); }

@@ -171,6 +171,23 @@
   flex-wrap: wrap;
 }
 
+.clinic-bp-emergency {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin-top: 12px;
+  padding: 14px 16px;
+  border: 1px solid #f1a7a7;
+  border-left: 5px solid #c62828;
+  border-radius: 14px;
+  background: #fff0f0;
+  color: #8f1d1d;
+}
+
+.clinic-bp-emergency svg { flex: 0 0 auto; margin-top: 1px; }
+.clinic-bp-emergency strong { display: block; font-size: 14px; }
+.clinic-bp-emergency p { margin: 4px 0 0; font-size: 12px; line-height: 1.5; }
+
 /* ============================================================
    METRICS
    ============================================================ */

@@ -2,7 +2,7 @@ import { type Request } from 'express';
 import mongoose from 'mongoose';
 import { z } from 'zod';
 import { requireRoles } from '../auth.js';
-import { Appointment, CareTask, User } from '../models.js';
+import { Appointment, CareTask, PatientReview, User } from '../models.js';
 import { ensureCarePlanAppointment } from '../appointment-scheduling.js';
 import { authContext, findAccessiblePatient, parseOrReply, protectedRouter, routeParam } from './shared.js';
 
@@ -11,6 +11,7 @@ const appointmentInputSchema = z.object({
   startsAt: z.string().datetime({ offset: true }),
   type: z.enum(['FOLLOW_UP', 'LAB_REVIEW', 'GENERAL']).default('FOLLOW_UP'),
   reason: z.string().trim().max(300).optional(),
+  patientReviewId: z.string().regex(/^[a-f\d]{24}$/i).optional(),
 });
 const appointmentUpdateSchema = z.object({
   startsAt: z.string().datetime({ offset: true }).optional(),
@@ -76,13 +77,31 @@ protectedRouter.post('/patients/:patientId/appointments', requireRoles('CLINIC_A
     const clinicianId = String(patient.assignedClinicianId);
     const clinician = await User.findOne({ _id: clinicianId, organizationId: auth.organizationId, roles: 'CLINICIAN', status: 'ACTIVE' }).select('_id').lean();
     if (!clinician) { res.status(409).json({ error: { code: 'ASSIGNED_CLINICIAN_UNAVAILABLE', message: 'Assign an active clinician before booking an appointment.' } }); return; }
+    if (input.patientReviewId && !auth.roles.includes('CLINIC_COORDINATOR')) { res.status(403).json({ error: { code: 'COORDINATOR_REVIEW_BOOKING_ONLY', message: 'Only the clinic coordinator can book an appointment through a patient review.' } }); return; }
+    const review = input.patientReviewId
+      ? await PatientReview.findOne({ _id: input.patientReviewId, organizationId: auth.organizationId, patientId, status: { $in: ['OPEN', 'IN_PROGRESS'] } })
+      : null;
+    if (input.patientReviewId) {
+      if (!review) { res.status(404).json({ error: { code: 'PATIENT_REVIEW_NOT_OPEN', message: 'The patient review is not open for appointment booking.' } }); return; }
+      if (review.opdVisitId) { res.status(409).json({ error: { code: 'PATIENT_REVIEW_ALREADY_INTAKE', message: 'This review already has a clinic intake; use its linked visit.' } }); return; }
+      if (review.appointmentId) { res.status(409).json({ error: { code: 'PATIENT_REVIEW_APPOINTMENT_EXISTS', message: 'This patient review already has a booked appointment.' } }); return; }
+      const patientConfirmedByPhone = review.contactStatus === 'CONTACTED';
+      const patientConfirmedByWhatsApp = Boolean(review.whatsappReplyReceivedAt && review.whatsappReplyAppointmentAt && review.whatsappReplyAppointmentAt.getTime() === startsAt.getTime());
+      if (!patientConfirmedByPhone && !patientConfirmedByWhatsApp) { res.status(409).json({ error: { code: 'PATIENT_APPOINTMENT_CONFIRMATION_REQUIRED', message: 'Record the patient’s phone confirmation or verify their WhatsApp reply with the requested date and time before booking.' } }); return; }
+    }
     if (await slotConflict(auth.organizationId, patientId, clinicianId, startsAt)) { res.status(409).json({ error: { code: 'APPOINTMENT_SLOT_TAKEN', message: 'That clinician or patient already has an appointment at this time. Choose another slot.' } }); return; }
     const endsAt = new Date(startsAt.getTime() + SLOT_MS);
     try {
       const appointment = await Appointment.create({
         organizationId: auth.organizationId, patientId, clinicianId, bookedByUserId: auth.userId,
+        ...(review ? { patientReviewId: review._id } : {}),
         startsAt, endsAt, type: input.type, reason: input.reason, status: 'SCHEDULED',
       });
+      if (review) {
+        review.appointmentId = appointment._id;
+        try { await review.save(); }
+        catch (error) { await Appointment.deleteOne({ _id: appointment._id, organizationId: auth.organizationId }); throw error; }
+      }
       const view = await Appointment.findById(appointment._id).populate('clinicianId', 'name').lean();
       res.status(201).json({ data: view ?? appointment.toObject() });
     } catch (error) {

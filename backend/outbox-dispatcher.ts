@@ -3,6 +3,27 @@ import { scheduleCarePlanMilestone, scheduleCareTaskReminder, scheduleLabDocumen
 import { claimOutboxEvent, markOutboxFailed, markOutboxPublished, OUTBOX_PROCESSING_LEASE_MS } from './outbox.js';
 import { createCarePlanActivationCommunication } from './patient-communication.js';
 
+const NOTIFICATION_ONLY_OUTBOX_EVENTS = new Set([
+  'PATIENT_REFERRAL_CREATED',
+  'APEXCARE_PATIENT_ENROLLED',
+  'CARE_PLAN_DRAFT_REJECTED',
+  'CARE_PLAN_DRAFT_READY',
+  'APEXCARE_SERVICE_CASE_REQUESTED',
+  'APEXCARE_SERVICE_CASE_ASSIGNED',
+  'APEXCARE_SERVICE_CASE_COMPLETED',
+  'APEXCARE_EXPERT_OPINION_REQUESTED',
+  'APEXCARE_EXPERT_OPINION_RETURNED',
+  'NUTRITION_PLAN_REVIEW_DUE',
+  'PRESCRIPTION_UPLOADED',
+  'PRESCRIPTION_OCR_COMPLETED',
+  'CLINICAL_REVIEW_OPENED',
+  'CLINICAL_REVIEW_DECIDED',
+  'PATIENT_REVIEW_READY',
+  'OPD_TRIAGE_ACTION_REQUIRED',
+  'OPD_TRIAGE_BACKUP_ESCALATION',
+  'COORDINATOR_ESCALATION_OPENED',
+]);
+
 export async function dispatchOutboxEvent(event: { eventType: string; payload: Record<string, unknown> }): Promise<string> {
   if (event.eventType === 'CARE_PLAN_ACTIVATED') {
     const result = await createCarePlanActivationCommunication({ organizationId: String(event.payload.organizationId), patientId: String(event.payload.patientId), carePlanId: String(event.payload.carePlanId) });
@@ -88,6 +109,10 @@ export async function dispatchOutboxEvent(event: { eventType: string; payload: R
       milestoneKey: String(payload.milestoneKey ?? `DAY_${payload.day}`),
       dueAt: new Date(String(payload.dueAt)),
     });
+  }
+
+  if (NOTIFICATION_ONLY_OUTBOX_EVENTS.has(event.eventType)) {
+    return String(event.payload.patientId ?? event.eventType);
   }
 
   throw new Error(`OUTBOX_EVENT_TYPE_UNSUPPORTED:${event.eventType}`);

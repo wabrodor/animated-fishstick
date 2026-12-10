@@ -61,7 +61,7 @@ export const patientReviewCompletionSchema = z.object({
       question: z.string().trim().min(1).max(300),
       answer: z.string().trim().max(1000).optional(),
     }),
-  ).max(20),
+  ).max(20).optional(),
   notes: z.string().trim().max(3000).optional(),
   vitalsRecordId: objectIdSchema.optional(),
 });
@@ -69,6 +69,7 @@ export const patientReviewCompletionSchema = z.object({
 export const coordinatorEscalationResolutionSchema = z.object({ outcome: z.string().trim().min(1).max(500), notes: z.string().trim().max(2000).optional() });
 export const coordinatorReviewContactSchema = z.object({
   outcome: z.enum(['CONTACTED', 'UNANSWERED']),
+  channel: z.enum(['PHONE', 'WHATSAPP']).default('PHONE'),
   notes: z.string().trim().max(1000).optional(),
 });
 export const loginSchema = z.object({ email: z.string().email(), password: z.string().min(1) });
@@ -254,6 +255,17 @@ export const vitalRecordSchema = z.object({
   message: 'At least one vital or symptom is required.',
 });
 
+export const coordinatorReviewIntakeSchema = z.object({
+  reviewType: z.enum(['CLINIC_REVIEW', 'LAB_ONLY']).default('CLINIC_REVIEW'),
+  answers: z.array(z.object({
+    questionId: z.string().trim().min(1).max(80),
+    topic: z.enum(['MEDICATION_ADHERENCE', 'DIET_ADHERENCE', 'LIFESTYLE_ADHERENCE', 'LIFESTYLE', 'LABS', 'SYMPTOMS', 'CARE_PLAN', 'PATIENT_CONCERNS', 'HOME_BP', 'FOLLOW_UP']),
+    question: z.string().trim().min(1).max(300),
+    answer: z.string().trim().min(1).max(1000),
+  })).min(1).max(20),
+  vitals: vitalRecordSchema.optional(),
+});
+
 const opdScreenAnswerSchema = z.enum(['YES', 'NO', 'UNKNOWN']).default('UNKNOWN');
 const opdBpMeasurementSchema = z.object({
   recordedAt: z.coerce.date().default(() => new Date()),
@@ -324,6 +336,9 @@ export const opdTriageIntakeSchema = z.object({
 export const opdVisitSchema = z.object({
   visitAt: z.coerce.date().default(() => new Date()),
   appointmentId: objectIdSchema.optional(),
+  reviewHandoffId: objectIdSchema.optional(),
+  // Legacy request field accepted while old clients transition; new OPD records do not store this value.
+  patientReviewId: objectIdSchema.optional(),
   clinicianId: objectIdSchema.optional(),
   reason: z.string().trim().min(1).max(500).optional(),
   onset: z.string().trim().max(200).optional(),
@@ -348,7 +363,13 @@ export const opdVisitCompletionSchema = z.object({
   referralMethod: z.string().trim().max(120).optional(),
   receivingFacilityContact: z.string().trim().max(240).optional(),
   handoverAt: z.coerce.date().optional(),
+  orderedInvestigations: z.array(z.enum(['LIPID_PROFILE', 'HBA1C', 'CBC', 'CRP', 'RFT', 'LFT', 'OTHER'])).max(7).default([]),
+  otherInvestigation: z.string().trim().max(300).optional(),
+  medicationChanged: z.boolean().default(false),
 }).superRefine((value, context) => {
+  if (value.orderedInvestigations.includes('OTHER') && !value.otherInvestigation?.trim()) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ['otherInvestigation'], message: 'Describe the other investigation.' });
+  }
   if (value.outcome === 'PLAN_UPDATE_REQUIRED' && !value.planAdjustment?.trim()) {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ['planAdjustment'], message: 'Record the clinician-confirmed care-plan change.' });
   }

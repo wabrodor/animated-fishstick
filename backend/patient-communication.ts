@@ -41,13 +41,13 @@ export async function createCarePlanActivationCommunication(input: { organizatio
   if (existing) return { communication: existing as unknown as Record<string, unknown>, idempotent: true };
   const tasks = await CareTask.find({ organizationId: input.organizationId, patientId: input.patientId, carePlanId: plan._id }).sort({ dueAt: 1 }).limit(5).select('title dueAt type').lean();
   const message = await generatePatientMessage({
-    language: patient.preferredLanguage || 'en', patientName: patient.name.first, condition: plan.condition,
+    language: patient.preferredLanguage || 'en', patientName: patient.name?.first ?? 'Patient', condition: plan.condition,
     summary: `Your clinic has approved your ${plan.condition.toLowerCase().replaceAll('_', ' ')} care plan for the next ${Math.max(0, Math.round((plan.endDate.getTime() - plan.startDate.getTime()) / 86400000))} days.`,
-    goals: plan.goals.map((goal) => ({ title: goal.title, target: goal.target, unit: goal.unit })),
+    goals: plan.goals.map((goal) => ({ title: goal.title, target: goal.target ?? undefined, unit: goal.unit ?? undefined })),
     tasks: tasks.map((task) => ({ title: task.title, dueAt: task.dueAt, type: task.type })),
   });
   try {
-    const communication = await PatientCommunication.create({ organizationId: input.organizationId, patientId: input.patientId, carePlanId: input.carePlanId, purpose: 'CARE_PLAN_ACTIVATION', channel: preferredChannel(patient), language: patient.preferredLanguage || 'en', message, status: 'READY', idempotencyKey });
+    const communication = await PatientCommunication.create({ organizationId: input.organizationId, patientId: input.patientId, carePlanId: input.carePlanId, purpose: 'CARE_PLAN_ACTIVATION', channel: preferredChannel({ preferredContactChannel: patient.preferredContactChannel ?? undefined, whatsapp: patient.whatsapp ?? undefined }), language: patient.preferredLanguage || 'en', message, status: 'READY', idempotencyKey });
     return { communication: communication.toObject() as unknown as Record<string, unknown>, idempotent: false };
   } catch (error) {
     if ((error as { code?: number })?.code !== 11000) throw error;
@@ -72,20 +72,20 @@ export async function createPatientReviewReminderCommunication(input: {
     organizationId: input.organizationId,
     status: 'ACTIVE',
   }).select('name preferredLanguage preferredContactChannel whatsapp programmeConsent').lean();
-  if (!patient || patient.programmeConsent?.communicationConsent === false) return null;
+  if (!patient || !patient.whatsapp || patient.programmeConsent?.communicationConsent === false) return null;
 
   const idempotencyKey = `patient-review-reminder:${input.reviewId}:v1`;
   const existing = await PatientCommunication.findOne({ organizationId: input.organizationId, idempotencyKey }).lean();
   if (existing) return { communication: { ...existing, _id: String(existing._id) } as unknown as Record<string, unknown>, idempotent: true };
 
-  const message = `Hello ${patient.name.first}, this is a reminder from your clinic about your ${input.condition.toLowerCase().replaceAll('_', ' ')} follow-up review. Please contact the clinic or respond through the patient app when convenient. Your review was due on ${input.dueAt.toISOString().slice(0, 10)}.`;
+  const message = `Hello ${patient.name?.first ?? 'Patient'}, this is a reminder from your clinic about your ${input.condition.toLowerCase().replaceAll('_', ' ')} follow-up. Please reply to this WhatsApp with the date and time you prefer for your clinic appointment. The clinic will confirm the booking. Your review was due on ${input.dueAt.toISOString().slice(0, 10)}.`;
   try {
     const communication = await PatientCommunication.create({
       organizationId: input.organizationId,
       patientId: input.patientId,
       carePlanId: input.carePlanId,
       purpose: 'PATIENT_REVIEW_REMINDER',
-      channel: preferredChannel(patient),
+      channel: 'WHATSAPP',
       language: patient.preferredLanguage || 'en',
       message,
       status: 'READY',
@@ -135,7 +135,7 @@ export async function createCareTaskReminderCommunication(input: {
 
   const message = await generatePatientMessage({
     language: patient.preferredLanguage || 'en',
-    patientName: patient.name.first,
+    patientName: patient.name?.first ?? 'Patient',
     condition: plan.condition,
     summary: `This is a reminder for your ApexCare task: ${task.title}. It is planned for ${task.dueAt.toISOString().slice(0, 10)}.`,
     goals: [],
@@ -149,7 +149,7 @@ export async function createCareTaskReminderCommunication(input: {
       carePlanId: task.carePlanId,
       taskId: task._id,
       purpose: 'CARE_TASK_REMINDER',
-      channel: preferredChannel(patient),
+      channel: preferredChannel({ preferredContactChannel: patient.preferredContactChannel ?? undefined, whatsapp: patient.whatsapp ?? undefined }),
       language: patient.preferredLanguage || 'en',
       message,
       status: 'READY',

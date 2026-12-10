@@ -1,17 +1,19 @@
+import { createHash } from 'node:crypto';
+import { Types } from 'mongoose';
 import { LabDocument, LabResult, Patient } from './models.js';
 import { env, medicalDocumentStructuring } from './config.js';
-import { extractLabCandidatesWithProvider } from './lab-ai-extraction.js';
+import { extractLabCandidatesWithProviderDetailed, type LabExtractionCandidate } from './lab-ai-extraction.js';
 import { enqueueOutboxEvent } from './outbox.js';
 
-export const LAB_RESULT_PARSER_VERSION = 2;
-const LAB_EXTRACTION_PROMPT_VERSION = 'lab-extraction-v1';
+export const LAB_RESULT_PARSER_VERSION = 3;
+const LAB_EXTRACTION_PROMPT_VERSION = 'lab-extraction-v2';
 const LAB_EXTRACTION_SCHEMA_VERSION = 'lab-candidate-v1';
 const PROCESSING_LEASE_MS = 10 * 60 * 1000;
 
 async function enqueueStructuredResults(document: { _id: unknown; clinicOrganizationId: unknown; patientId: unknown; apexcareOrganizationId: unknown }, processingVersion: number) {
   await enqueueOutboxEvent({
     organizationId: String(document.clinicOrganizationId),
-    eventKey: `LAB_RESULTS_STRUCTURED:${String(document._id)}:p${processingVersion}`,
+    eventKey: `LAB_RESULTS_STRUCTURED:${String(document._id)}:v${LAB_RESULT_PARSER_VERSION}:p${processingVersion}`,
     eventType: 'LAB_RESULTS_STRUCTURED',
     aggregateType: 'LabDocument',
     aggregateId: String(document._id),
@@ -84,12 +86,14 @@ function parseLine(line: string, occurrence: number) {
 
   const alias = found.alias;
   const afterName = line.slice(line.toUpperCase().indexOf(alias) + alias.length).trim().replace(/^[:=|-]+\s*/, '');
-  const valueMatch = afterName.match(/^(?:[<>]\s*)?(-?\d+(?:,\d{3})*(?:\.\d+)?)\s*(.*)$/);
+  const valueMatch = afterName.match(/^([<>]=?\s*)?(-?\d+(?:,\d{3})*(?:\.\d+)?)\s*(.*)$/);
   if (!valueMatch) return null;
 
-  const value = parseNumber(valueMatch[1]);
-  if (value === undefined) return null;
-  let rest = valueMatch[2].trim();
+  const comparator = valueMatch[1]?.trim().replace(/\s+/g, '') ?? '';
+  const value = comparator ? undefined : parseNumber(valueMatch[2]);
+  if (!comparator && value === undefined) return null;
+  let rest = valueMatch[3].trim();
+  const valueText = `${comparator}${valueMatch[2]}`;
   let explicitFlag: string | undefined;
   const flagMatch = rest.match(/(?:^|\s)(HIGH|LOW|H|L)\s*$/i);
   if (flagMatch) {
@@ -115,8 +119,8 @@ function parseLine(line: string, occurrence: number) {
   return {
     normalizedTestName: found.test.canonical,
     testName: found.alias.replace(/\b\w/g, (c) => c.toUpperCase()),
-    valueNumber: value,
-    valueText: valueMatch[1].replace(/,/g, ''),
+    ...(value !== undefined ? { valueNumber: value } : {}),
+    valueText,
     unit,
     referenceLow,
     referenceHigh,
@@ -190,37 +194,51 @@ export async function claimLabResultStructuring(documentId: string, now = new Da
   ).lean();
 }
 
-export async function processLabResultStructuring(documentId: string, now = new Date(), processingVersion = 1) {
-  const document = await claimLabResultStructuring(documentId, now, processingVersion);
-  if (!document) {
-    const completed = await LabDocument.findOne({ _id: documentId, ...(processingVersion === 1 ? { $or: [{ processingVersion: 1 }, { processingVersion: { $exists: false } }] } : { processingVersion }), extractionStatus: 'COMPLETED', structuringStatus: 'COMPLETED' }).select('_id clinicOrganizationId patientId apexcareOrganizationId').lean();
-    if (completed) await enqueueStructuredResults(completed, processingVersion);
-    return { processed: false, idempotent: true };
+type PersistableLabCandidate = {
+  testName: string;
+  normalizedTestName: string;
+  valueNumber?: number;
+  valueText: string;
+  unit?: string;
+  referenceLow?: number;
+  referenceHigh?: number;
+  referenceRangeText?: string;
+  abnormalFlag: 'HIGH' | 'LOW' | 'NORMAL' | 'UNKNOWN';
+  sourceText: string;
+  sourcePage?: number;
+  extractionConfidence: number;
+  occurrence: number;
+  extractionMethod: 'DETERMINISTIC_RULES' | 'DEEPSEEK';
+};
+
+function stableAiResultSuffix(candidate: PersistableLabCandidate): string {
+  const source = candidate.sourceText.trim().replace(/\s+/g, ' ').toLocaleLowerCase();
+  return createHash('sha256')
+    .update(`${candidate.normalizedTestName}:${source}`)
+    .digest('hex')
+    .slice(0, 24);
+}
+
+function resultKeyFor(documentId: unknown, candidate: PersistableLabCandidate, processingVersion: number): string {
+  const prefix = `${String(documentId)}:${LAB_RESULT_PARSER_VERSION}:p${processingVersion}`;
+  if (candidate.extractionMethod === 'DEEPSEEK') {
+    // A source-derived key remains stable when the provider changes output ordering on retry.
+    return `${prefix}:AI:${candidate.normalizedTestName}:${stableAiResultSuffix(candidate)}`;
   }
+  return `${prefix}:${candidate.normalizedTestName}:${candidate.occurrence}`;
+}
 
-  try {
-    const extractedText = document.extractedText ?? '';
-    const ocrLines = (document.ocrLines ?? []).map((line) => ({
-      text: line.text,
-      ...(line.confidence != null ? { confidence: line.confidence } : {}),
-      page: line.page ?? 1,
-    }));
-    const deterministicResults = parseStructuredLabResults(extractedText);
-    const patientConsent = env.EXTERNAL_AI_PROCESSING_ENABLED
-      ? await Patient.findOne({ _id: document.patientId, organizationId: document.clinicOrganizationId, status: 'ACTIVE' }).select('labAiProcessingConsent.status').lean()
-      : null;
-    const externalLabAiEnabled = env.EXTERNAL_AI_PROCESSING_ENABLED && env.AI_ENABLED && medicalDocumentStructuring.enabled && patientConsent?.labAiProcessingConsent?.status === 'GRANTED';
-    const providerResults = externalLabAiEnabled
-      ? await extractLabCandidatesWithProvider(extractedText, ocrLines, undefined, deterministicResults.map((result) => result.sourceText))
-      : [];
-    const parsed = [
-      ...deterministicResults.map((result) => ({ ...result, extractionMethod: 'DETERMINISTIC_RULES' as const })),
-      ...providerResults.map((result) => ({ ...result, extractionMethod: 'DEEPSEEK' as const })),
-    ];
-
-    const operations = parsed.map((result) => ({
+async function persistLabCandidates(
+  document: { _id: Types.ObjectId; clinicOrganizationId: Types.ObjectId; patientId: Types.ObjectId; apexcareOrganizationId: Types.ObjectId },
+  candidates: PersistableLabCandidate[],
+  processingVersion: number,
+): Promise<number> {
+  if (candidates.length === 0) return 0;
+  const operations = candidates.map((result) => {
+    const resultKey = resultKeyFor(document._id, result, processingVersion);
+    return {
       updateOne: {
-        filter: { organizationId: document.clinicOrganizationId, resultKey: `${document._id}:${LAB_RESULT_PARSER_VERSION}:p${processingVersion}:${result.normalizedTestName}:${result.occurrence}` },
+        filter: { organizationId: document.clinicOrganizationId, resultKey },
         update: {
           $setOnInsert: {
             organizationId: document.clinicOrganizationId,
@@ -237,31 +255,178 @@ export async function processLabResultStructuring(documentId: string, now = new 
             referenceRangeText: result.referenceRangeText,
             abnormalFlag: result.abnormalFlag,
             sourceText: result.sourceText,
-            sourcePage: 'sourcePage' in result ? result.sourcePage : undefined,
+            sourcePage: result.sourcePage,
             extractionConfidence: result.extractionConfidence,
             extractionMethod: result.extractionMethod,
             extractionModel: result.extractionMethod === 'DEEPSEEK' ? medicalDocumentStructuring.model : undefined,
             parserVersion: LAB_RESULT_PARSER_VERSION,
-            resultKey: `${document._id}:${LAB_RESULT_PARSER_VERSION}:p${processingVersion}:${result.normalizedTestName}:${result.occurrence}`,
+            resultKey,
           },
         },
         upsert: true,
       },
-    }));
-    if (operations.length) await LabResult.bulkWrite(operations, { ordered: false });
-    await LabResult.updateMany({ organizationId: document.clinicOrganizationId, labDocumentId: document._id, reviewStatus: 'UNVERIFIED', resultKey: { $not: { $regex: `:p${processingVersion}:` } } }, { $set: { reviewStatus: 'SUPERSEDED' } });
+    };
+  });
+  await LabResult.bulkWrite(operations, { ordered: false });
+  return candidates.length;
+}
 
-    await LabDocument.updateOne(
-      { _id: document._id, clinicOrganizationId: document.clinicOrganizationId, $and: [processingVersion === 1 ? { $or: [{ processingVersion: 1 }, { processingVersion: { $exists: false } }] } : { processingVersion }], extractionStatus: 'COMPLETED', structuringStatus: 'PROCESSING' },
-      { $set: { structuringStatus: 'COMPLETED', structuringProvider: providerResults.length ? 'DEEPSEEK' : 'DETERMINISTIC_RULES', structuringModel: providerResults.length ? medicalDocumentStructuring.model : undefined, structuringPromptVersion: providerResults.length ? LAB_EXTRACTION_PROMPT_VERSION : undefined, structuringSchemaVersion: LAB_EXTRACTION_SCHEMA_VERSION, structuringVersion: LAB_RESULT_PARSER_VERSION, structuredAt: now, structuredResultCount: parsed.length, structuringError: undefined, extractionWarningCode: parsed.length === 0 ? (document.extractionWarningCode ?? 'NO_LAB_CANDIDATES') : document.extractionWarningCode, processingStage: 'COMPLETED', safeLastErrorCode: undefined }, $unset: { structuringStartedAt: 1 } },
+function isManualReviewRejection(code: string): boolean {
+  return code !== 'LAB_EXTRACTION_DUPLICATE_CANDIDATE';
+}
+
+export async function processLabResultStructuring(documentId: string, now = new Date(), processingVersion = 1) {
+  const document = await claimLabResultStructuring(documentId, now, processingVersion);
+  if (!document) {
+    const completed = await LabDocument.findOne({ _id: documentId, ...(processingVersion === 1 ? { $or: [{ processingVersion: 1 }, { processingVersion: { $exists: false } }] } : { processingVersion }), extractionStatus: 'COMPLETED', structuringStatus: 'COMPLETED' }).select('_id clinicOrganizationId patientId apexcareOrganizationId').lean();
+    if (completed) await enqueueStructuredResults(completed, processingVersion);
+    return { processed: false, idempotent: true };
+  }
+
+  let persistedResultCount = 0;
+  try {
+    const extractedText = document.extractedText ?? '';
+    const ocrLines = (document.ocrLines ?? []).map((line) => ({
+      text: line.text,
+      ...(line.confidence != null ? { confidence: line.confidence } : {}),
+      page: line.page ?? 1,
+    }));
+
+    // Persist deterministic results before calling the external provider. Provider
+    // failure must not discard independently extracted, source-grounded candidates.
+    const deterministicResults = parseStructuredLabResults(extractedText);
+    const deterministicCandidates: PersistableLabCandidate[] = deterministicResults.map((result) => ({
+      ...result,
+      extractionMethod: 'DETERMINISTIC_RULES',
+    }));
+    persistedResultCount += await persistLabCandidates(document, deterministicCandidates, processingVersion);
+
+    const patientConsent = env.EXTERNAL_AI_PROCESSING_ENABLED
+      ? await Patient.findOne({ _id: document.patientId, organizationId: document.clinicOrganizationId, status: 'ACTIVE' }).select('labAiProcessingConsent.status').lean()
+      : null;
+    const externalLabAiEnabled = env.EXTERNAL_AI_PROCESSING_ENABLED && env.AI_ENABLED && medicalDocumentStructuring.enabled && patientConsent?.labAiProcessingConsent?.status === 'GRANTED';
+
+    let providerCandidates: LabExtractionCandidate[] = [];
+    let providerAttempted = false;
+    let rejectedCandidateCount = 0;
+    let rejectedCandidateCodes: string[] = [];
+    let rejectedCandidateDetails: Array<{ index: number; code: string }> = [];
+    if (externalLabAiEnabled) {
+      providerAttempted = true;
+      const providerExtraction = await extractLabCandidatesWithProviderDetailed(
+        extractedText,
+        ocrLines,
+        undefined,
+        deterministicResults.map((result) => result.sourceText),
+      );
+      providerCandidates = providerExtraction.candidates;
+      rejectedCandidateCount = providerExtraction.rejectedCount;
+      rejectedCandidateCodes = providerExtraction.rejections.map((rejection) => rejection.code);
+      rejectedCandidateDetails = providerExtraction.rejections;
+
+      const aiCandidates: PersistableLabCandidate[] = providerCandidates.map((result) => ({
+        ...result,
+        extractionMethod: 'DEEPSEEK',
+      }));
+      persistedResultCount += await persistLabCandidates(document, aiCandidates, processingVersion);
+    }
+
+    const hasRejectedCandidates = rejectedCandidateCodes.some(isManualReviewRejection);
+    const requiresManualReview = hasRejectedCandidates || persistedResultCount === 0;
+    if (requiresManualReview) {
+      const reason = hasRejectedCandidates
+        ? 'LAB_AI_CANDIDATES_REQUIRE_MANUAL_REVIEW'
+        : 'LAB_NO_STRUCTURED_RESULTS_MANUAL_REVIEW';
+      const rejectionSummary = rejectedCandidateDetails
+        .filter((rejection) => isManualReviewRejection(rejection.code))
+        .map((rejection) => `${rejection.index}:${rejection.code}`)
+        .join('|')
+        .slice(0, 800);
+      const partialUpdate = await LabDocument.updateOne(
+        { _id: document._id, clinicOrganizationId: document.clinicOrganizationId, extractionStatus: 'COMPLETED', structuringStatus: 'PROCESSING' },
+        {
+          $set: {
+            structuringStatus: 'FAILED',
+            structuringProvider: providerAttempted ? 'DEEPSEEK' : 'DETERMINISTIC_RULES',
+            structuringModel: providerAttempted ? medicalDocumentStructuring.model : undefined,
+            structuringPromptVersion: providerAttempted ? LAB_EXTRACTION_PROMPT_VERSION : undefined,
+            structuringSchemaVersion: LAB_EXTRACTION_SCHEMA_VERSION,
+            structuringVersion: LAB_RESULT_PARSER_VERSION,
+            structuredResultCount: persistedResultCount,
+            structuringError: rejectionSummary ? `${reason}:${rejectionSummary}` : reason,
+            processingStage: 'FAILED',
+            safeLastErrorCode: hasRejectedCandidates ? 'LAB_STRUCTURING_PARTIAL_REVIEW' : 'LAB_NO_STRUCTURED_RESULTS',
+          },
+          $unset: { structuringStartedAt: 1 },
+        },
+      );
+      if (partialUpdate.modifiedCount !== 1) throw new Error('LAB_STRUCTURING_PARTIAL_STATUS_NOT_PERSISTED');
+      return {
+        processed: true,
+        idempotent: false,
+        partial: true,
+        requiresManualReview: true,
+        resultCount: persistedResultCount,
+        rejectedCandidateCount,
+        rejectedCandidates: rejectedCandidateDetails.filter((rejection) => isManualReviewRejection(rejection.code)),
+      };
+    }
+
+    // Supersede only older unverified parser/processing generations after the
+    // current generation has completed without candidate validation failures.
+    await LabResult.updateMany(
+      {
+        organizationId: document.clinicOrganizationId,
+        labDocumentId: document._id,
+        reviewStatus: 'UNVERIFIED',
+        resultKey: { $not: { $regex: `:${LAB_RESULT_PARSER_VERSION}:p${processingVersion}:` } },
+      },
+      { $set: { reviewStatus: 'SUPERSEDED' } },
     );
+
+    const completedUpdate = await LabDocument.updateOne(
+      { _id: document._id, clinicOrganizationId: document.clinicOrganizationId, $and: [processingVersion === 1 ? { $or: [{ processingVersion: 1 }, { processingVersion: { $exists: false } }] } : { processingVersion }], extractionStatus: 'COMPLETED', structuringStatus: 'PROCESSING' },
+      {
+        $set: {
+          structuringStatus: 'COMPLETED',
+          structuringProvider: providerAttempted ? 'DEEPSEEK' : 'DETERMINISTIC_RULES',
+          structuringModel: providerAttempted ? medicalDocumentStructuring.model : undefined,
+          structuringPromptVersion: providerAttempted ? LAB_EXTRACTION_PROMPT_VERSION : undefined,
+          structuringSchemaVersion: LAB_EXTRACTION_SCHEMA_VERSION,
+          structuringVersion: LAB_RESULT_PARSER_VERSION,
+          structuredAt: now,
+          structuredResultCount: persistedResultCount,
+          structuringError: undefined,
+          extractionWarningCode: persistedResultCount === 0 ? (document.extractionWarningCode ?? 'NO_LAB_CANDIDATES') : document.extractionWarningCode,
+          processingStage: 'COMPLETED',
+          safeLastErrorCode: undefined,
+        },
+        $unset: { structuringStartedAt: 1 },
+      },
+    );
+    if (completedUpdate.modifiedCount !== 1) throw new Error('LAB_STRUCTURING_COMPLETION_NOT_PERSISTED');
+
     await enqueueStructuredResults(document, processingVersion);
-    return { processed: true, idempotent: false, resultCount: parsed.length };
+    return {
+      processed: true,
+      idempotent: false,
+      resultCount: persistedResultCount,
+      rejectedCandidateCount,
+    };
   } catch (error) {
     const message = error instanceof Error && /^[A-Z0-9_:-]+$/.test(error.message) ? error.message : 'LAB_RESULT_STRUCTURING_FAILED';
     await LabDocument.updateOne(
       { _id: document._id, $and: [processingVersion === 1 ? { $or: [{ processingVersion: 1 }, { processingVersion: { $exists: false } }] } : { processingVersion }], structuringStatus: 'PROCESSING' },
-      { $set: { structuringStatus: 'FAILED', structuringError: message.slice(0, 1000), processingStage: 'FAILED', safeLastErrorCode: 'LAB_STRUCTURING_FAILED' }, $unset: { structuringStartedAt: 1 } },
+      {
+        $set: {
+          structuringStatus: 'FAILED',
+          structuringError: message.slice(0, 1000),
+          structuredResultCount: persistedResultCount,
+          processingStage: 'FAILED',
+          safeLastErrorCode: 'LAB_STRUCTURING_FAILED',
+        },
+        $unset: { structuringStartedAt: 1 },
+      },
     );
     throw error;
   }

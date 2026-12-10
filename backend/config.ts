@@ -16,6 +16,13 @@ const envSchema = z.object({
   REFRESH_COOKIE_SAME_SITE: z.enum(['lax', 'strict', 'none']).default('lax'),
   REFRESH_COOKIE_DOMAIN: z.string().trim().min(1).optional(),
   CORS_ORIGINS: z.string().default('http://localhost:3000'),
+  EMAIL_SMTP_HOST: z.string().trim().min(1).default('smtp-pulse.com'),
+  EMAIL_SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(2525),
+  EMAIL_SMTP_USER: z.string().trim().min(1).optional(),
+  EMAIL_SMTP_PASS: z.string().min(1).optional(),
+  EMAIL_PASSWORD: z.string().min(1).optional(),
+  EMAIL_FROM: z.string().trim().email().optional(),
+  WEB_APP_URL: z.string().url().default('http://localhost:3000'),
   REDIS_URL: z.string().default('redis://localhost:6379'),
   // A configured provider key enables AI features locally; a separate external
   // processing gate must also be enabled before any provider request is sent.
@@ -60,6 +67,9 @@ const envSchema = z.object({
   OPD_HTN_TRIAGE_ENABLED: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
   OPD_HTN_TRIAGE_APPROVAL_REFERENCE: z.string().trim().min(1).optional(),
 }).superRefine((value, context) => {
+  if (Boolean(value.EMAIL_SMTP_USER) !== Boolean(value.EMAIL_SMTP_PASS ?? value.EMAIL_PASSWORD)) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ['EMAIL_SMTP_USER'], message: 'Configure the SMTP login and SMTP password together.' });
+  }
   if (value.NODE_ENV === 'production' && value.OPD_HTN_TRIAGE_ENABLED && !value.OPD_HTN_TRIAGE_APPROVAL_REFERENCE) {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ['OPD_HTN_TRIAGE_APPROVAL_REFERENCE'], message: 'A medical-director approval reference is required to enable hypertension OPD triage in production.' });
   }
@@ -101,9 +111,10 @@ if (parsedEnv.REFRESH_COOKIE_SAME_SITE === 'none' && parsedEnv.REFRESH_COOKIE_SE
 if (parsedEnv.REFRESH_COOKIE_SAME_SITE === 'none' && parsedEnv.REFRESH_COOKIE_SECURE === 'false') {
   throw new Error('REFRESH_COOKIE_SAME_SITE=none requires a secure refresh cookie.');
 }
-const configuredGroq = Boolean(parsedEnv.GROQ_API_KEY);
+const configuredGroq = Boolean(parsedEnv.AI_API_KEY);
 export const env = {
   ...parsedEnv,
+  EMAIL_SMTP_PASS: parsedEnv.EMAIL_SMTP_PASS ?? parsedEnv.EMAIL_PASSWORD,
   REFRESH_COOKIE_SECURE: parsedEnv.REFRESH_COOKIE_SECURE === undefined ? parsedEnv.NODE_ENV === 'production' : parsedEnv.REFRESH_COOKIE_SECURE === 'true',
   AI_PROVIDER: parsedEnv.AI_PROVIDER ?? (configuredGroq ? 'groq-compatible' : 'openai-compatible'),
   AI_API_KEY: parsedEnv.AI_API_KEY ?? parsedEnv.GROQ_API_KEY,

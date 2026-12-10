@@ -39,6 +39,7 @@ import {
   opdTriageStatus,
   opdTriageRouting,
   updateOpdTriageRouting,
+  clinicianPatientReviewIntakes,
 } from '@/lib/api';
 import type {
   Appointment,
@@ -271,7 +272,7 @@ function RoiBar({ label, value, max, tone }: { label: string; value: number; max
 }
 
 function ClinicalDashboard() {
-  const [data, setData] = useState<{ patients: Patient[]; signals: ClinicalSignal[]; reviews: ClinicalReviewCase[]; appointments: Appointment[]; opdTriage: OpdTriageWorklistItem[] } | null>(null);
+  const [data, setData] = useState<{ patients: Patient[]; signals: ClinicalSignal[]; reviews: ClinicalReviewCase[]; appointments: Appointment[]; opdTriage: OpdTriageWorklistItem[]; patientReviewIntakes: Awaited<ReturnType<typeof clinicianPatientReviewIntakes>> } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<'ALL' | 'URGENT' | 'SIGNALS' | 'MEDICATION' | 'CARE_PLANS' | 'APPOINTMENTS' | 'OPD_TRIAGE'>('ALL');
   const [refreshing, setRefreshing] = useState(false);
@@ -284,14 +285,15 @@ function ClinicalDashboard() {
       start.setHours(0, 0, 0, 0);
       const end = new Date(start);
       end.setDate(end.getDate() + 1);
-      const [patientList, signalList, reviewList, appointmentList, opdTriage] = await Promise.all([
+      const [patientList, signalList, reviewList, appointmentList, opdTriage, patientReviewIntakes] = await Promise.all([
         patients(),
         clinicalSignals(),
         clinicalReviewQueue(),
         todayAppointments(start.toISOString(), end.toISOString()),
         opdTriageWorklist(),
+        clinicianPatientReviewIntakes(),
       ]);
-      setData({ patients: patientList, signals: signalList, reviews: reviewList, appointments: appointmentList, opdTriage });
+      setData({ patients: patientList, signals: signalList, reviews: reviewList, appointments: appointmentList, opdTriage, patientReviewIntakes });
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Unable to load clinical worklist.');
     } finally {
@@ -318,6 +320,7 @@ function ClinicalDashboard() {
     href: string;
     dueAt?: string;
     createdAt?: string;
+    active?: boolean;
   };
 
   const patientById = new Map<string, Patient>(
@@ -349,15 +352,29 @@ function ClinicalDashboard() {
         id: `appointment-${appointment._id}`,
         category: 'APPOINTMENTS' as const,
         priority: 'MEDIUM' as const,
-        title: appointment.status === 'NEEDS_RESCHEDULE' ? 'Follow-up needs scheduling' : 'Today’s appointment',
-        description: `${appointment.type.replaceAll('_', ' ')}${appointment.reason ? ` · ${appointment.reason}` : ''}`,
+        title: appointment.patientReviewId ? 'Patient review intake' : appointment.status === 'NEEDS_RESCHEDULE' ? 'Follow-up needs scheduling' : 'Today’s appointment',
+        description: appointment.patientReviewId ? 'Coordinator intake ready · open snapshot and complete review' : `${appointment.type.replaceAll('_', ' ')}${appointment.reason ? ` · ${appointment.reason}` : ''}`,
         patientId,
         patientName: patient ? `${patient.name.first} ${patient.name.last || ''}`.trim() : `Patient ${patientId.slice(-6)}`,
         mrn: patient?.medicalRecordNumber,
-        href: `/patients/${patientId}`,
+        href: appointment.patientReviewId ? `/clinical-inbox/patient-review/${encodeURIComponent(appointment.patientReviewId)}/snapshot` : `/patients/${patientId}`,
         dueAt: appointment.startsAt,
+        active: Boolean(appointment.patientReviewId),
       };
     }),
+    ...data.patientReviewIntakes.filter((intake) => !data.appointments.some((appointment) => appointment.patientReviewId === intake._id)).map((intake) => ({
+      id: `patient-review-${intake._id}`,
+      category: 'APPOINTMENTS' as const,
+      priority: 'LOW' as const,
+      title: 'Patient review intake',
+      description: 'Coordinator intake ready · open snapshot and complete review',
+      patientId: intake.patientId,
+      patientName: intake.patient.name,
+      mrn: intake.patient.medicalRecordNumber,
+      href: `/clinical-inbox/patient-review/${encodeURIComponent(intake._id)}/snapshot`,
+      dueAt: intake.handedOffAt,
+      active: true,
+    })),
     ...openSignals.map((signal) => {
       const patient = patientById.get(signal.patientId);
       return {
@@ -517,6 +534,7 @@ function ClinicalDashboard() {
                   <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginBottom: 8 }}>
                     <Badge value={task.priority} tone={priorityTone(task.priority)} />
                     <Badge value={categoryLabel(task.category)} />
+                    {task.active && <span className="badge success">ACTIVE · INTAKE READY</span>}
                     {task.dueAt && (
                       <span className="muted" style={{ fontSize: 12 }}>
                         Due {task.category === 'APPOINTMENTS' ? new Date(task.dueAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : new Date(task.dueAt).toLocaleDateString()}
@@ -527,8 +545,8 @@ function ClinicalDashboard() {
                   <div className="muted" style={{ marginTop: 4 }}>{task.patientName}{task.mrn ? ` · ${task.mrn}` : ''}</div>
                   <p style={{ margin: '8px 0 0' }}>{task.description}</p>
                 </div>
-                <Link className="secondary" href={task.href} style={{ flexShrink: 0 }}>
-                  Review <ArrowUpRight size={14} />
+                <Link className={task.active ? 'primary' : 'secondary'} href={task.href} style={{ flexShrink: 0 }}>
+                  {task.active ? 'Patient intake' : 'Review'} <ArrowUpRight size={14} />
                 </Link>
               </article>
             ))}

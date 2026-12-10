@@ -1,10 +1,7 @@
 import {
   CarePlan,
   CareTask,
-  Diagnosis,
-  OpdVisit,
   Patient,
-  ServiceCase,
   VitalRecord,
 } from './models.js';
 import { env } from './config.js';
@@ -39,25 +36,9 @@ export type VisitAssistResponse = {
 };
 
 type VisitContext = {
-  diagnosisPresent: boolean;
   activeCarePlan: boolean;
-  recentVitals: Array<{
-    systolic: number;
-    diastolic: number;
-    recordedAt: string;
-    source?: string;
-  }>;
-  recentOpdVisits: number;
-  recentLabsTasks: Array<{
-    title: string;
-    status: string;
-    dueAt: string;
-  }>;
-  overdueCareTasks: number;
-  serviceRequests: Array<{
-    service: string;
-    status: string;
-  }>;
+  hasRecentBloodPressure: boolean;
+  hasPendingLabTask: boolean;
 };
 
 export async function generateHypertensionVisitAssist(
@@ -82,33 +63,15 @@ export async function generateHypertensionVisitAssist(
 
   if (!hasHypertension) return null;
 
-  const [diagnosis, vitals, visits, carePlan, tasks, serviceCases] =
-    await Promise.all([
-      Diagnosis.findOne({
-        organizationId,
-        patientId,
-        condition: 'HYPERTENSION',
-        status: 'CONFIRMED',
-      })
-        .sort({ diagnosedAt: -1 })
-        .lean(),
-
+  const [vitals, carePlan, tasks] = await Promise.all([
       VitalRecord.find({
         organizationId,
         patientId,
       })
         .sort({ recordedAt: -1 })
         .limit(10)
+        .select('bloodPressure')
         .lean(),
-
-      OpdVisit.find({
-        organizationId,
-        patientId,
-      })
-        .sort({ visitAt: -1 })
-        .limit(5)
-        .lean(),
-
       CarePlan.findOne({
         organizationId,
         patientId,
@@ -116,60 +79,29 @@ export async function generateHypertensionVisitAssist(
         status: { $in: ['ACTIVE', 'DRAFT', 'PAUSED'] },
       })
         .sort({ startDate: -1 })
+        .select('_id')
         .lean(),
-
       CareTask.find({
         organizationId,
         patientId,
+        type: 'LAB',
+        status: { $in: ['PENDING', 'OVERDUE'] },
       })
         .sort({ dueAt: 1 })
+        .limit(100)
+        .select('type status')
         .lean(),
-
-      ServiceCase.find({
-        organizationId,
-        patientId,
-      })
-        .sort({ createdAt: -1 })
-        .limit(10)
-        .lean(),
-    ]);
+  ]);
 
   const context: VisitContext = {
-    diagnosisPresent: Boolean(diagnosis),
-
     activeCarePlan: Boolean(carePlan),
 
-    recentVitals: vitals
-      .filter((item) => item.bloodPressure)
-      .slice(0, 5)
-      .map((item) => ({
-        systolic: item.bloodPressure!.systolic,
-        diastolic: item.bloodPressure!.diastolic,
-        recordedAt: item.recordedAt.toISOString(),
-        source: item.source,
-      })),
+    // Send only derived yes/no signals to the external question generator.
+    // No patient identifiers, free text, dates, exact readings, task titles,
+    // or organization identifiers are included in this prompt.
+    hasRecentBloodPressure: vitals.some((item) => Boolean(item.bloodPressure)),
 
-    recentOpdVisits: visits.length,
-
-    recentLabsTasks: tasks
-      .filter((task) => task.type === 'LAB')
-      .slice(0, 10)
-      .map((task) => ({
-        title: task.title,
-        status: task.status,
-        dueAt: task.dueAt.toISOString(),
-      })),
-
-    overdueCareTasks: tasks.filter(
-      (task) =>
-        task.status === 'OVERDUE' ||
-        (task.status === 'PENDING' && task.dueAt < new Date()),
-    ).length,
-
-    serviceRequests: serviceCases.map((item) => ({
-      service: item.service,
-      status: item.status,
-    })),
+    hasPendingLabTask: tasks.length > 0,
   };
 
   if (
@@ -301,7 +233,7 @@ async function generateWithProvider(
       body: JSON.stringify({
         model: env.AI_MODEL,
         temperature: 0,
-        max_completion_tokens: 2048,
+        max_completion_tokens: 1000,
         ...(env.AI_PROVIDER === 'groq-compatible' ? { reasoning_effort: 'medium' } : {}),
         response_format: {
           type: 'json_schema',
@@ -369,7 +301,7 @@ function buildMissingInformation(
 ): VisitAssistResponse['missingInformation'] {
   const missing: VisitAssistResponse['missingInformation'] = [];
 
-  if (context.recentVitals.length === 0) {
+  if (!context.hasRecentBloodPressure) {
     missing.push({
       key: 'HOME_BP',
       label: 'Recent blood-pressure monitoring information',
@@ -389,7 +321,7 @@ function buildMissingInformation(
     importance: 'HIGH',
   });
 
-  if (context.recentLabsTasks.some((task) => task.status !== 'COMPLETED')) {
+  if (context.hasPendingLabTask) {
     missing.push({
       key: 'LABS',
       label: 'Whether requested laboratory tests were completed',
@@ -451,9 +383,7 @@ function buildRuleQuestions(
   });
 
   if (
-    context.recentLabsTasks.some(
-      (task) => task.status !== 'COMPLETED',
-    )
+    context.hasPendingLabTask
   ) {
     questions.push({
       id: 'labs-completed',

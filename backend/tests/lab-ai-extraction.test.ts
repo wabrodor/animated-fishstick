@@ -8,7 +8,7 @@ process.env.MEDICAL_DOCUMENT_STRUCTURING_MODEL = 'test-model';
 process.env.MONGO_URI ??= 'mongodb://127.0.0.1:27017/apexcare-tests';
 process.env.JWT_ACCESS_SECRET ??= 'test-secret-that-is-at-least-32-characters-long';
 
-const { extractLabCandidatesWithProvider } = await import('../lab-ai-extraction.js');
+const { extractLabCandidatesWithProvider, extractLabCandidatesWithProviderDetailed } = await import('../lab-ai-extraction.js');
 afterEach(() => vi.unstubAllGlobals());
 
 const line = 'Hemoglobin 12.8 g/dL (11.5-15.5)';
@@ -26,9 +26,12 @@ describe('provider-neutral lab candidate extraction', () => {
   });
 
   it('rejects a value or range that cannot be supported by the source text', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(responseFor({ testName: 'Hemoglobin', valueText: '12.8', valueNumber: 12.8, unit: 'g/dL', referenceLow: 11.5, referenceHigh: 15.5, referenceRangeText: '11.5-15.5', abnormalFlag: 'UNKNOWN', sourceText: 'Hemoglobin 12.8 g/dL' })));
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(responseFor({ testName: 'Hemoglobin', valueText: '99.9', valueNumber: 99.9, unit: 'g/dL', referenceLow: 11.5, referenceHigh: 15.5, referenceRangeText: '11.5-15.5', abnormalFlag: 'UNKNOWN', sourceText: line })));
 
-    await expect(extractLabCandidatesWithProvider(line, [])).rejects.toThrow('LAB_EXTRACTION_SOURCE_EVIDENCE_MISMATCH');
+    const result = await extractLabCandidatesWithProviderDetailed(line, []);
+    expect(result.candidates).toEqual([]);
+    expect(result.rejectedCount).toBe(1);
+    expect(result.rejections).toEqual([{ index: 0, code: 'LAB_EXTRACTION_SOURCE_ROW_NOT_FOUND' }]);
   });
 
   it('does not send empty OCR text to the model provider', async () => {

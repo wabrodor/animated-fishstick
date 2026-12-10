@@ -1,6 +1,10 @@
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('../medical-document-ocr.js', () => ({
+  runMedicalDocumentOcr: vi.fn().mockResolvedValue({ status: 'UNAVAILABLE', warningCode: 'PADDLEOCR_NOT_CONFIGURED' }),
+}));
 import { ApexCareEnrollment, LabDocument, Organization, OutboxEvent, Patient, User } from '../models.js';
 import { createLabDocument } from '../lab-document.js';
 import { processLabDocumentExtraction, extractPdfText } from '../lab-pdf-extraction.js';
@@ -56,7 +60,7 @@ describe('Phase 3D.2 lab PDF text extraction', () => {
     expect(document?.extractionStatus).toBe('COMPLETED');
     expect(document?.status).toBe('EXTRACTED');
     expect(document?.extractedText).toContain('HbA1c 7.8 percent');
-    expect(document?.extractionVersion).toBe(1);
+    expect(document?.extractionVersion).toBe(2);
   });
 
   it('fails safely for image-only/unextractable PDFs and records the reason', async () => {

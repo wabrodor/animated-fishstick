@@ -2,7 +2,7 @@ import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { beforeAll, afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('../config.js', () => ({ env: { AI_ENABLED: true, AI_PROVIDER: 'openai-compatible', AI_API_KEY: 'test-key', AI_BASE_URL: 'https://example.test/v1', AI_MODEL: 'test-model' } }));
+vi.mock('../config.js', () => ({ env: { AI_ENABLED: true, EXTERNAL_AI_PROCESSING_ENABLED: true, AI_PROVIDER: 'openai-compatible', AI_API_KEY: 'test-key', AI_BASE_URL: 'https://example.test/v1', AI_MODEL: 'test-model' } }));
 import { CarePlan, CarePlanExecution, CarePlanMilestone, Organization, Patient, PatientReview, PatientReviewSummary, User, VitalRecord } from '../models.js';
 import { ensurePatientReviewForMilestone, completePatientReview } from '../patient-review.js';
 import { generatePatientReviewSummary } from '../patient-review-ai.js';

@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { CheckCircle2, ChevronRight, FileText, RefreshCw, ShieldAlert, Stethoscope } from 'lucide-react';
+import { CheckCircle2, ChevronRight, ClipboardList, FileText, RefreshCw, ShieldAlert, Stethoscope, X } from 'lucide-react';
 import { Gate, RoleGate, Shell } from '@/components/Shell';
 import { clinicalReviewCase, clinicalReviewQueue, decideClinicalReview, fetchClinicPrescriptionImage, patientById } from '@/lib/api';
 import type { ClinicalReviewCase, ClinicalReviewDetail, Patient } from '@/types/api';

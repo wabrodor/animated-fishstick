@@ -1,8 +1,10 @@
 import bcrypt from 'bcrypt';
+import { randomBytes } from 'node:crypto';
 import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
 import type { AuthenticatedRequest } from '../auth.js';
 import { Organization, Patient, PlatformAudit, PlatformSetting, RefreshSession, Subscription, SubscriptionPlan, User } from '../models.js';
+import { sendAccountInvitation, sendEmailTest, verifyEmailTransport } from '../email.js';
 import { redisConnection } from '../queues.js';
 import { WORKER_HEARTBEAT_KEY, WORKER_HEARTBEAT_TTL_SECONDS } from '../health.js';
 import { isDuplicateKey } from './shared.js';
@@ -54,6 +56,20 @@ platformRouter.get('/health', async (_req, res) => {
   res.status(Object.values(checks).every(Boolean) ? 200 : 503).json({ data: { status: Object.values(checks).every(Boolean) ? 'HEALTHY' : 'DEGRADED', checkedAt: new Date().toISOString(), checks } });
 });
 
+platformRouter.get('/email-status', async (_req, res) => {
+  res.json({ data: await verifyEmailTransport() });
+});
+
+platformRouter.post('/email-test', async (req, res, next) => {
+  try {
+    const auth = (req as AuthenticatedRequest).auth!;
+    const admin = await User.findById(auth.userId).select('name email').lean();
+    if (!admin) { res.status(404).json({ error: { code: 'ADMIN_NOT_FOUND', message: 'Platform administrator account not found.' } }); return; }
+    const result = await sendEmailTest({ name: admin.name, email: admin.email });
+    res.json({ data: result });
+  } catch (error) { next(error); }
+});
+
 platformRouter.get('/clinics', async (_req, res, next) => {
   try { const data = await Organization.find({ type: 'CLINIC' }).select('name status adminUserId subscriptionId createdAt').populate({ path: 'adminUserId', select: 'name email status' }).populate({ path: 'subscriptionId', select: 'planCode status activePatientLimit activeStaffLimit activePatientCount currentPeriodEnd' }).sort({ createdAt: -1 }).lean(); res.json({ data }); } catch (e) { next(e); }
 });
@@ -64,10 +80,47 @@ platformRouter.post('/clinics', async (req, res, next) => {
     const org = await Organization.create({ name: input.data.name, type: 'CLINIC', status: 'ACTIVE' });
     const start = new Date(); const end = new Date(start); end.setUTCMonth(end.getUTCMonth() + 1);
     const sub = await Subscription.create({ organizationId: org._id, planCode: 'TRIAL_50', status: 'TRIAL', activePatientLimit: 50, activeStaffLimit: 10, currentPeriodStart: start, currentPeriodEnd: end });
-    try { const admin = await User.create({ organizationId: org._id, name: input.data.adminName, email: input.data.adminEmail.toLowerCase(), passwordHash: await bcrypt.hash(input.data.temporaryPassword, 12), roles: ['CLINIC_ADMIN'], mustChangePassword: true }); org.adminUserId = admin._id; org.subscriptionId = sub._id; await org.save(); await audit(actor(req), 'CLINIC_CREATED', 'ORGANIZATION', String(org._id), `Created clinic ${org.name}`, { adminUserId: String(admin._id), subscriptionId: String(sub._id) }); res.status(201).json({ data: { clinic: org, administrator: { id: admin.id, name: admin.name, email: admin.email, status: admin.status } } }); }
+    try { const admin = await User.create({ organizationId: org._id, name: input.data.adminName, email: input.data.adminEmail.toLowerCase(), passwordHash: await bcrypt.hash(input.data.temporaryPassword, 12), roles: ['CLINIC_ADMIN'], mustChangePassword: true }); org.adminUserId = admin._id; org.subscriptionId = sub._id; await org.save(); await audit(actor(req), 'CLINIC_CREATED', 'ORGANIZATION', String(org._id), `Created clinic ${org.name}`, { adminUserId: String(admin._id), subscriptionId: String(sub._id) }); const emailNotificationSent = await sendAccountInvitation({ name: admin.name, email: admin.email, roles: admin.roles, organizationName: org.name, temporaryPassword: input.data.temporaryPassword }); res.status(201).json({ data: { clinic: org, administrator: { id: admin.id, name: admin.name, email: admin.email, status: admin.status }, emailNotificationSent } }); }
     catch (e) { await User.deleteMany({ organizationId: org._id }); await Subscription.deleteOne({ _id: sub._id }); await Organization.deleteOne({ _id: org._id }); throw e; }
   } catch (e) { if (isDuplicateKey(e)) return fail(res, 409, 'EMAIL_EXISTS', 'An account with this email already exists.'); next(e); }
 });
+
+platformRouter.post('/users/:id/resend-invitation', async (req, res, next) => {
+  try {
+    const user = await User.findOne({ _id: req.params.id, roles: { $nin: ['PLATFORM_ADMIN'] } }).select('+passwordHash');
+    if (!user) { fail(res, 404, 'USER_NOT_FOUND', 'Managed account not found.'); return; }
+    const organization = await Organization.findById(user.organizationId).select('name').lean();
+    if (!organization) { fail(res, 404, 'ORGANIZATION_NOT_FOUND', 'Account organization not found.'); return; }
+
+    const previousPasswordHash = user.passwordHash;
+    const previousMustChangePassword = user.mustChangePassword;
+    const temporaryPassword = randomBytes(24).toString('base64url');
+    user.passwordHash = await bcrypt.hash(temporaryPassword, 12);
+    user.mustChangePassword = true;
+    await user.save();
+
+    const emailNotificationSent = await sendAccountInvitation({
+      name: user.name,
+      email: user.email,
+      roles: user.roles,
+      organizationName: organization.name,
+      temporaryPassword,
+    });
+
+    if (!emailNotificationSent) {
+      user.passwordHash = previousPasswordHash;
+      user.mustChangePassword = previousMustChangePassword;
+      await user.save();
+      res.json({ data: { emailNotificationSent: false, message: 'The invitation was not sent. The account credentials were left unchanged.' } });
+      return;
+    }
+
+    await RefreshSession.updateMany({ userId: user._id, revokedAt: null }, { $set: { revokedAt: new Date(), revocationReason: 'PASSWORD_RESET' } }).catch(() => undefined);
+    await audit(actor(req), 'USER_INVITATION_RESENT', 'USER', String(user._id), `Reissued sign-in invitation for ${user.email}`).catch(() => undefined);
+    res.json({ data: { emailNotificationSent: true, message: 'A new temporary password and sign-in link were sent. The account will require a password change at first sign-in.' } });
+  } catch (error) { next(error); }
+});
+
 platformRouter.patch('/clinics/:id', async (req, res, next) => {
   const parsed = z.object({ name: z.string().trim().min(2).max(160).optional(), status: z.enum(['ACTIVE','SUSPENDED']).optional() }).refine(v => Object.keys(v).length > 0).safeParse(req.body);
   if (!parsed.success) return fail(res, 422, 'VALIDATION_ERROR', 'Provide a clinic name or status.');
@@ -80,7 +133,7 @@ platformRouter.get('/clinics/:id', async (req, res, next) => {
 platformRouter.get('/users', async (_req, res, next) => { try { const data = await User.find({ roles: { $in: ['CLINIC_ADMIN', ...apexRoles], $nin: ['PLATFORM_ADMIN'] } }).select('_id organizationId name email roles status mustChangePassword createdAt').populate({ path: 'organizationId', select: 'name type status' }).sort({ createdAt: -1 }).lean(); res.json({ data }); } catch (e) { next(e); } });
 platformRouter.post('/users', async (req, res, next) => {
   const input = userSchema.safeParse(req.body); if (!input.success) return fail(res, 422, 'VALIDATION_ERROR', 'Invalid user details or role.');
-  try { const org = await Organization.findById(input.data.organizationId).select('_id type status name').lean(); if (!org || org.status !== 'ACTIVE') return fail(res, 422, 'ORGANIZATION_INVALID', 'Choose an active organization.'); const isClinicRole = (clinicRoles as readonly string[]).includes(input.data.role); if ((isClinicRole && org.type !== 'CLINIC') || (!isClinicRole && org.type !== 'APEXCARE')) return fail(res, 422, 'ROLE_ORGANIZATION_MISMATCH', 'The selected role does not belong to this organization type.'); const user = await User.create({ ...input.data, email: input.data.email.toLowerCase(), passwordHash: await bcrypt.hash(input.data.temporaryPassword, 12), roles: [input.data.role], mustChangePassword: true }); if (input.data.role === 'CLINIC_ADMIN' && !await Organization.exists({ _id: org._id, adminUserId: { $exists: true } })) await Organization.updateOne({ _id: org._id }, { $set: { adminUserId: user._id } }); await audit(actor(req), 'USER_CREATED', 'USER', String(user._id), `Created ${input.data.role} for ${org.name}`, { organizationId: String(org._id), role: input.data.role }); res.status(201).json({ data: { _id: user.id, organizationId: String(user.organizationId), name: user.name, email: user.email, roles: user.roles, status: user.status, mustChangePassword: true } }); } catch (e) { if (isDuplicateKey(e)) return fail(res, 409, 'EMAIL_EXISTS', 'An account with this email already exists.'); next(e); }
+  try { const org = await Organization.findById(input.data.organizationId).select('_id type status name').lean(); if (!org || org.status !== 'ACTIVE') return fail(res, 422, 'ORGANIZATION_INVALID', 'Choose an active organization.'); const isClinicRole = (clinicRoles as readonly string[]).includes(input.data.role); if ((isClinicRole && org.type !== 'CLINIC') || (!isClinicRole && org.type !== 'APEXCARE')) return fail(res, 422, 'ROLE_ORGANIZATION_MISMATCH', 'The selected role does not belong to this organization type.'); const user = await User.create({ ...input.data, email: input.data.email.toLowerCase(), passwordHash: await bcrypt.hash(input.data.temporaryPassword, 12), roles: [input.data.role], mustChangePassword: true }); if (input.data.role === 'CLINIC_ADMIN' && !await Organization.exists({ _id: org._id, adminUserId: { $exists: true } })) await Organization.updateOne({ _id: org._id }, { $set: { adminUserId: user._id } }); await audit(actor(req), 'USER_CREATED', 'USER', String(user._id), `Created ${input.data.role} for ${org.name}`, { organizationId: String(org._id), role: input.data.role }); const emailNotificationSent = await sendAccountInvitation({ name: user.name, email: user.email, roles: user.roles, organizationName: org.name, temporaryPassword: input.data.temporaryPassword }); res.status(201).json({ data: { _id: user.id, organizationId: String(user.organizationId), name: user.name, email: user.email, roles: user.roles, status: user.status, mustChangePassword: true, emailNotificationSent } }); } catch (e) { if (isDuplicateKey(e)) return fail(res, 409, 'EMAIL_EXISTS', 'An account with this email already exists.'); next(e); }
 });
 platformRouter.patch('/users/:id', async (req, res, next) => {
   const input = z.object({ status: z.enum(['ACTIVE','SUSPENDED']).optional(), role: roleSchema.optional() }).refine(v => Object.keys(v).length > 0).safeParse(req.body); if (!input.success) return fail(res, 422, 'VALIDATION_ERROR', 'Provide a valid account status or role.');

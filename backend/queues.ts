@@ -61,6 +61,17 @@ export function hypertensionDraftGenerationJobId(input: { enrollmentId: string; 
   return `hypertension-draft-${input.enrollmentId}-${input.assessmentId}-${input.attempt}`;
 }
 
+export async function scheduleReviewCarePlanAmendment(input: { organizationId: string; patientId: string; clinicianId: string; opdVisitId: string; assessment: string; planAdjustment: string }): Promise<string> {
+  const job = await aiCarePlanQueue.add('generate-review-care-plan-amendment', input, {
+    jobId: `review-care-plan-amendment-${input.opdVisitId}`,
+    removeOnComplete: 1000,
+    removeOnFail: 5000,
+    attempts: 3,
+    backoff: { type: 'exponential', delay: 3000 },
+  });
+  return String(job.id);
+}
+
 export async function scheduleNutritionPlanReview(planId: string, dueAt: Date): Promise<void> {
   const delay = Math.max(0, dueAt.getTime() - Date.now());
   await apexcareOperationalQueue.add('nutrition-plan-review-due', { planId }, {

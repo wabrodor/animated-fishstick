@@ -1,7 +1,7 @@
 import { UnrecoverableError, Worker } from 'bullmq';
 import { redisConnection, scheduleCarePlanReviewSla } from '../queues.js';
-import { ApexCareEnrollment, ApexCareGeneralHistory, ApexCareReferral, CarePlanDraft, CareTask, ClinicalReviewCase, ClinicalReviewEvent, MedicationDraft, NutritionPlan, Patient, PrescriptionDocument } from '../models.js';
-import { generateHypertensionCarePlanDraft } from '../ai-care-plan.js';
+import { ApexCareEnrollment, ApexCareGeneralHistory, ApexCareReferral, CarePlanDraft, CareTask, ClinicalReviewCase, ClinicalReviewEvent, MedicationDraft, NutritionPlan, Patient, PrescriptionDocument, OpdVisit } from '../models.js';
+import { createHypertensionOpdAmendmentDraft, generateHypertensionCarePlanDraft } from '../ai-care-plan.js';
 import { analyzePrescriptionImage, verifySubmittedMedicationList } from '../prescription-analysis.js';
 import { openMedicationClinicalReview } from '../clinical-review.js';
 import { enqueueOutboxEvent } from '../outbox.js';
@@ -81,9 +81,9 @@ async function startWorkers() {
           return;
         }
 
-        const analysis = await analyzePrescriptionImage(document.storageKey, document.mimeType, document.storageProvider);
+        const analysis = await analyzePrescriptionImage(document.storageKey, document.mimeType, document.storageProvider ?? undefined);
         draft.rawText = analysis.rawText;
-        draft.medications = analysis.medications;
+        draft.set('medications', analysis.medications);
         draft.status = 'VERIFICATION_REQUIRED';
         draft.clinicalReviewRequired = true;
         draft.clinicalReviewReason = analysis.clinicalReviewRequired
@@ -94,7 +94,7 @@ async function startWorkers() {
         document.analysisStatus = analysis.status === 'COMPLETED' ? 'COMPLETED' : 'FAILED';
         document.status = analysis.status === 'COMPLETED' ? 'VERIFICATION_REQUIRED' : 'NEEDS_CLINICAL_REVIEW';
         document.clinicalReviewReason = draft.clinicalReviewReason;
-        document.ocrLines = analysis.ocrLines ?? [];
+        document.set('ocrLines', analysis.ocrLines ?? []);
         document.ocrFullText = analysis.rawText;
         document.ocrWarningCode = analysis.ocrWarningCode;
         document.ocrEngine = analysis.status === 'UNAVAILABLE' ? undefined : 'PADDLEOCR';
@@ -114,8 +114,8 @@ async function startWorkers() {
             eventKey: `prescription-ocr-completed:${document._id}`,
             eventType: 'PRESCRIPTION_OCR_COMPLETED',
             aggregateType: 'PrescriptionDocument',
-            aggregateId: document._id,
-            payload: { patientId: String(document.patientId), patientName: `${analyzedPatient.name.first} ${analyzedPatient.name.last ?? ''}`.trim(), prescriptionDocumentId: String(document._id), clinicianId: String(analyzedPatient.assignedClinicianId), clinicalReviewRequired: draft.clinicalReviewRequired },
+            aggregateId: String(document._id),
+            payload: { patientId: String(document.patientId), patientName: `${analyzedPatient.name?.first ?? 'Patient'} ${analyzedPatient.name?.last ?? ''}`.trim(), prescriptionDocumentId: String(document._id), clinicianId: String(analyzedPatient.assignedClinicianId), clinicalReviewRequired: draft.clinicalReviewRequired },
           });
         }
         if (analysis.status === 'COMPLETED' || draft.clinicalReviewRequired) {
@@ -146,16 +146,16 @@ async function startWorkers() {
           document.mimeType,
           draft.medications.map((medication) => ({
             name: medication.name,
-            strength: medication.strength,
-            dose: medication.dose,
-            route: medication.route,
-            frequency: medication.frequency,
-            duration: medication.duration,
-            instructions: medication.instructions,
-            confidence: medication.confidence,
-            sourceText: medication.sourceText,
+            strength: medication.strength ?? undefined,
+            dose: medication.dose ?? undefined,
+            route: medication.route ?? undefined,
+            frequency: medication.frequency ?? undefined,
+            duration: medication.duration ?? undefined,
+            instructions: medication.instructions ?? undefined,
+            confidence: medication.confidence ?? undefined,
+            sourceText: medication.sourceText ?? undefined,
           })),
-          document.storageProvider,
+          document.storageProvider ?? undefined,
         );
 
         draft.clinicalReviewRequired = verification.clinicalReviewRequired || verification.status !== 'COMPLETED';
@@ -175,6 +175,15 @@ async function startWorkers() {
         document.verifiedByUserId = draft.status === 'VERIFIED' ? draft.staffSubmittedByUserId : undefined;
         document.verifiedAt = draft.status === 'VERIFIED' ? new Date() : undefined;
         await document.save();
+        if (document.opdVisitId) {
+          const linkedVisit = await OpdVisit.findOne({ _id: document.opdVisitId, patientId: document.patientId, organizationId: document.clinicOrganizationId }).select('planUpdateDraftId').lean();
+          if (linkedVisit?.planUpdateDraftId) {
+            await CarePlanDraft.updateOne(
+              { _id: linkedVisit.planUpdateDraftId, organizationId: document.clinicOrganizationId, patientId: document.patientId, sourceOpdVisitId: document.opdVisitId, status: 'CLINICIAN_REVIEW' },
+              { $set: { 'inputSnapshot.latestPrescriptionDocumentId': String(document._id), 'inputSnapshot.latestPrescriptionStatus': document.status === 'VERIFIED' ? 'VERIFIED' : 'NEEDS_CLINICAL_REVIEW', 'inputSnapshot.verifiedPrescriptionMedications': document.status === 'VERIFIED' ? draft.medications.map((medication) => ({ name: medication.name, strength: medication.strength, dose: medication.dose, route: medication.route, frequency: medication.frequency, duration: medication.duration })) : [] } },
+            );
+          }
+        }
         if (draft.clinicalReviewRequired) {
           const patient = await Patient.findOne({ _id: document.patientId, organizationId: document.clinicOrganizationId, status: 'ACTIVE' }).select('assignedClinicianId').lean();
           if (patient?.assignedClinicianId) {
@@ -225,8 +234,8 @@ async function startWorkers() {
             eventKey: `prescription-ocr-completed:${document._id}:failed`,
             eventType: 'PRESCRIPTION_OCR_COMPLETED',
             aggregateType: 'PrescriptionDocument',
-            aggregateId: document._id,
-            payload: { patientId: String(document.patientId), patientName: `${failedPatient.name.first} ${failedPatient.name.last ?? ''}`.trim(), prescriptionDocumentId: String(document._id), clinicianId: String(failedPatient.assignedClinicianId), clinicalReviewRequired: true },
+            aggregateId: String(document._id),
+            payload: { patientId: String(document.patientId), patientName: `${failedPatient.name?.first ?? 'Patient'} ${failedPatient.name?.last ?? ''}`.trim(), prescriptionDocumentId: String(document._id), clinicianId: String(failedPatient.assignedClinicianId), clinicalReviewRequired: true },
           });
         }
         const patient = await Patient.findOne({ _id: document.patientId, organizationId: document.clinicOrganizationId, status: 'ACTIVE' }).select('assignedClinicianId').lean();
@@ -406,6 +415,26 @@ async function startWorkers() {
   const aiWorker = new Worker(
     'apexcare-ai-care-plans',
     async (job) => {
+      if (job.name === 'generate-review-care-plan-amendment') {
+        const input = job.data as { organizationId: string; patientId: string; clinicianId: string; opdVisitId: string; assessment: string; planAdjustment: string };
+        const visit = await OpdVisit.findOne({ _id: input.opdVisitId, organizationId: input.organizationId, patientId: input.patientId, clinicianId: input.clinicianId }).select('_id planUpdateDraftId carePlanGenerationStatus').lean();
+        if (!visit) throw new UnrecoverableError('The patient review encounter is no longer available.');
+        if (visit.planUpdateDraftId) {
+          await OpdVisit.updateOne({ _id: visit._id, organizationId: input.organizationId }, { $set: { carePlanGenerationStatus: 'COMPLETED', carePlanGenerationError: null } });
+          return;
+        }
+        await OpdVisit.updateOne({ _id: visit._id, organizationId: input.organizationId }, { $set: { carePlanGenerationStatus: 'PROCESSING', carePlanGenerationError: null } });
+        const result = await createHypertensionOpdAmendmentDraft({ organizationId: input.organizationId, patientId: input.patientId, clinicianId: input.clinicianId, opdVisitId: input.opdVisitId, assessment: input.assessment, planAdjustment: input.planAdjustment });
+        if ('error' in result) throw new UnrecoverableError(`Care-plan amendment generation failed: ${result.error}`);
+        const updated = await OpdVisit.updateOne({ _id: visit._id, organizationId: input.organizationId, planUpdateDraftId: { $exists: false } }, { $set: { planUpdateDraftId: result._id, carePlanGenerationStatus: 'COMPLETED', carePlanGenerationError: null } });
+        if (updated.modifiedCount === 0) {
+          const current = await OpdVisit.findOne({ _id: visit._id, organizationId: input.organizationId }).select('planUpdateDraftId').lean();
+          if (!current?.planUpdateDraftId) throw new Error('Generated care-plan amendment could not be linked to the encounter.');
+          await OpdVisit.updateOne({ _id: visit._id, organizationId: input.organizationId }, { $set: { carePlanGenerationStatus: 'COMPLETED', carePlanGenerationError: null } });
+        }
+        await enqueueOutboxEvent({ organizationId: input.organizationId, eventKey: `review-care-plan-draft-ready:${result._id}`, eventType: 'CARE_PLAN_DRAFT_READY', aggregateType: 'CarePlanDraft', aggregateId: String(result._id), payload: { patientId: input.patientId, patientName: 'Patient', recipientUserId: input.clinicianId, href: `/patients/${input.patientId}/care-plan-drafts` } });
+        return;
+      }
       if (job.name !== 'generate-hypertension-draft') return;
 
       const {
@@ -504,7 +533,7 @@ async function startWorkers() {
         eventType: 'CARE_PLAN_DRAFT_READY',
         aggregateType: 'CarePlanDraft',
         aggregateId: String(result._id),
-        payload: { patientId, patientName: `${patient.name.first} ${patient.name.last || ''}`.trim(), recipientUserId: clinicianId, href: `/patients/${patientId}/care-plan-drafts` },
+        payload: { patientId, patientName: `${patient.name?.first ?? 'Patient'} ${patient.name?.last || ''}`.trim(), recipientUserId: clinicianId, href: `/patients/${patientId}/care-plan-drafts` },
       });
 
       await Patient.updateOne(
@@ -525,6 +554,12 @@ async function startWorkers() {
   aiWorker.on('failed', async (job, error) => {
     console.error(`AI care-plan job failed: ${job?.id}`, error);
     if (!job) return;
+    if (job.name === 'generate-review-care-plan-amendment') {
+      if (!(error instanceof UnrecoverableError) && job.attemptsMade < (job.opts.attempts ?? 1)) return;
+      const input = job.data as { organizationId?: string; patientId?: string; opdVisitId?: string };
+      if (input.organizationId && input.patientId && input.opdVisitId) await OpdVisit.updateOne({ _id: input.opdVisitId, organizationId: input.organizationId, patientId: input.patientId, carePlanGenerationStatus: { $in: ['QUEUED', 'PROCESSING'] } }, { $set: { carePlanGenerationStatus: 'FAILED', carePlanGenerationError: 'Care-plan generation needs clinician review.' } });
+      return;
+    }
     if (job.name !== 'generate-hypertension-draft') return;
     if (!(error instanceof UnrecoverableError) && job.attemptsMade < (job.opts.attempts ?? 1)) return;
     const data = job.data as { enrollmentId?: string; assessmentId?: string; attempt?: number; patientId?: string; clinicOrganizationId?: string; apexcareOrganizationId?: string };

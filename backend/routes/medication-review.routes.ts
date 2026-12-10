@@ -42,8 +42,8 @@ protectedRouter.post('/patients/:patientId/prescription-documents/:documentId/me
     if (document.analysisStatus === 'FAILED') { res.status(409).json({ error: { code: 'PRESCRIPTION_ANALYSIS_FAILED', message: 'Prescription analysis failed. This prescription requires clinical review before medication submission.' } }); return; }
     if (draft.status === 'VERIFIED' || draft.status === 'VERIFYING') { res.status(409).json({ error: { code: 'MEDICATION_DRAFT_ALREADY_SUBMITTED', message: 'This medication draft has already been submitted or is currently being verified.' } }); return; }
     const medications: MedicationCandidate[] = input.medications.map((item) => ({ ...item }));
-    draft.medications = medications;
-    draft.staffSubmittedByUserId = auth.userId;
+    draft.set('medications', medications);
+    draft.set('staffSubmittedByUserId', auth.userId);
     draft.staffSubmittedAt = new Date();
     draft.clinicalReviewRequired = false;
     draft.clinicalReviewReason = undefined;
@@ -248,6 +248,16 @@ protectedRouter.post('/patients/:patientId/prescription-documents/:documentId/me
       });
       created.push({ recordId: String(record._id), medicationName: medication.name });
     }
+    if (document.opdVisitId) {
+      const linkedVisit = await OpdVisit.findOne({ _id: document.opdVisitId, patientId, organizationId: auth.organizationId }).select('planUpdateDraftId').lean();
+      if (linkedVisit?.planUpdateDraftId) {
+        const verifiedMedications = await MedicationRecord.find({ prescriptionDocumentId: document._id, patientId, clinicOrganizationId: auth.organizationId, status: 'ACTIVE' }).select('name strength dose route frequency duration').lean();
+        await CarePlanDraft.updateOne(
+          { _id: linkedVisit.planUpdateDraftId, organizationId: auth.organizationId, patientId, sourceOpdVisitId: document.opdVisitId, status: 'CLINICIAN_REVIEW' },
+          { $set: { 'inputSnapshot.latestPrescriptionDocumentId': String(document._id), 'inputSnapshot.latestPrescriptionStatus': 'VERIFIED', 'inputSnapshot.verifiedPrescriptionMedications': verifiedMedications } },
+        );
+      }
+    }
     res.status(201).json({ data: { medicationRecords: created, sourceDraftId: String(draft._id) } });
   } catch (error) { next(error); }
 });
@@ -296,7 +306,7 @@ protectedRouter.post('/patients/:patientId/prescription-documents/:documentId/me
     const document = await PrescriptionDocument.findOne({ _id: documentId, patientId, clinicOrganizationId: auth.organizationId }).select('_id apexcareOrganizationId status').lean();
     if (!document) { res.status(404).json({ error: { code: 'PRESCRIPTION_DOCUMENT_NOT_FOUND', message: 'Prescription document not found.' } }); return; }
     if (document.status === 'NEEDS_CLINICAL_REVIEW') { res.status(409).json({ error: { code: 'PRESCRIPTION_REQUIRES_CLINICAL_REVIEW', message: 'This prescription document requires clinical review before medication extraction can proceed.' } }); return; }
-    if (!input.medications.length && !input.rawText) { res.status(422).json({ error: { code: 'MEDICATION_DRAFT_EMPTY', message: 'Provide extracted prescription text or at least one medication candidate.' } }); return; }
+    if (!input.medications?.length && !input.rawText) { res.status(422).json({ error: { code: 'MEDICATION_DRAFT_EMPTY', message: 'Provide extracted prescription text or at least one medication candidate.' } }); return; }
     const draft = await MedicationDraft.create({
       patientId,
       clinicOrganizationId: auth.organizationId,

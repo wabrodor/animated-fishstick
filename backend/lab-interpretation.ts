@@ -42,7 +42,7 @@ function stringField(value: unknown, field: string, max = 5000): string {
 
 function stringArray(value: unknown, field: string): string[] {
   if (!Array.isArray(value)) throw new Error(`LAB_AI_INVALID_${field.toUpperCase()}`);
-  return value.filter((item): item is string => typeof item === 'string' && item.trim()).map((item) => item.trim().slice(0, 500)).slice(0, 20);
+  return value.filter((item): item is string => typeof item === 'string' && Boolean(item.trim())).map((item) => item.trim().slice(0, 500)).slice(0, 20);
 }
 
 function numberField(value: unknown): number {
@@ -132,7 +132,13 @@ export async function processLabInterpretation(documentId: string, context?: { o
   try {
     const patient = await Patient.findOne({ _id: document.patientId, organizationId: document.clinicOrganizationId, status: 'ACTIVE' }).select('preferredLanguage labAiProcessingConsent.status').lean();
     if (!patient) throw new Error('LAB_INTERPRETATION_PATIENT_NOT_FOUND');
-    if (!providerOverride && patient.labAiProcessingConsent?.status !== 'GRANTED') throw new Error('LAB_AI_PATIENT_CONSENT_REQUIRED');
+    if (!providerOverride && patient.labAiProcessingConsent?.status !== 'GRANTED') {
+      await LabDocument.updateOne(
+        { _id: document._id, interpretationStatus: 'PROCESSING' },
+        { $set: { interpretationStatus: 'FAILED', interpretationError: 'LAB_AI_PATIENT_CONSENT_REQUIRED', safeLastErrorCode: 'LAB_AI_PATIENT_CONSENT_REQUIRED' }, $unset: { interpretationStartedAt: 1 } },
+      );
+      return { processed: false, deferred: 'LAB_AI_PATIENT_CONSENT_REQUIRED' };
+    }
 
     const results = await LabResult.find({ organizationId: document.clinicOrganizationId, patientId: document.patientId, labDocumentId: document._id })
       .sort({ normalizedTestName: 1, createdAt: 1 }).lean();
@@ -151,8 +157,8 @@ export async function processLabInterpretation(documentId: string, context?: { o
       results: results.map((result) => ({
         testName: result.testName,
         valueText: result.valueText,
-        unit: result.unit,
-        referenceRangeText: result.referenceRangeText,
+        unit: result.unit ?? undefined,
+        referenceRangeText: result.referenceRangeText ?? undefined,
         abnormalFlag: result.abnormalFlag,
       })),
     });

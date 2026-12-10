@@ -1,6 +1,10 @@
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('../medical-document-ocr.js', () => ({
+  runMedicalDocumentOcr: vi.fn().mockResolvedValue({ status: 'UNAVAILABLE', warningCode: 'PADDLEOCR_NOT_CONFIGURED' }),
+}));
 import { ApexCareEnrollment, LabDocument, LabResult, Organization, OutboxEvent, Patient, User } from '../models.js';
 import { createLabDocument } from '../lab-document.js';
 import { processLabDocumentExtraction } from '../lab-pdf-extraction.js';
@@ -65,7 +69,8 @@ describe('Phase 3D.3 structured laboratory results', () => {
   it('does not create results for unrelated prose', async () => {
     const created = await createLabDocument({ clinicOrganizationId: String(organizationId), apexcareOrganizationId: String(apexcareOrganizationId), patientId: String(patientId), uploadedByUserId: String(userId), fileName: 'prose.pdf', idempotencyKey: 'd3-2', buffer: pdfWithText('Patient attended clinic today and reports feeling well.') });
     await processLabDocumentExtraction(String(created.document._id));
-    await expect(processLabResultStructuring(String(created.document._id))).rejects.toThrow('LAB_NO_STRUCTURED_RESULTS');
+    const outcome = await processLabResultStructuring(String(created.document._id));
+    expect(outcome).toMatchObject({ processed: true, partial: true, requiresManualReview: true, resultCount: 0 });
     expect(await LabResult.countDocuments({ labDocumentId: created.document._id })).toBe(0);
     const document = await LabDocument.findById(created.document._id).lean();
     expect(document?.structuringStatus).toBe('FAILED');

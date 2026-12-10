@@ -49,7 +49,7 @@ export async function ensureCarePlanExecution(
 
   const protocol = await resolveCareProtocol(
     plan.condition as ChronicCondition,
-    existingExecution?.protocolVersion,
+    existingExecution?.protocolVersion ?? undefined,
   );
 
   let execution;

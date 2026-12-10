@@ -1,4 +1,4 @@
-import { CarePlan, CarePlanExecution, CarePlanMilestone, Patient, PatientReview, PatientReviewSummary, VitalRecord } from './models.js';
+import { CarePlan, CarePlanExecution, CarePlanMilestone, LabResult, MedicationRecord, Patient, PatientReview, PatientReviewSummary, VitalRecord } from './models.js';
 import { env } from './config.js';
 
 export type PatientReviewSummaryResult = {
@@ -26,11 +26,12 @@ async function callReviewSummaryAi(input: Record<string, unknown>): Promise<Gene
     body: JSON.stringify({
       model: env.AI_MODEL,
       temperature: 0.1,
+      max_completion_tokens: 1200,
       response_format: { type: 'json_object' },
       messages: [
         {
           role: 'system',
-          content: 'You are a clinical documentation assistant for chronic-care follow-up. Use only the supplied structured facts. Produce JSON with clinicianSummary, patientSummary, suggestedActions, and clinicianReviewRequired. clinicianSummary is concise clinical documentation for the treating clinician. patientSummary must be understandable to a patient and written in the supplied preferred language. Do not diagnose, prescribe, change medication, invent facts, or claim that a suggested action was ordered. Suggested actions are questions or follow-up considerations for the clinician/staff. The clinician remains the final authority.',
+          content: 'You are a clinical documentation assistant for chronic-care follow-up. Use only supplied minimized, de-identified structured facts. Keep output concise. Produce JSON with clinicianSummary, patientSummary, suggestedActions, and clinicianReviewRequired. clinicianSummary is a compact snapshot for the treating clinician. patientSummary must be understandable to a patient and written in the supplied language. Do not diagnose, prescribe, change medication, invent facts, or claim that a suggested action was ordered. Suggested actions are questions or follow-up considerations for the clinician/staff. The clinician remains the final authority.',
         },
         { role: 'user', content: JSON.stringify(input) },
       ],
@@ -67,34 +68,39 @@ async function buildReviewSummaryInput(organizationId: string, patientId: string
     CarePlanMilestone.findOne({ _id: review.milestoneId, organizationId, patientId, executionId: review.executionId }).lean(),
   ]);
   if (!patient || !execution || !milestone) return null;
-  const plan = await CarePlan.findOne({ _id: execution.carePlanId, organizationId, patientId }).lean();
+  const [plan, medications, labs] = await Promise.all([
+    CarePlan.findOne({ _id: execution.carePlanId, organizationId, patientId }).select('condition goals').lean(),
+    MedicationRecord.find({ clinicOrganizationId: organizationId, patientId, status: 'ACTIVE' }).select('name strength dose route frequency').limit(12).lean(),
+    LabResult.find({ organizationId, patientId, reviewStatus: { $ne: 'SUPERSEDED' } }).sort({ createdAt: -1 }).select('normalizedTestName valueText unit abnormalFlag reviewStatus').limit(12).lean(),
+  ]);
   const vitals = review.vitalsRecordId
     ? await VitalRecord.findOne({ _id: review.vitalsRecordId, organizationId, patientId }).lean()
     : null;
+  const safeAnswerValues = new Set(['yes', 'no', 'not sure', 'unknown', 'declined', 'daily', '2–3 times a week', 'occasionally', 'not checking', '1–2 doses', 'several doses']);
   return {
-    patient: { preferredLanguage: patient.preferredLanguage || 'en', condition: execution.condition },
-    review: {
-      id: String(review._id),
-      dueAt: review.dueAt.toISOString(),
-      status: review.status,
-      answers: review.answers,
-      notes: review.notes || null,
-      adherenceSnapshot: review.adherenceSnapshot || null,
-      vitals: vitals ? {
-        recordedAt: vitals.recordedAt.toISOString(),
-        bloodPressure: vitals.bloodPressure || null,
-        bloodSugar: vitals.bloodSugar || null,
-        weightKg: vitals.weightKg ?? null,
-        symptoms: vitals.symptoms || [],
-      } : null,
-    },
-    carePlan: plan ? {
-      condition: plan.condition,
-      goals: plan.goals || [],
-    } : null,
-    milestone: { day: milestone.day, key: milestone.key },
     executionId: String(execution._id),
     milestoneId: String(milestone._id),
+    prompt: {
+    language: (patient.preferredLanguage || 'en').replace(/[^a-zA-Z-]/g, '').slice(0, 12) || 'en',
+    condition: execution.condition,
+    reviewDay: milestone.day,
+    // Exclude free text, names, dates, record IDs, contact data and coordinator notes.
+    answers: (review.answers || []).slice(0, 20).map((answer) => ({
+      topic: answer.topic,
+      answered: Boolean(answer.answer?.trim()),
+      ...(answer.answer && safeAnswerValues.has(answer.answer.trim().toLowerCase()) ? { selectedResponse: answer.answer.trim() } : {}),
+    })),
+    vitals: vitals ? {
+      ...(vitals.bloodPressure ? { bloodPressure: { systolic: vitals.bloodPressure.systolic, diastolic: vitals.bloodPressure.diastolic } } : {}),
+      ...(vitals.bloodSugar ? { bloodSugar: { type: vitals.bloodSugar.type, unit: vitals.bloodSugar.unit, value: vitals.bloodSugar.value } } : {}),
+      ...(vitals.weightKg != null ? { weightKg: vitals.weightKg } : {}),
+      symptomCount: vitals.symptoms?.length || 0,
+    } : null,
+    activeMedications: medications.map((item) => ({ name: item.name, ...(item.strength ? { strength: item.strength } : {}), ...(item.dose ? { dose: item.dose } : {}), ...(item.route ? { route: item.route } : {}), ...(item.frequency ? { frequency: item.frequency } : {}) })),
+    recentLabResults: labs.map((item) => ({ test: item.normalizedTestName.replace(/[^A-Z0-9 _-]/gi, '').slice(0, 80), value: item.valueText.replace(/[^A-Za-z0-9 .,+-]/g, '').slice(0, 40), ...(item.unit ? { unit: item.unit.replace(/[^A-Za-z0-9/%.-]/g, '').slice(0, 20) } : {}), flag: item.abnormalFlag, verified: item.reviewStatus === 'VERIFIED' })),
+    carePlanGoalCount: plan?.goals?.length || 0,
+    hasActivePlan: Boolean(plan),
+    },
   };
 }
 
@@ -120,7 +126,7 @@ export async function generatePatientReviewSummary(input: {
   if (existing?.status === 'FAILED') {
     claimed = await PatientReviewSummary.findOneAndUpdate(
       { _id: existing._id, organizationId: input.organizationId, status: 'FAILED' },
-      { $set: { status: 'GENERATING', generationStartedAt: now, lastError: undefined, patientId: input.patientId, reviewId: input.reviewId, executionId: source.review.id ? source.review.id : undefined, milestoneId: undefined, language: source.patient.preferredLanguage }, $inc: { attempts: 1 } },
+      { $set: { status: 'GENERATING', generationStartedAt: now, lastError: undefined, patientId: input.patientId, reviewId: input.reviewId, executionId: source.executionId, milestoneId: source.milestoneId, language: source.prompt.language }, $inc: { attempts: 1 } },
       { new: true },
     ).lean();
   } else {
@@ -133,7 +139,7 @@ export async function generatePatientReviewSummary(input: {
         milestoneId: source.milestoneId,
         summaryKey: key,
         version,
-        language: source.patient.preferredLanguage,
+        language: source.prompt.language,
         status: 'GENERATING',
         generationStartedAt: now,
         attempts: 1,
@@ -147,7 +153,7 @@ export async function generatePatientReviewSummary(input: {
   if (!claimed) return null;
 
   try {
-    const generated = await callReviewSummaryAi(source);
+    const generated = await callReviewSummaryAi(source.prompt);
     if (!generated) {
       const failed = await PatientReviewSummary.findOneAndUpdate({ _id: claimed._id, organizationId: input.organizationId, status: 'GENERATING' }, { $set: { status: 'FAILED', lastError: 'AI is not configured or enabled.' } }, { new: true }).lean();
       return failed ? { summary: failed as unknown as Record<string, unknown>, idempotent: false } : null;

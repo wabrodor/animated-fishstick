@@ -110,6 +110,8 @@ export type VitalRecord = {
 export type OpdVisit = {
   _id: string;
   appointmentId?: string;
+  patientReviewId?: string;
+  coordinatorIntakeAnswers?: Array<{ questionId: string; topic: string; question: string; answer?: string }>;
   visitAt: string;
   status?: 'OPEN' | 'COMPLETED' | 'PLAN_UPDATE_REQUESTED';
   reason?: string;
@@ -121,7 +123,12 @@ export type OpdVisit = {
   vitalsRecordId?: string;
   prescriptionDocumentId?: string;
   planUpdateDraftId?: string;
+  carePlanGenerationStatus?: 'NOT_REQUIRED' | 'QUEUED' | 'PROCESSING' | 'COMPLETED' | 'FAILED';
+  carePlanGenerationError?: string;
+  medicationChanged?: boolean;
   notes?: string;
+  orderedInvestigations?: string[];
+  otherInvestigation?: string;
   triageOverrideLevel?: string;
   triageAcknowledgedAt?: string;
   triageEvaluations?: Array<{ protocolId: string; protocolVersion: string; triageLevel: string; reasonCodes: string[]; pathwayStatus: string; measurementQuality: string; meanSystolic?: number; meanDiastolic?: number; requiresImmediateAcknowledgement: boolean; assignedQueue: string }>;
@@ -152,6 +159,19 @@ export type CoordinatorReview = {
   executionId: string;
   milestoneId: string;
   reviewKey: string;
+  opdVisitId?: string;
+  appointmentId?: string;
+  appointmentStartsAt?: string;
+  appointmentStatus?: Appointment['status'];
+  opdVisitStatus?: 'OPEN' | 'COMPLETED' | 'PLAN_UPDATE_REQUESTED';
+  opdVisitOutcome?: 'NO_PLAN_CHANGE' | 'PLAN_UPDATE_REQUIRED';
+  medicationChanged?: boolean;
+  opdAssessment?: string;
+  orderedInvestigations?: string[];
+  otherInvestigation?: string;
+  prescriptionDocumentId?: string;
+  planUpdateDraftId?: string;
+  carePlanGenerationStatus?: 'NOT_REQUIRED' | 'QUEUED' | 'PROCESSING' | 'COMPLETED' | 'FAILED';
   status: 'OPEN' | 'IN_PROGRESS' | 'COMPLETED' | 'SKIPPED' | 'CANCELLED';
   dueAt: string;
   startedAt?: string;
@@ -159,13 +179,27 @@ export type CoordinatorReview = {
   contactStatus: 'NOT_CONTACTED' | 'CONTACTED' | 'UNANSWERED' | 'MESSAGE_QUEUED';
   lastContactedAt?: string;
   contactNotes?: string;
+  whatsappReplyDeadlineAt?: string;
+  whatsappReplyReceivedAt?: string;
+  whatsappReplyAppointmentAt?: string;
+  whatsappCallRequired?: boolean;
+  reviewType?: 'CLINIC_REVIEW' | 'LAB_ONLY';
+  coordinatorIntakeAt?: string;
+  clinicianHandoffAt?: string;
+  labDocumentId?: string;
+  vitalsRecordId?: string;
+  labOrderId?: string;
+  workflowStage?: 'CONTACT' | 'APPOINTMENT' | 'INTAKE' | 'CLINICIAN_OPD' | 'LAB_FOLLOWUP' | 'CLINICIAN_LAB_REVIEW' | 'FINAL_HANDOFF' | 'COMPLETED';
+  vitals?: { bloodPressure?: { systolic: number; diastolic: number }; weightKg?: number; bloodSugar?: { value: number; unit: string } };
   priority: 'HIGH' | 'MEDIUM' | 'LOW';
   daysOverdue: number;
   questions: Array<{
     questionId: string;
     topic: string;
     question: string;
+    answer?: string;
   }>;
+  answers?: PatientReviewAnswer[];
   milestone: {
     key: string;
     day: number;
@@ -312,6 +346,7 @@ export type LabDocument = {
   status?: string;
   extractionStatus?: string;
   structuringStatus?: string;
+  structuringError?: string;
   interpretationStatus?: string;
   processingStage?: string;
   processingVersion?: number;
@@ -370,6 +405,7 @@ export type Appointment = {
   reason?: string;
   status: 'SCHEDULED' | 'NEEDS_RESCHEDULE' | 'COMPLETED' | 'CANCELLED' | 'NO_SHOW';
   source?: 'MANUAL' | 'CARE_PLAN';
+  patientReviewId?: string;
   rescheduleNote?: string;
   createdAt?: string;
 };

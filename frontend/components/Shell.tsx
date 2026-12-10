@@ -14,6 +14,8 @@ import {
   ShieldCheck,
   HeartHandshake,
   WalletCards,
+  FlaskConical,
+  Stethoscope,
 } from 'lucide-react';
 import { me } from '@/lib/api';
 import { logoutSession } from '@/lib/auth-session';
@@ -46,6 +48,7 @@ function linksForRole(roles: Role[]) {
       ['/dashboard', 'Clinical home', LayoutDashboard],
       ['/patients/new', 'Add patient', UserPlus],
       ['/clinical-inbox', 'Clinical inbox', Activity],
+      ['/opd', 'OPD encounters', Stethoscope],
       ['/patients', 'Patients', Users],
     ] as const;
   }
@@ -55,6 +58,7 @@ function linksForRole(roles: Role[]) {
       ['/dashboard', 'Today', LayoutDashboard],
       ['/care-queue', 'Care queue', ClipboardList],
       ['/reviews', 'Reviews', HeartHandshake],
+      ['/lab-followups', 'Lab follow-ups', FlaskConical],
       ['/enrollment', 'Enrollments', UserPlus],
       ['/patients', 'Patients', Users],
     ] as const;

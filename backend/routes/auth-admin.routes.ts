@@ -11,6 +11,7 @@ import { enqueueOutboxEvent } from '../outbox.js';
 import { listNotifications, markAllNotificationsRead, markNotificationRead } from '../notifications.js';
 import { scheduleApexCareReferralEscalation, scheduleCarePlanReviewSla, scheduleCareTaskReminder, scheduleCoordinatorCallSla, scheduleHypertensionDraftGeneration, schedulePrescriptionAnalysis, schedulePrescriptionVerification } from '../queues.js';
 import { buildHypertensionProgressSummary } from '../ai.js';
+import { sendAccountInvitation, sendLoginNotification, sendRegistrationConfirmation } from '../email.js';
 import { generateHypertensionVisitAssist } from '../visit-assist.js';
 import { approveHypertensionCarePlanDraft, approveHypertensionCarePlanDraftAsApexCare, generateHypertensionCarePlanDraft } from '../ai-care-plan.js';
 import { type MedicationCandidate } from '../prescription-analysis.js';
@@ -52,6 +53,12 @@ protectedRouter.post('/clinic-team', requireRoles('CLINIC_ADMIN'), async (req: R
       roles: [input.role],
       mustChangePassword: true,
     });
+    const emailNotificationSent = await sendAccountInvitation({
+      name: user.name,
+      email: user.email,
+      roles: user.roles,
+      temporaryPassword: input.temporaryPassword,
+    });
     res.status(201).json({
       data: {
         id: user.id,
@@ -60,6 +67,7 @@ protectedRouter.post('/clinic-team', requireRoles('CLINIC_ADMIN'), async (req: R
         roles: user.roles,
         status: user.status,
         mustChangePassword: true,
+        emailNotificationSent,
       },
     });
   } catch (error) {
@@ -109,10 +117,11 @@ publicRouter.post('/auth/register-organization', async (req: Request, res: Respo
       organization.adminUserId = admin._id;
       organization.subscriptionId = subscription._id;
       await organization.save();
+      const emailNotificationSent = await sendRegistrationConfirmation({ name: admin.name, email: admin.email, roles: admin.roles, organizationName: organization.name });
       const token = issueAccessToken({ userId: String(admin._id), organizationId: String(organization._id), roles: ['CLINIC_ADMIN'] });
       const refresh = await createRefreshSession(admin);
       setRefreshCookie(res, refresh.rawToken, refresh.session.expiresAt);
-      res.status(201).json({ data: { organization: { id: organization.id, name: organization.name }, user: { id: admin.id, name: admin.name, email: admin.email, roles: admin.roles }, accessToken: token } });
+      res.status(201).json({ data: { organization: { id: organization.id, name: organization.name }, user: { id: admin.id, name: admin.name, email: admin.email, roles: admin.roles }, accessToken: token, emailNotificationSent } });
     } catch (error) {
       await User.deleteMany({ organizationId: organization._id });
       await Subscription.deleteOne({ _id: subscription._id });
@@ -141,6 +150,7 @@ publicRouter.post('/auth/login', async (req: Request, res: Response, next) => {
     const token = issueAccessToken({ userId: user.id, organizationId: String(user.organizationId), roles: user.roles as Role[] });
     const refresh = await createRefreshSession(user);
     setRefreshCookie(res, refresh.rawToken, refresh.session.expiresAt);
+    void sendLoginNotification({ name: user.name, email: user.email, roles: user.roles, loggedInAt: new Date() }).catch(() => undefined);
     res.json({ data: { accessToken: token, user: { id: user.id, name: user.name, email: user.email, roles: user.roles, mustChangePassword: user.mustChangePassword } } });
   } catch (error) { next(error); }
 });

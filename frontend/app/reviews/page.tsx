@@ -1,17 +1,24 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
-import { ArrowRight, Check, CheckCircle2, ChevronLeft, ClipboardCheck, HeartPulse, LoaderCircle, MessageSquareText, Phone, RefreshCw, ShieldCheck, UserRoundX } from 'lucide-react';
+import Link from 'next/link';
+import { ArrowRight, CalendarDays, Check, CheckCircle2, ChevronLeft, ClipboardCheck, FlaskConical, HeartPulse, LoaderCircle, MessageSquareText, Phone, RefreshCw, ShieldCheck, Stethoscope, UserRoundX } from 'lucide-react';
 import { Gate, RoleGate, Shell } from '@/components/Shell';
-import { completeCoordinatorReview, coordinatorReviews, recordCoordinatorVitals, sendCoordinatorReviewMessage, updateCoordinatorReviewContact, visitAssist } from '@/lib/api';
-import type { CoordinatorReview, PatientReviewAnswer, VisitAssist } from '@/types/api';
+import { bookPatientAppointment, completeCoordinatorReview, coordinatorReviews, markCoordinatorReviewWhatsappSent, recordCoordinatorReviewWhatsappReply, saveCoordinatorReviewIntake, sendCoordinatorReviewMessage, updateCoordinatorReviewContact, uploadLabDocument, visitAssist } from '@/lib/api';
+import type { CoordinatorReview, VisitAssist } from '@/types/api';
 
 function formatDate(value: string) { return new Date(value).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }); }
+function toLocalDateTime(value?: string) { if (!value) return ''; const date = new Date(new Date(value).getTime() - new Date().getTimezoneOffset() * 60_000); return date.toISOString().slice(0, 16); }
 function formatDay(review: CoordinatorReview) { return `Day ${review.milestone.day} review`; }
 function priorityLabel(priority: CoordinatorReview['priority']) { return priority === 'HIGH' ? 'Act now' : priority === 'MEDIUM' ? 'Due soon' : 'Planned'; }
-function visitAssistAnswerKey(id: string) { return `visit-assist:${id}`; }
-function visitAssistQuestionId(id: string, index: number) { return `va_${index}_${id}`.slice(0, 80); }
+function standardReviewQuestions(patientId: string): VisitAssist {
+  return { patientId, generatedAt: new Date().toISOString(), missingInformation: [], questions: [
+    { id: 'medication-taking', topic: 'MEDICATION_ADHERENCE', question: 'Have you missed any prescribed medicines since your last visit?', answerType: 'CHOICE', choices: ['No', '1–2 doses', 'Several doses', 'Not sure'], reason: 'Standard coordinator question.' },
+    { id: 'home-bp', topic: 'HOME_BP', question: 'How often have you checked your blood pressure at home?', answerType: 'CHOICE', choices: ['Daily', '2–3 times a week', 'Occasionally', 'Not checking'], reason: 'Standard coordinator question.' },
+    { id: 'symptoms', topic: 'SYMPTOMS', question: 'Have you had any new symptoms or concerns since your last visit?', answerType: 'YES_NO', choices: ['Yes', 'No'], reason: 'Standard coordinator question.' },
+  ] };
+}
 
 function ReviewsPage() {
   const searchParams = useSearchParams();
@@ -19,15 +26,20 @@ function ReviewsPage() {
   const autoOpenedReviewId = useRef<string | null>(null);
   const [reviews, setReviews] = useState<CoordinatorReview[] | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [answers, setAnswers] = useState<Record<string, string>>({});
   const [notes, setNotes] = useState('');
   const [contactNotes, setContactNotes] = useState('');
+  const [visitBrief, setVisitBrief] = useState<VisitAssist | null>(null);
+  const [answers, setAnswers] = useState<Record<string, string>>({});
+  const [reviewType, setReviewType] = useState<'CLINIC_REVIEW' | 'LAB_ONLY'>('CLINIC_REVIEW');
   const [systolic, setSystolic] = useState(''); const [diastolic, setDiastolic] = useState(''); const [pulse, setPulse] = useState(''); const [weight, setWeight] = useState('');
-  const [vitalsId, setVitalsId] = useState<string | undefined>();
-  const [savingVitals, setSavingVitals] = useState(false); const [savingReview, setSavingReview] = useState(false); const [contacting, setContacting] = useState(false); const [messaging, setMessaging] = useState(false); const [refreshing, setRefreshing] = useState(false);
+  const [appointmentStartsAt, setAppointmentStartsAt] = useState(''); const [whatsappReplyStartsAt, setWhatsappReplyStartsAt] = useState('');
+  const [savingIntake, setSavingIntake] = useState(false);
+  const [bookingAppointment, setBookingAppointment] = useState(false); const [sendingMessage, setSendingMessage] = useState(false); const [uploadingLab, setUploadingLab] = useState(false);
+  const [savingReview, setSavingReview] = useState(false); const [contacting, setContacting] = useState(false); const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null); const [success, setSuccess] = useState(false); const [message, setMessage] = useState<string | null>(null);
-  const [visitBrief, setVisitBrief] = useState<VisitAssist | null>(null); const [loadingBrief, setLoadingBrief] = useState(false);
+  const [reviewClock, setReviewClock] = useState(Date.now());
   const selected = useMemo(() => reviews?.find((review) => review._id === selectedId) ?? null, [reviews, selectedId]);
+  const whatsappCallReady = Boolean(selected?.whatsappCallRequired || selected?.whatsappReplyDeadlineAt && reviewClock >= new Date(selected.whatsappReplyDeadlineAt).getTime());
 
   const groups = useMemo(() => ({
     HIGH: reviews?.filter((item) => item.priority === 'HIGH') ?? [],
@@ -38,6 +50,7 @@ function ReviewsPage() {
 
   async function load(refresh = false) { if (refresh) setRefreshing(true); setError(null); try { setReviews(await coordinatorReviews('OPEN')); } catch (err) { setError(err instanceof Error ? err.message : 'Unable to load reviews.'); } finally { setRefreshing(false); } }
   useEffect(() => { void load(); }, []);
+  useEffect(() => { const timer = window.setInterval(() => setReviewClock(Date.now()), 30_000); return () => window.clearInterval(timer); }, []);
   useEffect(() => {
     if (!requestedReviewId || !reviews || autoOpenedReviewId.current === requestedReviewId) return;
     const review = reviews.find((item) => item._id === requestedReviewId);
@@ -46,15 +59,78 @@ function ReviewsPage() {
       openReview(review);
     }
   }, [requestedReviewId, reviews]);
-  function openReview(review: CoordinatorReview) { setSelectedId(review._id); setAnswers({}); setNotes(''); setContactNotes(review.contactNotes || ''); setSystolic(''); setDiastolic(''); setPulse(''); setWeight(''); setVitalsId(undefined); setSuccess(false); setMessage(null); setError(null); setVisitBrief(null); }
-  function answer(questionId: string, value: string) { setAnswers((current) => ({ ...current, [questionId]: value })); }
+  function openReview(review: CoordinatorReview) { setSelectedId(review._id); setNotes(''); setContactNotes(review.contactNotes || ''); setSuccess(false); setMessage(null); setError(null); setReviewType(review.reviewType || 'CLINIC_REVIEW'); setAnswers(Object.fromEntries((review.answers || []).map((item) => [item.questionId, item.answer || '']))); setVisitBrief(null); setAppointmentStartsAt(toLocalDateTime(review.whatsappReplyAppointmentAt || review.appointmentStartsAt)); setWhatsappReplyStartsAt(''); if (review.appointmentId && !review.coordinatorIntakeAt) void visitAssist(review.patientId).then((result) => setVisitBrief(result.questions.length ? result : standardReviewQuestions(review.patientId))).catch(() => { setVisitBrief(standardReviewQuestions(review.patientId)); setMessage('AI questions are unavailable. Standard coordinator questions are shown.'); }); }
 
-  async function prepareBrief() {
+  async function bookAppointment() {
+    const startsAt = appointmentStartsAt || toLocalDateTime(selected?.whatsappReplyAppointmentAt);
+    if (!selected || !startsAt) return;
+    setBookingAppointment(true); setError(null); setMessage(null);
+    try {
+      const appointment = await bookPatientAppointment(selected.patientId, { startsAt: new Date(startsAt).toISOString(), type: 'FOLLOW_UP', reason: `Patient review · ${selected.milestone.key.replaceAll('_', ' ')}`, patientReviewId: selected._id });
+      setReviews((current) => current?.map((item) => item._id === selected._id ? { ...item, appointmentId: appointment._id, appointmentStartsAt: appointment.startsAt, appointmentStatus: appointment.status } : item) ?? []);
+      setMessage('Appointment booked from the review workspace. The coordinator intake is now available.');
+      void load();
+    } catch (cause) { setError(cause instanceof Error ? cause.message : 'Unable to book the appointment.'); }
+    finally { setBookingAppointment(false); }
+  }
+
+  async function sendWhatsAppMessage() {
+    if (!selected || sendingMessage) return;
+    setSendingMessage(true); setError(null); setMessage(null);
+    try {
+      await sendCoordinatorReviewMessage(selected._id);
+      const updated = await markCoordinatorReviewWhatsappSent(selected._id);
+      setReviews((current) => current?.map((item) => item._id === selected._id ? { ...item, ...updated } : item) ?? []);
+      setMessage('WhatsApp appointment request sent. The review will wait for the patient to reply with a date.');
+    } catch (cause) { setError(cause instanceof Error ? cause.message : 'Unable to send the WhatsApp request.'); }
+    finally { setSendingMessage(false); }
+  }
+
+  async function verifyWhatsAppReply() {
+    if (!selected || !whatsappReplyStartsAt) return;
+    setContacting(true); setError(null); setMessage(null);
+    try {
+      const updated = await recordCoordinatorReviewWhatsappReply(selected._id, new Date(whatsappReplyStartsAt).toISOString());
+      setReviews((current) => current?.map((item) => item._id === selected._id ? { ...item, ...updated } : item) ?? []);
+      setMessage('Patient reply and proposed appointment time recorded. Book the confirmed slot to continue.');
+    } catch (cause) { setError(cause instanceof Error ? cause.message : 'Unable to verify the WhatsApp reply.'); }
+    finally { setContacting(false); }
+  }
+
+  async function uploadReviewLab(file?: File) {
+    if (!selected || !file) return;
+    setUploadingLab(true); setError(null); setMessage(null);
+    try {
+      await uploadLabDocument(selected.patientId, file, selected._id, selected.labOrderId);
+      setMessage('Lab report uploaded and linked to this follow-up. Close the coordinator step after checking the document.');
+      await load();
+    } catch (cause) { setError(cause instanceof Error ? cause.message : 'Unable to upload the lab report.'); }
+    finally { setUploadingLab(false); }
+  }
+
+  async function regenerateQuestions() {
     if (!selected) return;
-    setLoadingBrief(true); setError(null);
-    try { setVisitBrief(await visitAssist(selected.patientId)); }
-    catch (err) { setError(err instanceof Error ? err.message : 'Unable to prepare coordinator questions.'); }
-    finally { setLoadingBrief(false); }
+    setVisitBrief(null); setError(null);
+    try { const result = await visitAssist(selected.patientId); setVisitBrief(result.questions.length ? result : standardReviewQuestions(selected.patientId)); }
+    catch { setVisitBrief(standardReviewQuestions(selected.patientId)); setMessage('AI questions are unavailable. Standard coordinator questions are shown.'); }
+  }
+
+  async function saveIntake() {
+    if (!selected) return;
+    if (!selected.appointmentId) { setError('Book the patient-confirmed appointment before starting the review intake.'); return; }
+    if (reviewType === 'CLINIC_REVIEW' && (!systolic || !diastolic)) { setError('Enter the blood pressure measured at the clinic.'); return; }
+    const questions = visitBrief?.questions ?? [];
+    if (!questions.length) { setError('Generate the review questions before sending intake.'); return; }
+    const completedAnswers = questions.map((question) => ({ questionId: question.id, topic: question.topic, question: question.question, answer: (answers[question.id] || '').trim() }));
+    if (completedAnswers.some((answer) => !answer.answer)) { setError('Answer each question or choose Unknown/Declined before continuing.'); return; }
+    setSavingIntake(true); setError(null); setMessage(null);
+    try {
+      const updated = await saveCoordinatorReviewIntake(selected._id, { reviewType, answers: completedAnswers, ...(reviewType === 'CLINIC_REVIEW' ? { vitals: { source: 'OPD' as const, recordedAt: new Date().toISOString(), bloodPressure: { systolic: Number(systolic), diastolic: Number(diastolic), ...(pulse ? { pulse: Number(pulse) } : {}), unit: 'MMHG' as const }, ...(weight ? { weightKg: Number(weight) } : {}) } } : {}) });
+      setReviews((current) => current?.map((review) => review._id === selected._id ? { ...review, ...updated, _id: selected._id } : review) ?? []);
+      setMessage(reviewType === 'LAB_ONLY' ? 'Review intake saved. Upload the lab report to close this lab-only review.' : 'Review intake sent to the clinician. The OPD encounter and coordinator intake remain separate records.');
+      void load();
+    } catch (err) { setError(err instanceof Error ? err.message : 'Unable to save the review intake.'); }
+    finally { setSavingIntake(false); }
   }
 
   async function updateContact(outcome: 'CONTACTED' | 'UNANSWERED') {
@@ -76,7 +152,7 @@ function ReviewsPage() {
         lastContactedAt: updated.lastContactedAt ?? new Date().toISOString(),
       } : item) ?? []);
       setMessage(outcome === 'CONTACTED'
-        ? 'Contact outcome saved to ApexCare. The review remains open until the review information is collected.'
+        ? 'Call outcome saved. Book the patient-confirmed appointment from this review workspace before starting intake.'
         : 'Unanswered contact outcome saved to ApexCare. The review remains open for another follow-up attempt.');
       // Reconcile with the backend after the success feedback is already visible.
       void load();
@@ -87,126 +163,96 @@ function ReviewsPage() {
     }
   }
 
-  async function sendMessage() {
-    if (!selected) return;
-    setMessaging(true); setError(null); setMessage(null);
-    try {
-      const result = await sendCoordinatorReviewMessage(selected._id);
-      setReviews((current) => current?.map((item) => item._id === selected._id ? { ...item, contactStatus: 'MESSAGE_QUEUED', status: 'IN_PROGRESS', lastContactedAt: new Date().toISOString() } : item) ?? []);
-      setMessage(result?.queued ? 'Automated patient message queued.' : 'Automated patient message prepared.');
-    } catch (err) { setError(err instanceof Error ? err.message : 'Unable to queue the patient message.'); } finally { setMessaging(false); }
-  }
-
-  async function saveVitals() {
-    if (!selected) return;
-    if (!systolic && !diastolic && !pulse && !weight) { setError('Enter at least one measurement before saving vitals.'); return; }
-    if ((systolic && !diastolic) || (!systolic && diastolic)) { setError('Enter both systolic and diastolic values for a blood-pressure reading.'); return; }
-    setSavingVitals(true); setError(null);
-    try {
-      const vital = await recordCoordinatorVitals(selected.patientId, {
-        source: 'OPD',
-        bloodPressure: systolic || diastolic || pulse ? { ...(systolic ? { systolic: Number(systolic) } : {}), ...(diastolic ? { diastolic: Number(diastolic) } : {}), ...(pulse ? { pulse: Number(pulse) } : {}) } : undefined,
-        ...(weight ? { weightKg: Number(weight) } : {}),
-      });
-      setVitalsId(vital._id);
-      setMessage('Vitals saved.');
-    } catch (err) { setError(err instanceof Error ? err.message : 'Unable to save vitals.'); } finally { setSavingVitals(false); }
-  }
-
   async function completeReview() {
     if (!selected) return;
+    if (selected.reviewType === 'LAB_ONLY') {
+      if (selected.opdVisitId) {
+        if (selected.labOrderId && !selected.labDocumentId) { setError('Upload the clinician-ordered lab report before closing this review.'); return; }
+        if (selected.medicationChanged && !selected.prescriptionDocumentId) { setError('Upload the signed prescription before closing this review.'); return; }
+      } else if (!selected.labDocumentId) { setError('Upload the lab result before closing this lab-only review.'); return; }
+    } else if (!selected.opdVisitId || !['COMPLETED', 'PLAN_UPDATE_REQUESTED'].includes(selected.opdVisitStatus ?? '')) {
+      setError('The assigned clinician must finish the patient review before it can be closed.');
+      return;
+    }
     setSavingReview(true); setError(null); setMessage(null);
     try {
-      const standardAnswers: PatientReviewAnswer[] = selected.questions.map((question) => ({
-        questionId: question.questionId,
-        topic: question.topic,
-        question: question.question,
-        ...(answers[question.questionId]?.trim() ? { answer: answers[question.questionId].trim() } : {}),
-      }));
-      // The visit assistant supplies supplementary questions, not a second unsaved display.
-      // Include their responses in the same completion payload so the backend persists them.
-      const assistantAnswers: PatientReviewAnswer[] = (visitBrief?.questions.slice(0, 6) ?? []).map((question, index) => {
-        const response = answers[visitAssistAnswerKey(question.id)]?.trim();
-        return {
-          questionId: visitAssistQuestionId(question.id, index),
-          topic: question.topic,
-          question: question.question,
-          ...(response ? { answer: response } : {}),
-        };
-      });
-      const reviewAnswers = [...standardAnswers, ...assistantAnswers];
-      await completeCoordinatorReview(selected.patientId, selected._id, { answers: reviewAnswers, notes: notes.trim() || undefined, vitalsRecordId: vitalsId });
+      await completeCoordinatorReview(selected.patientId, selected._id, { notes: notes.trim() || undefined });
       setSuccess(true); setReviews((current) => current?.filter((item) => item._id !== selected._id) ?? []);
-      setMessage('Review completed. The collected information is now available to the clinician.');
+      setMessage(selected.opdVisitId ? 'Review completed. The encounter is saved in Patient 360 history; any requested care-plan amendment is queued after required documents finish processing.' : 'Lab-only review closed. The uploaded report is in the clinician lab review workflow.');
     } catch (err) { setError(err instanceof Error ? err.message : 'Unable to complete the review.'); } finally { setSavingReview(false); }
   }
 
   if (selected) return (
-    <Shell title="Patient review" subtitle="Contact the patient, collect the operational information, then complete the review.">
+    <Shell title="Patient review" subtitle="Contact the patient, record the review intake separately from OPD, then route the clinic or lab-only pathway.">
       <div className="review-toolbar page-enter"><button className="secondary icon-button" onClick={() => setSelectedId(null)}><ChevronLeft size={16} /> Back to reviews</button><span className={`priority ${selected.priority.toLowerCase()}`}>{selected.priority} · {priorityLabel(selected.priority)}</span></div>
-      <section className="review-patient-header glass page-enter"><div><div className="eyebrow">{formatDay(selected)}</div><h2>{selected.patient.name}</h2><p>{selected.patient.medicalRecordNumber || 'No MRN'} · {selected.patient.condition || 'Chronic care'} · due {formatDate(selected.dueAt)}{selected.daysOverdue ? ` · ${selected.daysOverdue} day${selected.daysOverdue === 1 ? '' : 's'} overdue` : ''}</p></div><div className="review-header-actions"><span className={`badge ${selected.contactStatus === 'UNANSWERED' ? 'danger' : selected.contactStatus === 'CONTACTED' ? 'success' : selected.contactStatus === 'MESSAGE_QUEUED' ? 'blue' : 'warn'}`}>{selected.contactStatus.replaceAll('_', ' ')}</span><div className="review-safety-note"><ShieldCheck size={17} /><span>Coordinator workflow. Clinical interpretation stays with the assigned clinician.</span></div></div></section>
+      <section className="review-patient-header glass page-enter"><div><div className="eyebrow">{formatDay(selected)} · {selected.reviewType === 'LAB_ONLY' ? 'LAB ONLY' : 'CLINIC REVIEW'}</div><h2>{selected.patient.name}</h2><p>{selected.patient.medicalRecordNumber || 'No MRN'} · {selected.patient.condition || 'Chronic care'} · due {formatDate(selected.dueAt)}{selected.daysOverdue ? ` · ${selected.daysOverdue} day${selected.daysOverdue === 1 ? '' : 's'} overdue` : ''}</p></div><div className="review-header-actions"><span className={`badge ${selected.contactStatus === 'UNANSWERED' ? 'danger' : selected.contactStatus === 'CONTACTED' ? 'success' : selected.contactStatus === 'MESSAGE_QUEUED' ? 'blue' : 'warn'}`}>{selected.contactStatus.replaceAll('_', ' ')}</span><div className="review-safety-note"><ShieldCheck size={17} /><span>Coordinator workflow. Clinical interpretation stays with the assigned clinician.</span></div></div></section>
       {error && <div className="card glass alert-error page-enter"><b>Review needs attention.</b><p>{error}</p></div>}
       {message && <div className="card glass page-enter inline-feedback"><b>{message}</b></div>}
       {success && <div className="card glass success-card page-enter"><CheckCircle2 size={20} /><div><b>Review completed.</b><span>The information is now available for clinician review.</span></div></div>}
 
       <section className="card glass section page-enter">
-        <div className="section-head"><div><div className="eyebrow">Step 0</div><h2>Contact the patient</h2><span className="muted">Call first when appropriate, or queue the standard automated reminder. If there is no response, record it as unanswered.</span></div><Phone size={20} /></div>
+        <div className="section-head"><div><div className="eyebrow">Step 1</div><h2>Contact the patient</h2><span className="muted">Contact, message, verify a reply and book the confirmed appointment here. Intake unlocks after booking.</span></div><Phone size={20} /></div>
         <div className="contact-action-grid">
           <a className="primary" href={selected.patient.phone ? `tel:${selected.patient.phone}` : undefined} aria-disabled={!selected.patient.phone}><Phone size={15} /> Call patient</a>
-          <button className="secondary" onClick={() => void sendMessage()} disabled={messaging || !selected.patient.phone && !selected.patient.whatsapp}>{messaging ? <LoaderCircle size={15} className="button-spinner" /> : <MessageSquareText size={15} />}{messaging ? 'Queuing…' : 'Send automated message'}</button>
+          {selected.patient.whatsapp && <button className="secondary" onClick={() => void sendWhatsAppMessage()} disabled={sendingMessage || selected.contactStatus === 'MESSAGE_QUEUED' && !whatsappCallReady}>{sendingMessage ? <LoaderCircle size={15} className="button-spinner"/> : <MessageSquareText size={15}/>} {sendingMessage ? 'Sending…' : 'Send WhatsApp request'}</button>}
         </div>
-        <div className="contact-outcome-row"><input value={contactNotes} onChange={(e) => setContactNotes(e.target.value)} placeholder="Optional contact note — e.g. left voicemail" /><button className="secondary" aria-pressed={selected.contactStatus === 'CONTACTED'} disabled={contacting} onClick={() => void updateContact('CONTACTED')}>{contacting ? <LoaderCircle size={15} className="button-spinner" /> : <Check size={15} />}{contacting ? 'Saving…' : selected.contactStatus === 'CONTACTED' ? 'Contact recorded' : 'Mark contacted'}</button><button className="secondary danger-action" aria-pressed={selected.contactStatus === 'UNANSWERED'} disabled={contacting} onClick={() => void updateContact('UNANSWERED')}>{contacting ? <LoaderCircle size={15} className="button-spinner" /> : <UserRoundX size={15} />}{contacting ? 'Saving…' : selected.contactStatus === 'UNANSWERED' ? 'Unanswered recorded' : 'Mark unanswered'}</button></div>
+        <div className="contact-outcome-row"><input value={contactNotes} onChange={(e) => setContactNotes(e.target.value)} placeholder="Optional contact note — e.g. agreed to visit next week" /><button className="secondary" aria-pressed={selected.contactStatus === 'CONTACTED'} disabled={contacting || selected.contactStatus === 'MESSAGE_QUEUED' && !whatsappCallReady} onClick={() => void updateContact('CONTACTED')}>{contacting ? <LoaderCircle size={15} className="button-spinner" /> : <Check size={15} />}{contacting ? 'Saving…' : selected.contactStatus === 'CONTACTED' ? 'Contact recorded' : selected.contactStatus === 'MESSAGE_QUEUED' && !whatsappCallReady ? 'Wait before calling' : 'Record call answered'}</button><button className="secondary danger-action" aria-pressed={selected.contactStatus === 'UNANSWERED'} disabled={contacting || selected.contactStatus === 'MESSAGE_QUEUED' && !whatsappCallReady} onClick={() => void updateContact('UNANSWERED')}>{contacting ? <LoaderCircle size={15} className="button-spinner" /> : <UserRoundX size={15} />}{contacting ? 'Saving…' : selected.contactStatus === 'UNANSWERED' ? 'Unanswered recorded' : 'Record unanswered call'}</button></div>
         {!selected.patient.phone && !selected.patient.whatsapp && <span className="muted">No phone/WhatsApp contact is recorded for this patient. Open the patient record to review available details.</span>}
+        {selected.contactStatus === 'MESSAGE_QUEUED' && !selected.whatsappReplyReceivedAt && <div className="patient-review-next-action"><p>{whatsappCallReady ? 'The reply window has passed. Call the patient and record the outcome.' : `Waiting for the patient to reply with a date. Call after ${selected.whatsappReplyDeadlineAt ? new Date(selected.whatsappReplyDeadlineAt).toLocaleString() : 'the reply window'}.`}</p>{!whatsappCallReady && <label>Patient’s proposed appointment<input type="datetime-local" value={whatsappReplyStartsAt} onChange={(event) => setWhatsappReplyStartsAt(event.target.value)} /></label>}{!whatsappCallReady && <button className="secondary" disabled={contacting || !whatsappReplyStartsAt} onClick={() => void verifyWhatsAppReply()}>{contacting ? 'Saving…' : 'Verify patient reply'}</button>}</div>}
       </section>
 
-      <section className="grid g2 section">
-        <div className="card glass page-enter"><div className="section-head"><div><div className="eyebrow">Step 1</div><h2>Record today&apos;s vitals</h2><span className="muted">Only enter what was actually measured.</span></div><HeartPulse size={20} /></div><div className="review-vitals-grid"><label>Systolic<input inputMode="numeric" value={systolic} onChange={(e) => setSystolic(e.target.value)} placeholder="—" /></label><label>Diastolic<input inputMode="numeric" value={diastolic} onChange={(e) => setDiastolic(e.target.value)} placeholder="—" /></label><label>Pulse<input inputMode="numeric" value={pulse} onChange={(e) => setPulse(e.target.value)} placeholder="—" /></label><label>Weight kg<input inputMode="decimal" value={weight} onChange={(e) => setWeight(e.target.value)} placeholder="—" /></label></div><button className="secondary full-action" onClick={() => void saveVitals()} disabled={savingVitals || Boolean(vitalsId)}>{savingVitals ? <LoaderCircle size={15} className="button-spinner" /> : vitalsId ? <Check size={15} /> : <HeartPulse size={15} />}{vitalsId ? 'Vitals saved' : 'Save vitals'}</button></div>
-        <div className="card glass page-enter">
-          <div className="section-head">
-            <div><div className="eyebrow">Step 2</div><h2>Review questionnaire</h2><span className="muted">One questionnaire: standard review items plus optional targeted prompts. All responses are submitted together.</span></div>
-            <button className="secondary" onClick={() => void prepareBrief()} disabled={loadingBrief || selected.patient.condition !== 'HYPERTENSION'}>{loadingBrief ? 'Preparing…' : visitBrief ? 'Refresh questions' : 'Prepare questions'}</button>
+      <section className="card glass section page-enter review-intake-panel">
+        <div className="section-head"><div><div className="eyebrow">Step 2 · Coordinator review intake</div><h2>Ask the patient-specific questions</h2><span className="muted">Questions are generated from a minimal, de-identified signal set. Patient name, contact details, record IDs, free-text notes and exact readings are not sent to the external question AI.</span></div><ClipboardCheck size={20} /></div>
+        {!selected.appointmentId && <div className="patient-review-next-action"><p>{selected.whatsappReplyReceivedAt ? 'Book the date and time the patient confirmed by WhatsApp.' : selected.contactStatus === 'CONTACTED' ? 'Book the date and time agreed by phone.' : 'Record patient confirmation before booking. The intake will unlock after the appointment is saved.'}</p>{(selected.contactStatus === 'CONTACTED' || Boolean(selected.whatsappReplyReceivedAt)) && <><label>Appointment date and time<input type="datetime-local" value={appointmentStartsAt || (selected.whatsappReplyAppointmentAt ? new Date(new Date(selected.whatsappReplyAppointmentAt).getTime() - new Date().getTimezoneOffset() * 60_000).toISOString().slice(0,16) : '')} onChange={(event) => setAppointmentStartsAt(event.target.value)} /></label><button className="primary" onClick={() => void bookAppointment()} disabled={bookingAppointment || !appointmentStartsAt && !selected.whatsappReplyAppointmentAt}>{bookingAppointment ? 'Booking…' : <><CalendarDays size={15}/> Book confirmed appointment</>}</button></>}</div>}
+        {selected.appointmentId && selected.coordinatorIntakeAt && <div className="review-intake-saved"><CheckCircle2 size={18} /><div><b>Coordinator intake saved</b><span>{selected.reviewType === 'LAB_ONLY' ? 'Lab-only pathway · waiting for report upload' : 'Clinical review intake is separate from OPD and has been sent to the assigned clinician.'}</span><ul>{(selected.answers || []).map((answer) => <li key={answer.questionId}><b>{answer.question}</b><span>{answer.answer || 'Not answered'}</span></li>)}</ul></div></div>}
+        {selected.appointmentId && !selected.coordinatorIntakeAt && <>
+          <div className="review-path-picker" role="group" aria-label="Review path">
+            <label><input type="radio" name="reviewType" checked={reviewType === 'CLINIC_REVIEW'} onChange={() => setReviewType('CLINIC_REVIEW')} /><Stethoscope size={16} /><span><b>Clinic review</b><small>Send intake to the clinician appointment worklist</small></span></label>
+            <label><input type="radio" name="reviewType" checked={reviewType === 'LAB_ONLY'} onChange={() => setReviewType('LAB_ONLY')} /><FlaskConical size={16} /><span><b>Lab only</b><small>Skip clinician consult; upload the result next</small></span></label>
           </div>
-          {selected.patient.condition !== 'HYPERTENSION' && <p className="muted">Supplementary prompts are currently supported for hypertension patients only.</p>}
-          {visitBrief && <div className="visit-gap-grid">{visitBrief.missingInformation.map((item) => <div className="visit-gap" key={item.key}><span className={`priority ${item.importance.toLowerCase()}`}>{item.importance}</span><b>{item.label}</b></div>)}</div>}
-          {visitBrief && <p className="muted">{visitBrief.questions.length ? `${Math.min(visitBrief.questions.length, 6)} supplementary question(s) included below.` : 'No supplementary questions were needed for the available information.'}</p>}
-          <div className="review-questions">
-            {selected.questions.map((question) => <label className="review-question" key={question.questionId}>
-              <span>{question.question}</span>
-              <textarea value={answers[question.questionId] || ''} onChange={(e) => answer(question.questionId, e.target.value)} placeholder="Record response…" rows={3} />
-            </label>)}
-            {visitBrief && visitBrief.questions.slice(0, 6).map((question, index) => {
-              const responseKey = visitAssistAnswerKey(question.id);
-              const choices = question.answerType === 'YES_NO' ? ['Yes', 'No', 'Not sure'] : (question.choices ?? []);
-              return <label className="review-question" key={`visit-assist-${question.id}`}>
-                <span>{question.question} <small className="muted">· Follow-up prompt</small></span>
-                {question.answerType === 'YES_NO' || (question.answerType === 'CHOICE' && choices.length > 0) ? (
-                  <select value={answers[responseKey] || ''} onChange={(e) => answer(responseKey, e.target.value)}>
-                    <option value="">Select response…</option>
-                    {choices.map((choice) => <option value={choice} key={choice}>{choice}</option>)}
-                  </select>
-                ) : (
-                  <textarea value={answers[responseKey] || ''} onChange={(e) => answer(responseKey, e.target.value)} placeholder="Record patient response…" rows={3} />
-                )}
-                <small className="muted">{question.reason}</small>
-              </label>;
-            })}
-          </div>
-          {visitBrief && visitBrief.questions.length > 0 && <p className="muted">Supplementary answers are saved when you mark this review complete.</p>}
-        </div>
+          <div className="review-question-tools">{visitBrief?.missingInformation?.length ? <div className="coordinator-detail-chips">{visitBrief.missingInformation.map((item) => <span key={item.key}>{item.label}</span>)}</div> : null}<button className="secondary compact-action" onClick={() => void regenerateQuestions()} disabled={!visitBrief}>Regenerate questions</button></div>
+          {!visitBrief && <div className="empty-state compact"><LoaderCircle size={16} className="button-spinner" /><span>Preparing review questions…</span></div>}
+          <div className="review-question-grid">{visitBrief?.questions.map((question, index) => <label className="review-question" key={question.id}><span><b>{index + 1}. {question.question}</b><small className="muted">{question.reason}</small></span>{question.answerType === 'TEXT' ? <textarea rows={2} value={answers[question.id] || ''} onChange={(event) => setAnswers((current) => ({ ...current, [question.id]: event.target.value }))} placeholder="Record the patient's response" /> : <select value={answers[question.id] || ''} onChange={(event) => setAnswers((current) => ({ ...current, [question.id]: event.target.value }))}><option value="">Select response</option>{[...(question.choices || []), 'Unknown', 'Declined'].filter((item, itemIndex, all) => all.indexOf(item) === itemIndex).map((choice) => <option key={choice} value={choice}>{choice}</option>)}</select>}</label>)}</div>
+          {visitBrief?.questions.length && reviewType === 'CLINIC_REVIEW' ? <div className="review-vitals-entry"><div className="review-vitals-title"><HeartPulse size={17} /><b>Clinic measurements</b><span>Recorded once and reused in OPD</span></div><label><span>Blood pressure (mmHg)</span><div className="review-bp-fields"><input inputMode="numeric" type="number" min="40" max="300" value={systolic} onChange={(event) => setSystolic(event.target.value)} placeholder="Systolic" /><span>/</span><input inputMode="numeric" type="number" min="20" max="200" value={diastolic} onChange={(event) => setDiastolic(event.target.value)} placeholder="Diastolic" /></div></label><label><span>Pulse <small>optional</small></span><input inputMode="numeric" type="number" min="20" max="250" value={pulse} onChange={(event) => setPulse(event.target.value)} placeholder="bpm" /></label><label><span>Weight <small>optional</small></span><input inputMode="decimal" type="number" min="1" max="500" step="0.1" value={weight} onChange={(event) => setWeight(event.target.value)} placeholder="kg" /></label></div> : null}
+          <div className="review-submit-row"><span className="muted">Intake is stored separately from the clinician assessment.</span><button className="primary" disabled={savingIntake || !visitBrief?.questions.length} onClick={() => void saveIntake()}>{savingIntake ? <LoaderCircle size={16} className="button-spinner" /> : reviewType === 'LAB_ONLY' ? <FlaskConical size={16} /> : <Stethoscope size={16} />}{savingIntake ? 'Saving intake…' : reviewType === 'LAB_ONLY' ? 'Save lab-only intake' : 'Send to clinician'}</button></div>
+        </>}
+        {selected.reviewType === 'LAB_ONLY' && selected.coordinatorIntakeAt && !selected.opdVisitId && <div className="patient-review-next-action"><p>{selected.labDocumentId ? 'Lab result uploaded. Close the coordinator handoff; clinician lab review continues separately.' : 'Upload the lab report to finish this lab-only follow-up. Vitals and clinician assessment are not required.'}</p>{!selected.labDocumentId ? <label className="review-lab-upload">{uploadingLab ? 'Uploading lab report…' : 'Select lab report (PDF)'}<input type="file" accept="application/pdf" disabled={uploadingLab} onChange={(event) => { const file = event.target.files?.[0]; if (file) void uploadReviewLab(file); event.currentTarget.value = ''; }} /></label> : <button className="primary" onClick={() => void completeReview()} disabled={savingReview}>{savingReview ? 'Closing…' : 'Close lab follow-up'}</button>}</div>}
+        {selected.reviewType === 'LAB_ONLY' && selected.coordinatorIntakeAt && selected.opdVisitId && <div className="patient-review-next-action"><p>{selected.orderedInvestigations?.length && !selected.labDocumentId ? 'A clinician ordered lab tests. Upload the results from the coordinator follow-up queue.' : selected.medicationChanged && !selected.prescriptionDocumentId ? 'The clinician changed medication. Upload the signed prescription from the coordinator follow-up queue.' : selected.labOrderId || selected.medicationChanged ? 'Required documents are uploaded. Wait for processing to finish, then close this review.' : 'The clinician requested a care-plan follow-up. Review the handoff before closing.'}</p>{(selected.labOrderId && !selected.labDocumentId || selected.medicationChanged && !selected.prescriptionDocumentId) && <Link className="secondary" href="/lab-followups">Open coordinator follow-up queue <ArrowRight size={15}/></Link>}{selected.planUpdateDraftId && <Link className="secondary" href={`/patients/${selected.patientId}/care-plan-drafts`}>View care-plan amendment <ArrowRight size={15}/></Link>}<button className="primary" onClick={() => void completeReview()} disabled={savingReview || Boolean(selected.labOrderId && !selected.labDocumentId) || Boolean(selected.medicationChanged && !selected.prescriptionDocumentId)}>{savingReview ? 'Closing…' : 'Close patient review'}</button></div>}
+        {selected.reviewType !== 'LAB_ONLY' && selected.coordinatorIntakeAt && !selected.opdVisitId && <div className="patient-review-next-action"><p>Review intake sent to the clinician. The appointment is marked active on their dashboard.</p></div>}
       </section>
-      <section className="card glass section page-enter"><div className="section-head"><div><div className="eyebrow">Step 3</div><h2>Coordinator notes</h2><span className="muted">Operational context only. Do not enter treatment instructions.</span></div></div><textarea className="wide-textarea" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Travel, cost, work schedule, adherence barriers, patient concerns…" rows={4} /><div className="review-submit-row"><div className="muted">Complete only after the review information has been collected. An unanswered call alone does not complete the clinical review.</div><button className="primary" onClick={() => void completeReview()} disabled={savingReview || success}>{savingReview ? <LoaderCircle size={16} className="button-spinner" /> : <CheckCircle2 size={16} />}{savingReview ? 'Completing…' : 'Mark review complete'}{!savingReview && !success && <ArrowRight size={15} />}</button></div></section>
+
+      <section className="card glass section page-enter patient-review-journey-card">
+        <div className="section-head"><div><div className="eyebrow">In-clinic patient review</div><h2>Coordinator → clinician → follow-up</h2><span className="muted">Coordinator answers and vitals are stored as review intake. OPD documentation is a separate clinical encounter.</span></div><ClipboardCheck size={20} /></div>
+        <div className="patient-review-steps" aria-label="Patient review progress">
+          {[
+            { label: 'Contact patient', done: selected.contactStatus === 'CONTACTED' || Boolean(selected.whatsappReplyReceivedAt), current: selected.contactStatus === 'NOT_CONTACTED' || selected.contactStatus === 'UNANSWERED' || selected.contactStatus === 'MESSAGE_QUEUED' && !selected.whatsappReplyReceivedAt, skipped: false },
+            { label: 'Appointment', done: Boolean(selected.appointmentId), current: (selected.contactStatus === 'CONTACTED' || Boolean(selected.whatsappReplyReceivedAt)) && !selected.appointmentId, skipped: false },
+            { label: 'Review intake', done: Boolean(selected.coordinatorIntakeAt), current: Boolean(selected.appointmentId) && !selected.coordinatorIntakeAt, skipped: false },
+            ...(selected.reviewType === 'LAB_ONLY' ? [
+              { label: 'Upload lab result', done: Boolean(selected.labDocumentId), current: Boolean(selected.coordinatorIntakeAt) && !selected.labDocumentId, skipped: false },
+              { label: 'Review close', done: selected.status === 'COMPLETED', current: Boolean(selected.labDocumentId) && selected.status !== 'COMPLETED', skipped: false },
+            ] : [
+              { label: 'Clinician assessment', done: ['COMPLETED', 'PLAN_UPDATE_REQUESTED'].includes(selected.opdVisitStatus ?? ''), current: Boolean(selected.opdVisitId) && selected.opdVisitStatus === 'OPEN', skipped: false },
+              { label: 'Prescription linked', done: Boolean(selected.prescriptionDocumentId), current: Boolean(selected.medicationChanged) && ['COMPLETED', 'PLAN_UPDATE_REQUESTED'].includes(selected.opdVisitStatus ?? '') && !selected.prescriptionDocumentId, skipped: !selected.medicationChanged },
+              { label: 'Care-plan draft', done: Boolean(selected.planUpdateDraftId), current: selected.opdVisitOutcome === 'PLAN_UPDATE_REQUIRED' && !selected.planUpdateDraftId, skipped: selected.opdVisitOutcome === 'NO_PLAN_CHANGE' },
+              { label: 'Review close', done: selected.status === 'COMPLETED', current: Boolean(selected.opdVisitId) && ['COMPLETED', 'PLAN_UPDATE_REQUESTED'].includes(selected.opdVisitStatus ?? '') && selected.status !== 'COMPLETED', skipped: false },
+            ]),
+          ].map((step, index, steps) => <div className={`patient-review-step ${step.done ? 'done' : step.current ? 'current' : step.skipped ? 'skipped' : ''}`} key={step.label}><span>{step.done ? <Check size={14} /> : step.skipped ? '–' : index + 1}</span><b>{step.label}{step.skipped ? ' · N/A' : ''}</b>{index < steps.length - 1 && <i aria-hidden="true" />}</div>)}
+        </div>
+        {selected.appointmentId && !selected.coordinatorIntakeAt && <div className="patient-review-next-action"><p>{selected.appointmentStartsAt ? `Appointment booked for ${new Date(selected.appointmentStartsAt).toLocaleString()}. Complete intake above to hand off.` : 'Appointment booked. Complete intake above to hand off.'}</p></div>}
+      </section>
     </Shell>
   );
 
-  return <Shell title="Patient review queue" subtitle="Pending reviews are the coordinator's contact work: identify who needs attention, contact them, record the outcome, and complete the review when information is collected.">
+  return <Shell title="Patient review queue" subtitle="Contact the patient, book the confirmed appointment, record the individual review intake, then route to clinician OPD or the lab-only result path.">
     <div className="section-head page-enter"><div><div className="eyebrow">Coordinator workflow</div><span className="muted">The backend is the source of truth for review status. Priority is calculated from due time; clinical interpretation stays with the clinician.</span></div><button className="secondary icon-button" onClick={() => void load(true)} disabled={refreshing}><RefreshCw size={15} className={refreshing ? 'button-spinner' : ''} /><span className="desktop-only">Refresh</span></button></div>
     {error && <div className="card glass alert-error page-enter"><b>Reviews unavailable.</b><p>{error}</p><button className="secondary" onClick={() => void load(true)}>Try again</button></div>}
     {message && <div className="card glass page-enter inline-feedback"><b>{message}</b></div>}
     {!reviews && !error && <div className="grid g2 section">{[1,2].map((i) => <div className="card glass skeleton-stat" key={i} />)}</div>}
     {reviews && <div className="grid g3 section"><div className="card glass stat"><small>Pending reviews</small><strong>{reviews.length}</strong><span className="muted">Open or in progress</span></div><div className="card glass stat"><small>High priority</small><strong>{groups.HIGH.length}</strong><span className="muted">Overdue or due within 24h</span></div><div className="card glass stat"><small>Unanswered</small><strong>{reviews.filter((item) => item.contactStatus === 'UNANSWERED').length}</strong><span className="muted">Needs another contact attempt</span></div></div>}
     {reviews && !reviews.length && <div className="card glass empty-state page-enter"><CheckCircle2 size={22} /><b>No reviews waiting</b><span>When a care-plan milestone requires coordinator follow-up, it will appear here.</span></div>}
-    {reviews && reviews.length > 0 && <section className="review-list section">{(['HIGH', 'MEDIUM', 'LOW'] as const).map((priority) => <div className="task-priority-group" key={priority}><div className="task-priority-heading"><span className={`priority ${priority.toLowerCase()}`}>{priority}</span><span>{priorityLabel(priority)}</span><b>{groups[priority].length}</b></div>{groups[priority].map((review, index) => <button className="review-card glass page-enter" key={review._id} style={{ animationDelay: `${Math.min(index, 8) * 45}ms` }} onClick={() => openReview(review)}><div className="review-card-main"><div className="review-day">{formatDay(review)} · {review.contactStatus.replaceAll('_', ' ')}</div><h2>{review.patient.name}</h2><p>{review.patient.medicalRecordNumber || 'No MRN'} · {review.patient.condition || 'Care review'} · {review.daysOverdue ? `${review.daysOverdue} day${review.daysOverdue === 1 ? '' : 's'} overdue` : `Due ${formatDate(review.dueAt)}`}</p></div><div className="review-card-meta"><span className={`badge ${review.contactStatus === 'UNANSWERED' ? 'danger' : review.contactStatus === 'CONTACTED' ? 'success' : 'warn'}`}>{review.contactStatus.replaceAll('_', ' ')}</span><ArrowRight size={18} /></div></button>)}</div>)}</section>}
+    {reviews && reviews.length > 0 && <section className="review-list section">{(['HIGH', 'MEDIUM', 'LOW'] as const).map((priority) => <div className="task-priority-group" key={priority}><div className="task-priority-heading"><span className={`priority ${priority.toLowerCase()}`}>{priority}</span><span>{priorityLabel(priority)}</span><b>{groups[priority].length}</b></div>{groups[priority].map((review, index) => <button className="review-card glass page-enter" key={review._id} style={{ animationDelay: `${Math.min(index, 8) * 45}ms` }} onClick={() => openReview(review)}><div className="review-card-main"><div className="review-day">{formatDay(review)} · {review.reviewType === 'LAB_ONLY' ? 'LAB ONLY' : 'CLINIC'} · {review.contactStatus.replaceAll('_', ' ')}</div><h2>{review.patient.name}</h2><p>{review.patient.medicalRecordNumber || 'No MRN'} · {review.patient.condition || 'Care review'} · {review.daysOverdue ? `${review.daysOverdue} day${review.daysOverdue === 1 ? '' : 's'} overdue` : `Due ${formatDate(review.dueAt)}`}</p></div><div className="review-card-meta"><span className={`badge ${review.contactStatus === 'UNANSWERED' ? 'danger' : review.contactStatus === 'CONTACTED' ? 'success' : 'warn'}`}>{review.contactStatus.replaceAll('_', ' ')}</span><ArrowRight size={18} /></div></button>)}</div>)}</section>}
   </Shell>;
 }
 
-export default function CoordinatorReviews() { return <Gate><RoleGate allowed={['CLINIC_COORDINATOR']}><ReviewsPage /></RoleGate></Gate>; }
+export default function CoordinatorReviews() { return <Gate><RoleGate allowed={['CLINIC_COORDINATOR']}><Suspense fallback={null}><ReviewsPage /></Suspense></RoleGate></Gate>; }

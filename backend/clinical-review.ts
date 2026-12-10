@@ -78,7 +78,7 @@ export async function openMedicationClinicalReview(params: {
     eventType: 'CLINICAL_REVIEW_OPENED',
     aggregateType: 'ClinicalReviewCase',
     aggregateId: String(reviewCase._id),
-    payload: { patientId: params.patientId, patientName: `${patient?.name.first ?? 'Patient'} ${patient?.name.last ?? ''}`.trim(), clinicianId: params.clinicClinicianId, clinicalReviewCaseId: String(reviewCase._id) },
+    payload: { patientId: params.patientId, patientName: `${patient?.name?.first ?? 'Patient'} ${patient?.name?.last ?? ''}`.trim(), clinicianId: params.clinicClinicianId, clinicalReviewCaseId: String(reviewCase._id) },
   });
 }
 
@@ -91,7 +91,7 @@ async function notifyClinicalReviewDecision(reviewCase: { _id: unknown; patientI
     eventType: 'CLINICAL_REVIEW_DECIDED',
     aggregateType: 'ClinicalReviewCase',
     aggregateId: String(reviewCase._id),
-    payload: { patientId: String(reviewCase.patientId), patientName: `${patient?.name.first ?? 'Patient'} ${patient?.name.last ?? ''}`.trim(), clinicianId: String(reviewCase.clinicClinicianId), decision },
+    payload: { patientId: String(reviewCase.patientId), patientName: `${patient?.name?.first ?? 'Patient'} ${patient?.name?.last ?? ''}`.trim(), clinicianId: String(reviewCase.clinicClinicianId), decision },
   });
 }
 
@@ -108,7 +108,7 @@ export async function approveMedicationClinicalReview(reviewCaseId: string, acto
   reviewCase.status = 'APPROVED';
   reviewCase.decision = 'APPROVED';
   reviewCase.decisionReason = 'Medication list approved after clinical review.';
-  reviewCase.reviewedByUserId = actorUserId;
+  reviewCase.reviewedByUserId = toObjectId(actorUserId) as never;
   reviewCase.reviewedAt = new Date();
   if (actorType === 'CLINICIAN') reviewCase.clinicReviewedAt = new Date();
   else reviewCase.apexcareReviewedAt = new Date();

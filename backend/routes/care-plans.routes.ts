@@ -8,7 +8,7 @@ import { env } from '../config.js';
 import { issueAccessToken, requireOrganizationType, requireRoles, type AuthenticatedRequest } from '../auth.js';
 import { enqueueOutboxEvent } from '../outbox.js';
 import { listNotifications, markAllNotificationsRead, markNotificationRead } from '../notifications.js';
-import { scheduleApexCareReferralEscalation, scheduleCarePlanReviewSla, scheduleCareTaskReminder, scheduleCoordinatorCallSla, scheduleHypertensionDraftGeneration, scheduleNutritionPlanReview, schedulePrescriptionAnalysis, schedulePrescriptionVerification } from '../queues.js';
+import { scheduleApexCareReferralEscalation, scheduleCarePlanReviewSla, scheduleCareTaskReminder, scheduleCoordinatorCallSla, scheduleHypertensionDraftGeneration, scheduleNutritionPlanReview, schedulePrescriptionAnalysis, schedulePrescriptionVerification, scheduleReviewCarePlanAmendment } from '../queues.js';
 import { buildHypertensionProgressSummary } from '../ai.js';
 import { generateHypertensionVisitAssist } from '../visit-assist.js';
 import { approveHypertensionCarePlanDraft, approveHypertensionCarePlanDraftAsApexCare, generateHypertensionCarePlanDraft } from '../ai-care-plan.js';
@@ -20,7 +20,7 @@ import { listCoordinatorEscalations, resolveCoordinatorEscalation } from '../coo
 import { ensureLabClinicalSignals, listClinicalSignals, reviewClinicalSignal } from '../clinical-signal.js';
 import { readPrescriptionImage, savePrescriptionImage } from '../storage.js';
 import { createLabDocument } from '../lab-document.js';
-import { ApexCareEnrollment, ApexCareGeneralHistory, ApexCareReferral, CarePlan, CarePlanDraft, NutritionPlan, CarePlanMilestone, CareTask, PatientCommunication, Diagnosis, DietitianAssessment, Organization, Patient, PatientClinicRelationship, PrescriptionDocument, MedicationDraft, MedicationRecord, MedicationHistory, ClinicalReviewCase, ClinicalReviewEvent, LabResult, ProgramConsent, Subscription, User, VitalRecord, OpdVisit, ServiceCase, VisitReview, PatientReview, LabDocument, LabInterpretation, type Role } from '../models.js';
+import { ApexCareEnrollment, ApexCareGeneralHistory, ApexCareReferral, CarePlan, CarePlanDraft, NutritionPlan, CarePlanMilestone, CareTask, PatientCommunication, Diagnosis, DietitianAssessment, Organization, Patient, PatientClinicRelationship, PrescriptionDocument, MedicationDraft, MedicationRecord, MedicationHistory, ClinicalReviewCase, ClinicalReviewEvent, LabResult, LabOrder, ProgramConsent, Subscription, User, VitalRecord, OpdVisit, ServiceCase, VisitReview, PatientReview, LabDocument, LabInterpretation, type Role } from '../models.js';
 import { APEX_GENERAL_HISTORY_QUESTIONNAIRE_VERSION, APEX_GENERAL_HISTORY_QUESTIONS } from '../apexcare-general-history-questionnaire.js';
 
 import * as Common from './shared.js';
@@ -160,7 +160,7 @@ protectedRouter.post('/patients/:patientId/service-cases', requireRoles('CLINICI
         eventType: 'APEXCARE_SERVICE_CASE_REQUESTED',
         aggregateType: 'ServiceCase',
         aggregateId: String(serviceCase._id),
-        payload: { patientId, patientName: `${patient.name.first} ${patient.name.last || ''}`.trim(), reason: serviceCase.reason },
+        payload: { patientId, patientName: `${patient.name?.first ?? 'Patient'} ${patient.name?.last || ''}`.trim(), reason: serviceCase.reason },
       });
     }
     res.status(201).json({ data: serviceCase });
@@ -354,7 +354,7 @@ protectedRouter.patch('/patients/:patientId/hypertension/care-plan-drafts/:draft
             aggregateId: String(draft._id),
             payload: {
               patientId,
-              patientName: `${patient.name.first} ${patient.name.last || ''}`.trim(),
+              patientName: `${patient.name?.first ?? 'Patient'} ${patient.name?.last || ''}`.trim(),
               recipientUserId: String(recipientUserId),
               href: '/apex/queue',
               reason: input.data.reason,
@@ -387,6 +387,8 @@ protectedRouter.patch('/patients/:patientId/hypertension/care-plan-drafts/:draft
       const status = plan.error === 'INVALID_CARE_PLAN_DRAFT' ? 422 : 409;
       const message = plan.error === 'INVALID_CARE_PLAN_DRAFT'
         ? 'The care-plan draft is incomplete and cannot be approved.'
+        : plan.error === 'OPD_PRESCRIPTION_VERIFICATION_REQUIRED'
+          ? 'Verify the prescription linked to this OPD visit before approving the care-plan draft.'
         : plan.error === 'STALE_CARE_PLAN_AMENDMENT'
           ? 'The active care plan changed after this amendment was generated. Generate a fresh draft from the current version.'
           : 'An active hypertension care plan already exists for this patient.';
@@ -500,6 +502,49 @@ protectedRouter.patch('/patients/:patientId/care-plan-reviews/:reviewId/complete
     if (!input) return;
     const patient = await findAccessiblePatient(patientId, auth.organizationId, auth.roles, auth.userId);
     if (!patient) { res.status(404).json({ error: { code: 'PATIENT_NOT_FOUND', message: 'Patient not found.' } }); return; }
+    const existingReview = await getPatientReview({ organizationId: auth.organizationId, patientId, reviewId });
+    if (!existingReview) { res.status(404).json({ error: { code: 'PATIENT_REVIEW_NOT_FOUND', message: 'Patient review not found.' } }); return; }
+    if (existingReview.reviewType === 'LAB_ONLY') {
+      if (!existingReview.coordinatorIntakeAt) { res.status(409).json({ error: { code: 'PATIENT_REVIEW_INTAKE_REQUIRED', message: 'Complete coordinator questions before closing this review.' } }); return; }
+      if (existingReview.opdVisitId) {
+        const visit = await OpdVisit.findOne({ _id: existingReview.opdVisitId, patientId, organizationId: auth.organizationId }).select('medicationChanged prescriptionDocumentId planUpdateDraftId clinicianId assessment planAdjustment orderedInvestigations carePlanGenerationStatus').lean();
+        if (!visit) { res.status(409).json({ error: { code: 'PATIENT_REVIEW_OPD_REQUIRED', message: 'The completed clinician encounter could not be found.' } }); return; }
+        if (existingReview.labOrderId) {
+          const order = await LabOrder.findOne({ _id: existingReview.labOrderId, patientId, organizationId: auth.organizationId }).select('labDocumentId').lean();
+          const report = order?.labDocumentId ? await LabDocument.findOne({ _id: order.labDocumentId, patientId, clinicOrganizationId: auth.organizationId }).select('structuringStatus processingStage').lean() : null;
+          if (!report) { res.status(409).json({ error: { code: 'PATIENT_REVIEW_LAB_RESULT_REQUIRED', message: 'Upload the clinician-ordered lab report before closing the review.' } }); return; }
+          if (report.structuringStatus !== 'COMPLETED') { res.status(409).json({ error: { code: 'PATIENT_REVIEW_LAB_PROCESSING', message: 'The lab report is still processing. Close this review after result extraction finishes.' } }); return; }
+        }
+        if (visit.medicationChanged) {
+          const prescription = visit.prescriptionDocumentId ? await PrescriptionDocument.findOne({ _id: visit.prescriptionDocumentId, patientId, clinicOrganizationId: auth.organizationId }).select('analysisStatus').lean() : null;
+          if (!prescription) { res.status(409).json({ error: { code: 'PATIENT_REVIEW_PRESCRIPTION_REQUIRED', message: 'Upload the latest signed prescription before closing this review.' } }); return; }
+          if (!['COMPLETED', 'FAILED'].includes(prescription.analysisStatus || '')) { res.status(409).json({ error: { code: 'PATIENT_REVIEW_PRESCRIPTION_PROCESSING', message: 'Prescription processing is still underway. Close this review when it finishes.' } }); return; }
+        }
+        const needsPlanRegeneration = Boolean(visit.planAdjustment?.trim() || visit.medicationChanged || existingReview.labOrderId);
+        if (needsPlanRegeneration && !visit.planUpdateDraftId && !['QUEUED', 'PROCESSING', 'COMPLETED'].includes(visit.carePlanGenerationStatus || '')) {
+          const clinicianId = String(visit.clinicianId);
+          const hypertension = await Patient.exists({ _id: patientId, organizationId: auth.organizationId, conditions: { $elemMatch: { code: 'HYPERTENSION', status: { $in: ['CONFIRMED', 'CONTROLLED'] } } } });
+          if (!hypertension) {
+            await OpdVisit.updateOne({ _id: visit._id, organizationId: auth.organizationId }, { $set: { carePlanGenerationStatus: 'FAILED', carePlanGenerationError: 'Automatic amendment generation is available for the hypertension care-plan workflow.' } });
+          } else {
+            const planAdjustment = visit.planAdjustment?.trim() || `Regenerate the hypertension care plan after coordinator follow-up for ${[...(visit.orderedInvestigations || []).map((test) => test.replaceAll('_', ' ')), ...(visit.medicationChanged ? ['the updated prescription'] : [])].join(' and ')}.`;
+            await OpdVisit.updateOne({ _id: visit._id, organizationId: auth.organizationId }, { $set: { carePlanGenerationStatus: 'QUEUED', carePlanGenerationError: null } });
+            const jobId = await scheduleReviewCarePlanAmendment({ organizationId: auth.organizationId, patientId, clinicianId, opdVisitId: String(visit._id), assessment: visit.assessment || 'Clinician completed the patient review.', planAdjustment });
+            await OpdVisit.updateOne({ _id: visit._id, organizationId: auth.organizationId, carePlanGenerationStatus: { $in: ['QUEUED', 'PROCESSING'] } }, { $set: { carePlanGenerationJobId: jobId } });
+          }
+        }
+      } else {
+        if (!existingReview.labDocumentId) { res.status(409).json({ error: { code: 'PATIENT_REVIEW_LAB_RESULT_REQUIRED', message: 'Upload the lab report before closing this lab-only review.' } }); return; }
+        const lab = await LabDocument.findOne({ _id: existingReview.labDocumentId, patientId, clinicOrganizationId: auth.organizationId }).select('_id').lean();
+        if (!lab) { res.status(409).json({ error: { code: 'PATIENT_REVIEW_LAB_RESULT_REQUIRED', message: 'The lab report linked to this review could not be found.' } }); return; }
+      }
+    } else {
+      if (!existingReview.clinicianHandoffAt) { res.status(409).json({ error: { code: 'PATIENT_REVIEW_CLINICIAN_HANDOFF_REQUIRED', message: 'Send the completed coordinator intake to the clinician before closing this review.' } }); return; }
+      if (!existingReview.opdVisitId) { res.status(409).json({ error: { code: 'PATIENT_REVIEW_OPD_REQUIRED', message: 'The clinician must complete the OPD encounter before this patient review can be closed.' } }); return; }
+      const linkedVisit = await OpdVisit.findOne({ _id: existingReview.opdVisitId, patientId, organizationId: auth.organizationId }).select('status medicationChanged prescriptionDocumentId').lean();
+      if (!linkedVisit || !['COMPLETED', 'PLAN_UPDATE_REQUESTED'].includes(linkedVisit.status)) { res.status(409).json({ error: { code: 'PATIENT_REVIEW_CLINICIAN_COMPLETION_REQUIRED', message: 'The clinician must complete the linked OPD consultation before this patient review can be closed.' } }); return; }
+      if (linkedVisit.medicationChanged && !linkedVisit.prescriptionDocumentId) { res.status(409).json({ error: { code: 'PATIENT_REVIEW_PRESCRIPTION_REQUIRED', message: 'Link the latest signed prescription before closing a review where the clinician changed medication.' } }); return; }
+    }
     const review = await completePatientReview({
       organizationId: auth.organizationId,
       patientId,

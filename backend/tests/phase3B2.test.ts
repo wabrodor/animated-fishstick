@@ -2,6 +2,11 @@ import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { beforeAll, afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+vi.mock('../config.js', async () => {
+  const actual = await vi.importActual<typeof import('../config.js')>('../config.js');
+  return { ...actual, env: { ...actual.env, AI_ENABLED: false, EXTERNAL_AI_PROCESSING_ENABLED: false } };
+});
+
 vi.mock('../queues.js', () => ({
   scheduleCareTaskReminder: vi.fn().mockResolvedValue(undefined),
 }));

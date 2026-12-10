@@ -147,6 +147,8 @@ describe('Phase 3C.1 patient review checkpoint', () => {
       organizationId: String(organizationId), patientId: String(patientId),
       executionId: String(executionId), milestoneId: String(milestoneId),
     });
+    const clinicVitalsId = new mongoose.Types.ObjectId();
+    await PatientReview.updateOne({ _id: created?.review._id }, { $set: { vitalsRecordId: clinicVitalsId } });
     const completed = await completePatientReview({
       organizationId: String(organizationId),
       patientId: String(patientId),
@@ -163,6 +165,11 @@ describe('Phase 3C.1 patient review checkpoint', () => {
 
     expect(completed?.status).toBe('COMPLETED');
     expect(String(completed?._id)).toBe(String(created?.review._id));
+    expect(completed?.answers).toEqual(expect.arrayContaining([
+      expect.objectContaining({ questionId: 'medication_adherence', answer: 'Yes' }),
+    ]));
+    expect(completed?.questions.find((question) => question.questionId === 'medication_adherence')?.answer).toBe('Yes');
+    expect(String(completed?.vitalsRecordId)).toBe(String(clinicVitalsId));
     expect(await PatientReview.countDocuments({ organizationId, status: 'COMPLETED' })).toBe(1);
   });
   it('builds a deterministic adherence snapshot from tasks in the review period', async () => {

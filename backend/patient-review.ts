@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import { CarePlan, CarePlanExecution, CarePlanMilestone, CareTask, PatientReview } from './models.js';
 import { enqueueOutboxEvent } from './outbox.js';
 import { ensurePatientReviewAdherenceSnapshot } from './patient-review-adherence.js';
@@ -116,7 +117,7 @@ export async function completePatientReview(input: {
   patientId: string;
   reviewId: string;
   actorUserId: string;
-  answers: Array<{ questionId: string; topic: string; question: string; answer?: string }>;
+  answers?: Array<{ questionId: string; topic: string; question: string; answer?: string }>;
   notes?: string;
   vitalsRecordId?: string;
 }) {
@@ -136,12 +137,19 @@ export async function completePatientReview(input: {
   }
 
   review.status = 'COMPLETED';
+  review.workflowStage = 'COMPLETED';
   review.startedAt ??= new Date();
   review.completedAt = new Date();
-  review.completedByUserId = input.actorUserId;
-  review.answers = input.answers as never;
+  review.completedByUserId = new mongoose.Types.ObjectId(input.actorUserId);
+  const answers = input.answers?.length ? input.answers : review.answers ?? [];
+  const answerById = new Map(answers.map((answer) => [answer.questionId, answer.answer]));
+  review.answers = answers as never;
+  review.questions = review.questions.map((question) => {
+    const answer = answerById.get(question.questionId);
+    return answer === undefined ? question : { ...question.toObject(), answer } as never;
+  }) as never;
   review.notes = input.notes;
-  review.vitalsRecordId = input.vitalsRecordId as never;
+  if (input.vitalsRecordId) review.vitalsRecordId = new mongoose.Types.ObjectId(input.vitalsRecordId);
   await review.save();
 
   // A completed coordinator review closes the operational review milestone.

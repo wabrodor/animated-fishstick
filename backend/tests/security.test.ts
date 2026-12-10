@@ -10,6 +10,11 @@ vi.mock('../queues.js', async () => {
     schedulePrescriptionAnalysis: vi.fn().mockResolvedValue('test-prescription-analysis-job'),
     schedulePrescriptionVerification: vi.fn().mockResolvedValue('test-prescription-verification-job'),
     scheduleHypertensionDraftGeneration: vi.fn().mockResolvedValue('test-care-plan-generation-job'),
+    scheduleApexCareReferralEscalation: vi.fn().mockResolvedValue('test-referral-escalation-job'),
+    scheduleCoordinatorCallSla: vi.fn().mockResolvedValue('test-coordinator-call-sla-job'),
+    scheduleCareTaskReminder: vi.fn().mockResolvedValue('test-care-task-reminder-job'),
+    scheduleCarePlanReviewSla: vi.fn().mockResolvedValue('test-care-plan-review-sla-job'),
+    scheduleOpdTriageAcknowledgementSla: vi.fn().mockResolvedValue('test-opd-triage-sla-job'),
   };
 });
 

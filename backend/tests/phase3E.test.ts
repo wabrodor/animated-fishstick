@@ -46,7 +46,8 @@ describe('Phase 3E clinical feedback loop', () => {
     const reviewed = await reviewClinicalSignal({ organizationId: String(organizationId), signalId: String(signalResult?.signal?._id), clinicianUserId: String(clinicianId), decision: 'ACTION_REQUIRED', notes: 'Contact patient.' });
     expect(reviewed?.task).toBeTruthy();
     const reviewedAgain = await reviewClinicalSignal({ organizationId: String(organizationId), signalId: String(signalResult?.signal?._id), clinicianUserId: String(clinicianId), decision: 'ACTION_REQUIRED' });
-    expect(reviewedAgain).toBeNull();
+    expect(reviewedAgain?.idempotent).toBe(true);
+    expect(String(reviewedAgain?.task?._id)).toBe(String(reviewed?.task?._id));
     const { CareTask } = await import('../models.js');
     expect(await CareTask.countDocuments({ executionId, taskKey: `CLINICAL_SIGNAL:${signalResult?.signal?._id}` })).toBe(1);
   });

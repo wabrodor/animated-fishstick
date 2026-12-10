@@ -249,6 +249,7 @@ prescriptionDocumentSchema.index({ opdVisitId: 1 }, { unique: true, partialFilte
 
 const labDocumentSchema = new Schema({
   patientId: { type: Schema.Types.ObjectId, ref: 'Patient', required: true, index: true },
+  labOrderId: { type: Schema.Types.ObjectId, ref: 'LabOrder', index: true },
   clinicOrganizationId: { type: Schema.Types.ObjectId, ref: 'Organization', required: true, index: true },
   apexcareOrganizationId: { type: Schema.Types.ObjectId, ref: 'Organization', required: true, index: true },
   source: { type: String, enum: ['LAB_PDF'], required: true, default: 'LAB_PDF' },
@@ -293,6 +294,25 @@ const labDocumentSchema = new Schema({
   interpretationVersion: { type: Number, min: 1 },
   interpretedAt: { type: Date },
 }, { timestamps: true });
+
+const labOrderSchema = new Schema({
+  organizationId: { type: Schema.Types.ObjectId, ref: 'Organization', required: true, index: true },
+  patientId: { type: Schema.Types.ObjectId, ref: 'Patient', required: true, index: true },
+  opdVisitId: { type: Schema.Types.ObjectId, ref: 'OpdVisit', index: true },
+  patientReviewId: { type: Schema.Types.ObjectId, ref: 'PatientReview', index: true },
+  orderedByUserId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+  orderedAt: { type: Date, required: true, default: Date.now },
+  tests: { type: [String], enum: ['LIPID_PROFILE', 'HBA1C', 'CBC', 'CRP', 'RFT', 'LFT', 'OTHER'], required: true, validate: (value: string[]) => value.length > 0 },
+  otherTest: { type: String, trim: true, maxlength: 300 },
+  status: { type: String, enum: ['ORDERED', 'AWAITING_RESULT', 'RESULT_RECEIVED', 'UNDER_CLINICIAN_REVIEW', 'REVIEWED', 'FOLLOW_UP_REQUIRED', 'CANCELLED'], default: 'ORDERED', required: true, index: true },
+  labDocumentId: { type: Schema.Types.ObjectId, ref: 'LabDocument', index: true },
+  coordinatorNotes: { type: String, trim: true, maxlength: 1000 },
+  clinicianDisposition: { type: String, trim: true, maxlength: 2000 },
+  clinicianReviewedAt: Date,
+  clinicianReviewedByUserId: { type: Schema.Types.ObjectId, ref: 'User' },
+}, { timestamps: true });
+labOrderSchema.index({ organizationId: 1, status: 1, orderedAt: 1 });
+labOrderSchema.index({ organizationId: 1, patientId: 1, orderedAt: -1 });
 labDocumentSchema.index({ clinicOrganizationId: 1, patientId: 1, sha256: 1 }, { unique: true });
 labDocumentSchema.index({ clinicOrganizationId: 1, idempotencyKey: 1 }, { unique: true });
 labDocumentSchema.index({ clinicOrganizationId: 1, patientId: 1, createdAt: -1 });
@@ -731,6 +751,7 @@ const patientCommunicationSchema = new Schema({
   message: { type: String, required: true, trim: true, maxlength: 4000 },
   status: { type: String, enum: ['PENDING', 'READY', 'SENT', 'FAILED'], default: 'PENDING', index: true },
   idempotencyKey: { type: String, required: true, trim: true, maxlength: 300 },
+  sentByUserId: { type: Schema.Types.ObjectId, ref: 'User' },
   sentAt: Date,
   failureReason: { type: String, trim: true, maxlength: 1000 },
 }, { timestamps: true });
@@ -781,7 +802,7 @@ const patientReviewQuestionSchema = new Schema(
     questionId: { type: String, required: true, trim: true, maxlength: 80 },
     topic: {
       type: String,
-      enum: ['MEDICATION_ADHERENCE', 'DIET_ADHERENCE', 'LIFESTYLE_ADHERENCE', 'LABS', 'SYMPTOMS', 'CARE_PLAN', 'PATIENT_CONCERNS'],
+      enum: ['MEDICATION_ADHERENCE', 'DIET_ADHERENCE', 'LIFESTYLE_ADHERENCE', 'LIFESTYLE', 'LABS', 'SYMPTOMS', 'CARE_PLAN', 'PATIENT_CONCERNS', 'HOME_BP', 'FOLLOW_UP'],
       required: true,
     },
     question: { type: String, required: true, trim: true, maxlength: 300 },
@@ -806,6 +827,13 @@ const patientReviewAdherenceSnapshotSchema = new Schema(
   },
   { _id: false },
 );
+
+const patientReviewAnswerSchema = new Schema({
+  questionId: { type: String, required: true, trim: true, maxlength: 80 },
+  topic: { type: String, required: true, trim: true, maxlength: 80 },
+  question: { type: String, required: true, trim: true, maxlength: 300 },
+  answer: { type: String, trim: true, maxlength: 1000 },
+}, { _id: false });
 
 const patientReviewSummarySchema = new Schema(
   {
@@ -841,6 +869,8 @@ const patientReviewSchema = new Schema(
     carePlanId: { type: Schema.Types.ObjectId, ref: 'CarePlan', required: true, index: true },
     executionId: { type: Schema.Types.ObjectId, ref: 'CarePlanExecution', required: true, index: true },
     milestoneId: { type: Schema.Types.ObjectId, ref: 'CarePlanMilestone', required: true, index: true },
+    opdVisitId: { type: Schema.Types.ObjectId, ref: 'OpdVisit' },
+    appointmentId: { type: Schema.Types.ObjectId, ref: 'Appointment' },
     reviewKey: { type: String, required: true, trim: true, maxlength: 220 },
     status: { type: String, enum: ['OPEN', 'IN_PROGRESS', 'COMPLETED', 'SKIPPED', 'CANCELLED'], default: 'OPEN', index: true },
     dueAt: { type: Date, required: true, index: true },
@@ -851,7 +881,20 @@ const patientReviewSchema = new Schema(
     lastContactedAt: Date,
     lastContactedByUserId: { type: Schema.Types.ObjectId, ref: 'User' },
     contactNotes: { type: String, trim: true, maxlength: 1000 },
+    whatsappReplyDeadlineAt: Date,
+    whatsappReplyReceivedAt: Date,
+    whatsappReplyAppointmentAt: Date,
+    reviewType: { type: String, enum: ['CLINIC_REVIEW', 'LAB_ONLY'], default: 'CLINIC_REVIEW', index: true },
+    coordinatorIntakeAt: Date,
+    coordinatorIntakeByUserId: { type: Schema.Types.ObjectId, ref: 'User' },
+    clinicianHandoffAt: Date,
+    labDocumentId: { type: Schema.Types.ObjectId, ref: 'LabDocument' },
+    labOrderId: { type: Schema.Types.ObjectId, ref: 'LabOrder' },
+    workflowStage: { type: String, enum: ['CONTACT', 'APPOINTMENT', 'INTAKE', 'CLINICIAN_OPD', 'LAB_FOLLOWUP', 'FINAL_HANDOFF', 'COMPLETED'] },
+    clinicianDecisionPath: { type: String, enum: ['AI_MEDICATION_SUGGESTION', 'APEXCARE_ESCALATION', 'MY_ASSESSMENT'] },
+    clinicianFollowupAt: Date,
     questions: { type: [patientReviewQuestionSchema], default: [] },
+    answers: { type: [patientReviewAnswerSchema], default: [] },
     vitalsRecordId: { type: Schema.Types.ObjectId, ref: 'VitalRecord' },
     notes: { type: String, trim: true, maxlength: 3000 },
     adherenceSnapshot: { type: patientReviewAdherenceSnapshotSchema },
@@ -860,7 +903,10 @@ const patientReviewSchema = new Schema(
 );
 patientReviewSchema.index({ organizationId: 1, reviewKey: 1 }, { unique: true });
 patientReviewSchema.index({ organizationId: 1, patientId: 1, dueAt: 1, status: 1 });
+patientReviewSchema.index({ organizationId: 1, reviewType: 1, clinicianHandoffAt: 1, status: 1 });
 patientReviewSchema.index({ executionId: 1, milestoneId: 1 }, { unique: true });
+patientReviewSchema.index({ opdVisitId: 1 }, { unique: true, sparse: true });
+patientReviewSchema.index({ appointmentId: 1 }, { unique: true, sparse: true });
 
 
 const clinicalSignalSchema = new Schema({
@@ -1215,6 +1261,11 @@ const opdVisitSchema = new Schema({
   visitAt: { type: Date, required: true, index: true },
   recordedByUserId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
   clinicianId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+  patientReviewId: { type: Schema.Types.ObjectId, ref: 'PatientReview' },
+  labOrderIds: [{ type: Schema.Types.ObjectId, ref: 'LabOrder' }],
+  coordinatorIntakeAnswers: { type: [patientReviewAnswerSchema], default: [] },
+  coordinatorIntakeRecordedByUserId: { type: Schema.Types.ObjectId, ref: 'User' },
+  coordinatorIntakeRecordedAt: Date,
   status: { type: String, enum: ['OPEN', 'COMPLETED', 'PLAN_UPDATE_REQUESTED'], default: 'COMPLETED', index: true },
   reason: { type: String, trim: true, maxlength: 500 },
   onset: { type: String, trim: true, maxlength: 200 },
@@ -1243,6 +1294,14 @@ const opdVisitSchema = new Schema({
   handoverAt: Date,
   assessment: { type: String, trim: true, maxlength: 5000 },
   planAdjustment: { type: String, trim: true, maxlength: 5000 },
+  clinicianDecisionPath: { type: String, enum: ['AI_MEDICATION_SUGGESTION', 'APEXCARE_ESCALATION', 'MY_ASSESSMENT'] },
+  carePlanGenerationStatus: { type: String, enum: ['NOT_REQUIRED', 'QUEUED', 'PROCESSING', 'COMPLETED', 'FAILED'] },
+  carePlanGenerationJobId: { type: String, trim: true, maxlength: 200 },
+  carePlanGenerationError: { type: String, trim: true, maxlength: 1000 },
+  orderedInvestigations: { type: [String], enum: ['LIPID_PROFILE', 'HBA1C', 'CBC', 'CRP', 'RFT', 'LFT', 'OTHER'], default: [] },
+  otherInvestigation: { type: String, trim: true, maxlength: 300 },
+  medicationChanged: { type: Boolean, default: false },
+  medicationChangeNotes: { type: String, trim: true, maxlength: 2000 },
   chronicPlanChangeConfirmed: { type: Boolean, default: false },
   outcome: { type: String, enum: ['NO_PLAN_CHANGE', 'PLAN_UPDATE_REQUIRED'] },
   clinicianReviewedAt: Date,
@@ -1255,6 +1314,7 @@ const opdVisitSchema = new Schema({
 }, { timestamps: true });
 opdVisitSchema.index({ organizationId: 1, patientId: 1, visitAt: -1 });
 opdVisitSchema.index({ appointmentId: 1 }, { unique: true, sparse: true });
+opdVisitSchema.index({ patientReviewId: 1 }, { unique: true, sparse: true });
 
 const appointmentSchema = new Schema({
   organizationId: { type: Schema.Types.ObjectId, ref: 'Organization', required: true, index: true },
@@ -1263,6 +1323,7 @@ const appointmentSchema = new Schema({
   bookedByUserId: { type: Schema.Types.ObjectId, ref: 'User' },
   source: { type: String, enum: ['MANUAL', 'CARE_PLAN'], default: 'MANUAL', required: true },
   careTaskId: { type: Schema.Types.ObjectId, ref: 'CareTask' },
+  patientReviewId: { type: Schema.Types.ObjectId, ref: 'PatientReview' },
   startsAt: { type: Date, required: true },
   endsAt: { type: Date, required: true },
   type: { type: String, enum: ['FOLLOW_UP', 'LAB_REVIEW', 'GENERAL'], required: true, default: 'FOLLOW_UP' },
@@ -1274,6 +1335,7 @@ const appointmentSchema = new Schema({
 }, { timestamps: true });
 appointmentSchema.index({ organizationId: 1, patientId: 1, startsAt: -1 });
 appointmentSchema.index({ careTaskId: 1 }, { unique: true, sparse: true });
+appointmentSchema.index({ patientReviewId: 1 }, { unique: true, sparse: true });
 appointmentSchema.index({ organizationId: 1, clinicianId: 1, startsAt: 1 }, { unique: true, partialFilterExpression: { status: 'SCHEDULED' } });
 appointmentSchema.index({ organizationId: 1, patientId: 1, startsAt: 1 }, { unique: true, partialFilterExpression: { status: 'SCHEDULED' } });
 
@@ -1287,6 +1349,7 @@ export const ApexCareEnrollment = mongoose.model('ApexCareEnrollment', apexCareE
 export const ApexCareReferral = mongoose.model('ApexCareReferral', apexCareReferralSchema);
 export const PrescriptionDocument = mongoose.model('PrescriptionDocument', prescriptionDocumentSchema);
 export const LabDocument = mongoose.model('LabDocument', labDocumentSchema);
+export const LabOrder = mongoose.model('LabOrder', labOrderSchema);
 export const LabResult = mongoose.model('LabResult', labResultSchema);
 export const LabInterpretation = mongoose.model('LabInterpretation', labInterpretationSchema);
 export const MedicationDraft = mongoose.model('MedicationDraft', medicationDraftSchema);

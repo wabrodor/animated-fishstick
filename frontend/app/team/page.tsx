@@ -37,7 +37,9 @@ export default function Team() {
       const created = await createClinicTeamMember({ name: name.trim(), email: email.trim(), role, temporaryPassword });
       setMembers((current) => [...(current || []), created].sort((a, b) => a.name.localeCompare(b.name)));
       setName(''); setEmail(''); setTemporaryPassword('');
-      setNotice(`${created.name} was added. They must change the temporary password at first sign-in.`);
+      setNotice(created.emailNotificationSent
+        ? `${created.name} was added. Their sign-in email was sent, and they must change the temporary password at first sign-in.`
+        : `${created.name} was added, but the sign-in email was not sent. Check SMTP settings and contact platform support before they sign in.`);
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Unable to add team member.'); }
     finally { setCreating(false); }
   }
@@ -89,7 +91,7 @@ export default function Team() {
               <label className="field"><span>Temporary password</span><input required type="password" minLength={12} maxLength={128} autoComplete="new-password" value={temporaryPassword} onChange={(event) => setTemporaryPassword(event.target.value)} aria-describedby="team-password-hint" /></label>
               <small id="team-password-hint" className="muted">At least 12 characters. The new user is required to change it at first sign-in.</small>
               <button type="submit" className="primary" disabled={creating}>{creating ? <><LoaderCircle size={15} className="button-spinner" /> Creating…</> : <><Plus size={15} /> Add team member</>}</button>
-              <div className="team-security-note"><ShieldCheck size={16} /><span>Only clinic admins can manage staff. Do not share temporary passwords through this page.</span></div>
+              <div className="team-security-note"><ShieldCheck size={16} /><span>Only clinic admins can manage staff. A role-specific sign-in email is sent when SMTP is configured; new team members must change their temporary password at first sign-in.</span></div>
             </form>
           </section>
         </Shell>
