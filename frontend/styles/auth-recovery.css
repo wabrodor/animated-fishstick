@@ -1,0 +1,440 @@
+/* ApexCare account recovery: aligned with theme.css, base.css and role-workspaces.css. */
+.auth-recovery-page {
+  position: relative;
+  isolation: isolate;
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: clamp(18px, 4vw, 40px);
+  overflow: hidden;
+  color: var(--color-ink, #0b1220);
+  background:
+    radial-gradient(ellipse at 14% 12%, rgba(22, 119, 255, .13), transparent 39%),
+    radial-gradient(ellipse at 88% 82%, rgba(8, 122, 98, .08), transparent 34%),
+    linear-gradient(145deg, #edf5ff 0%, #f7faff 52%, #eaf2fc 100%);
+}
+
+.auth-recovery-page::before,
+.auth-recovery-page::after {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  width: min(34vw, 360px);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  filter: blur(10px);
+  pointer-events: none;
+  animation: auth-recovery-float 9s ease-in-out infinite;
+}
+
+.auth-recovery-page::before {
+  top: -150px;
+  left: -120px;
+  background: rgba(63, 145, 255, .10);
+}
+
+.auth-recovery-page::after {
+  right: -140px;
+  bottom: -165px;
+  background: rgba(8, 122, 98, .08);
+  animation-delay: -4s;
+}
+
+.auth-recovery-card {
+  position: relative;
+  z-index: 1;
+  width: min(480px, 100%);
+  padding: clamp(23px, 4vw, 34px);
+  border: 1px solid rgba(255, 255, 255, .78);
+  border-radius: 28px;
+  background: rgba(255, 255, 255, .82);
+  box-shadow: 0 24px 70px rgba(27, 67, 117, .13), inset 0 1px rgba(255, 255, 255, .9);
+  backdrop-filter: blur(24px) saturate(1.35);
+  -webkit-backdrop-filter: blur(24px) saturate(1.35);
+}
+
+.auth-recovery-brand {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 0 0 20px;
+  border-bottom: 1px solid rgba(15, 23, 42, .07);
+}
+
+.auth-recovery-brand > div:nth-child(2) {
+  display: grid;
+  gap: 3px;
+}
+
+.auth-recovery-brand > div:nth-child(2) b {
+  color: var(--color-ink, #0b1220);
+  font-size: 16px;
+  letter-spacing: -.025em;
+}
+
+.auth-recovery-brand > div:nth-child(2) small {
+  color: var(--color-muted, #64748b);
+  font-size: 11px;
+}
+
+.auth-recovery-brand-label {
+  margin-left: auto;
+  padding: 6px 9px;
+  border: 1px solid rgba(22, 119, 255, .10);
+  border-radius: 999px;
+  color: var(--color-primary-hover, #0754c2);
+  background: var(--color-primary-soft, #eaf3ff);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: .09em;
+  white-space: nowrap;
+}
+
+.auth-recovery-icon {
+  width: 48px;
+  height: 48px;
+  display: grid;
+  place-items: center;
+  margin-top: 24px;
+  border: 1px solid rgba(22, 119, 255, .12);
+  border-radius: 16px;
+  color: var(--color-primary-hover, #0754c2);
+  background: linear-gradient(145deg, #f5f9ff, #eaf3ff);
+  box-shadow: inset 0 1px rgba(255, 255, 255, .9), 0 8px 22px rgba(22, 119, 255, .07);
+}
+
+.auth-recovery-icon--success {
+  color: var(--color-success, #087a62);
+  border-color: rgba(8, 122, 98, .15);
+  background: linear-gradient(145deg, #f2fcf8, #e5f7ef);
+  box-shadow: inset 0 1px rgba(255, 255, 255, .9), 0 8px 22px rgba(8, 122, 98, .07);
+}
+
+.auth-recovery-heading {
+  margin-top: 19px;
+}
+
+.auth-recovery-heading .eyebrow,
+.auth-recovery-result .eyebrow {
+  color: var(--color-primary-hover, #0754c2);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: .11em;
+  text-transform: uppercase;
+}
+
+.auth-recovery-heading h1,
+.auth-recovery-result h1 {
+  margin: 8px 0 9px;
+  color: var(--color-ink, #0b1220);
+  font-size: clamp(27px, 5vw, 35px);
+  font-weight: 780;
+  line-height: 1.12;
+  letter-spacing: -.052em;
+}
+
+.auth-recovery-heading p,
+.auth-recovery-result p {
+  margin: 0;
+  color: var(--color-muted, #64748b);
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.auth-recovery-result {
+  display: grid;
+  justify-items: start;
+  gap: 9px;
+  margin-top: 23px;
+}
+
+.auth-recovery-result .auth-recovery-icon {
+  margin: 0 0 8px;
+}
+
+.auth-recovery-result p strong {
+  color: #34445a;
+  font-weight: 750;
+  overflow-wrap: anywhere;
+}
+
+.auth-recovery-form {
+  display: grid;
+  gap: 2px;
+  margin-top: 21px;
+}
+
+.auth-recovery-card .field {
+  display: grid;
+  gap: 8px;
+  margin-top: 0;
+}
+
+.auth-recovery-card .field label {
+  color: #42536a;
+  font-size: 12px;
+  font-weight: 750;
+}
+
+.auth-recovery-card .field input {
+  width: 100%;
+  min-width: 0;
+  min-height: 48px;
+  padding: 12px 14px;
+  border: 1px solid rgba(100, 116, 139, .22);
+  border-radius: 14px;
+  outline: 0;
+  color: var(--color-ink, #0b1220);
+  background: rgba(255, 255, 255, .88);
+  font: inherit;
+  font-size: 14px;
+  transition: border-color .18s ease, box-shadow .18s ease, background .18s ease;
+}
+
+.auth-recovery-card .field input::placeholder {
+  color: #91a0b3;
+}
+
+.auth-recovery-card .field input:focus {
+  border-color: rgba(22, 119, 255, .55);
+  background: #fff;
+  box-shadow: 0 0 0 4px rgba(22, 119, 255, .10);
+}
+
+.auth-recovery-card .field input:disabled {
+  cursor: not-allowed;
+  opacity: .65;
+}
+
+.auth-recovery-submit {
+  width: 100%;
+  min-height: 47px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 17px;
+  padding: 12px 17px;
+  border: 0;
+  border-radius: 14px;
+  color: #fff;
+  background: linear-gradient(110deg, var(--color-primary, #1677ff), var(--color-primary-hover, #0754c2));
+  box-shadow: 0 10px 24px rgba(22, 119, 255, .20);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 780;
+  text-align: center;
+  text-decoration: none;
+  cursor: pointer;
+  transition: transform .18s ease, box-shadow .18s ease, opacity .18s ease;
+}
+
+.auth-recovery-submit:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 13px 28px rgba(22, 119, 255, .24);
+}
+
+.auth-recovery-submit:disabled {
+  cursor: not-allowed;
+  opacity: .58;
+  box-shadow: none;
+}
+
+.auth-recovery-secondary {
+  margin-top: 11px;
+  padding: 10px 14px;
+  border: 1px solid rgba(100, 116, 139, .20);
+  border-radius: 12px;
+  color: #33455d;
+  background: rgba(255, 255, 255, .75);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 750;
+  cursor: pointer;
+}
+
+.auth-recovery-secondary:hover {
+  border-color: rgba(22, 119, 255, .28);
+  background: #fff;
+}
+
+.auth-recovery-error {
+  margin-top: 12px;
+  border-color: rgba(169, 50, 69, .18);
+  border-radius: 12px;
+  color: var(--color-danger, #a93245);
+  background: var(--color-danger-soft, #fff0f1);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.auth-recovery-token-notice {
+  display: grid;
+  gap: 7px;
+  margin-top: 18px;
+  padding: 12px 14px;
+  border: 1px solid rgba(169, 50, 69, .16);
+  border-radius: 13px;
+  color: #8e2d3f;
+  background: #fff5f5;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.auth-recovery-token-notice a {
+  color: #0754c2;
+  font-weight: 750;
+  text-decoration: none;
+}
+
+.auth-recovery-token-notice a:hover {
+  text-decoration: underline;
+}
+
+.auth-recovery-password-hint {
+  margin-top: 10px;
+  color: var(--color-muted, #64748b);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.auth-recovery-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 21px;
+  color: var(--color-primary-hover, #0754c2);
+  font-size: 12px;
+  font-weight: 750;
+  text-decoration: none;
+}
+
+.auth-recovery-back:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.auth-recovery-security {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 17px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(15, 23, 42, .07);
+  color: var(--color-muted, #64748b);
+  font-size: 10px;
+  line-height: 1.55;
+}
+
+.auth-recovery-security svg {
+  flex: 0 0 auto;
+  margin-top: 1px;
+  color: var(--color-success, #087a62);
+}
+
+/* Password visibility control used by the shared login and reset fields. */
+.password-input-wrap {
+  position: relative;
+  width: 100%;
+}
+
+.password-input-wrap .password-input {
+  width: 100%;
+  padding-right: 49px !important;
+}
+
+.password-visibility-toggle {
+  position: absolute;
+  top: 50%;
+  right: 8px;
+  width: 35px;
+  height: 35px;
+  display: grid;
+  place-items: center;
+  transform: translateY(-50%);
+  border: 0;
+  border-radius: 10px;
+  color: #687b91;
+  background: transparent;
+  cursor: pointer;
+  transition: color .16s ease, background .16s ease;
+}
+
+.password-visibility-toggle:hover:not(:disabled) {
+  color: var(--color-primary-hover, #0754c2);
+  background: rgba(22, 119, 255, .08);
+}
+
+.password-visibility-toggle:focus-visible {
+  outline: 2px solid var(--color-primary, #1677ff);
+  outline-offset: 1px;
+}
+
+.password-visibility-toggle:disabled {
+  cursor: not-allowed;
+  opacity: .5;
+}
+
+.login-forgot-password-row {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 9px;
+}
+
+.login-forgot-password-row a {
+  color: var(--color-primary-hover, #0754c2);
+  font-size: 12px;
+  font-weight: 750;
+  text-decoration: none;
+}
+
+.login-forgot-password-row a:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* The Apex operations login has a dark card; preserve its existing contrast. */
+.login-experience--apex .password-visibility-toggle {
+  color: #a9bdca;
+}
+
+.login-experience--apex .password-visibility-toggle:hover:not(:disabled) {
+  color: #83e0c9;
+  background: rgba(75, 210, 189, .10);
+}
+
+.login-experience--apex .login-forgot-password-row a {
+  color: #83e0c9;
+}
+
+.auth-recovery-link-button {
+  margin-top: 7px;
+}
+
+@keyframes auth-recovery-float {
+  50% { transform: translate3d(14px, 10px, 0) scale(1.04); }
+}
+
+@media (max-width: 520px) {
+  .auth-recovery-page {
+    padding: 14px;
+  }
+  .auth-recovery-card {
+    padding: 22px;
+    border-radius: 23px;
+  }
+  .auth-recovery-brand-label {
+    font-size: 8px;
+    padding: 5px 7px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .auth-recovery-page::before,
+  .auth-recovery-page::after {
+    animation: none;
+  }
+  .auth-recovery-submit,
+  .password-visibility-toggle {
+    transition: none;
+  }
+}

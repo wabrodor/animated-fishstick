@@ -25,7 +25,7 @@ const authRateLimit = rateLimit({
   legacyHeaders: false,
   message: { error: { code: 'RATE_LIMITED', message: 'Too many authentication attempts. Try again later.' } },
 });
-app.use(pinoHttp({ redact: ['req.headers.authorization', 'req.headers.cookie', 'req.body.password', 'res.headers.set-cookie'] }));
+app.use(pinoHttp({ redact: ['req.headers.authorization', 'req.headers.cookie', 'req.body.password', 'req.body.newPassword', 'req.body.token', 'res.headers.set-cookie'] }));
 
 app.get('/health', (_req, res) => res.status(200).json({ status: 'ok' }));
 app.get('/ready', async (_req, res) => {
@@ -52,6 +52,39 @@ app.get('/ready', async (_req, res) => {
 });
 app.use('/api/v1/auth/login', authRateLimit);
 app.use('/api/v1/auth/register-organization', authRateLimit);
+
+// Password reset request rate limit: 5 requests per IP in 15 minutes.
+app.use('/api/v1/auth/forgot-password', rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 5,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  skip: () => env.NODE_ENV === 'test',
+  message: {
+    error: {
+      code: 'RATE_LIMITED',
+      message: 'Too many password reset requests. Try again later.',
+    },
+  },
+}));
+
+// Password reset submission rate limit: 10 requests per IP in 15 minutes.
+app.use('/api/v1/auth/reset-password', rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  skip: () => env.NODE_ENV === 'test',
+  message: {
+    error: {
+      code: 'RATE_LIMITED',
+      message: 'Too many password reset attempts. Request a new link later.',
+    },
+  },
+}));
+
+
+
 app.use('/api/v1/auth/refresh', rateLimit({ windowMs: 60_000, limit: 30, standardHeaders: 'draft-7', legacyHeaders: false, message: { error: { code: 'RATE_LIMITED', message: 'Too many session refresh requests. Try again shortly.' } } }));
 app.use('/api/v1', publicRouter);
 app.use('/api/v1', requireAuth, protectedRouter);

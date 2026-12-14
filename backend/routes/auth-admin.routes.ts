@@ -1,7 +1,7 @@
 import bcrypt from 'bcrypt';
 import mongoose from 'mongoose';
 import { ensureCarePlanExecution, attachCarePlanTasksToExecution, getCarePlanExecution, getMilestoneDay, transitionCarePlanMilestone } from '../care-plan-execution.js';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { Router, raw, type NextFunction, type Request, type Response } from 'express';
 import { z, ZodError } from 'zod';
 import { env } from '../config.js';
@@ -11,7 +11,7 @@ import { enqueueOutboxEvent } from '../outbox.js';
 import { listNotifications, markAllNotificationsRead, markNotificationRead } from '../notifications.js';
 import { scheduleApexCareReferralEscalation, scheduleCarePlanReviewSla, scheduleCareTaskReminder, scheduleCoordinatorCallSla, scheduleHypertensionDraftGeneration, schedulePrescriptionAnalysis, schedulePrescriptionVerification } from '../queues.js';
 import { buildHypertensionProgressSummary } from '../ai.js';
-import { sendAccountInvitation, sendLoginNotification, sendRegistrationConfirmation } from '../email.js';
+import { sendAccountInvitation, sendLoginNotification, sendRegistrationConfirmation, sendPasswordResetEmail } from '../email.js';
 import { generateHypertensionVisitAssist } from '../visit-assist.js';
 import { approveHypertensionCarePlanDraft, approveHypertensionCarePlanDraftAsApexCare, generateHypertensionCarePlanDraft } from '../ai-care-plan.js';
 import { type MedicationCandidate } from '../prescription-analysis.js';
@@ -131,6 +131,224 @@ publicRouter.post('/auth/register-organization', async (req: Request, res: Respo
     return;
   } catch (error) {
     if (isDuplicateKey(error)) { res.status(409).json({ error: { code: 'EMAIL_EXISTS', message: 'An account with this email already exists.' } }); return; }
+    next(error);
+  }
+});
+// ---------------------------------------------------------------------------
+// Password recovery
+// ---------------------------------------------------------------------------
+
+const forgotPasswordSchema = z.object({
+  email: z.string().trim().email().max(254),
+});
+
+const resetPasswordSchema = z.object({
+  token: z.string().trim().regex(/^[a-f0-9]{64}$/i, 'Invalid reset token.'),
+  newPassword: z.string().min(12).max(128),
+});
+
+const passwordResetAccepted = (res: Response) => res.status(202).json({
+  data: {
+    success: true,
+    message: 'If an active ApexCare account exists for that email, a password reset link has been sent.',
+  },
+});
+
+// Request a password-reset email.
+publicRouter.post('/auth/forgot-password', async (req: Request, res: Response, next) => {
+  try {
+    const input = parseOrReply(forgotPasswordSchema, req.body, res);
+    if (!input) return;
+
+    const user = await User.findOne({
+      email: input.email.toLowerCase(),
+      status: 'ACTIVE',
+    }).select('name email roles organizationId');
+
+    // Never reveal whether an account exists.
+    if (!user) {
+      passwordResetAccepted(res);
+      return;
+    }
+
+    const now = new Date();
+
+    const organizationIsActive = await Organization.exists({
+      _id: user.organizationId,
+      status: 'ACTIVE',
+    });
+
+    if (!organizationIsActive) {
+      passwordResetAccepted(res);
+      return;
+    }
+
+    // Generate a cryptographically secure, 32-byte token.
+    const rawToken = randomBytes(32).toString('hex');
+    const tokenHash = createHash('sha256')
+      .update(rawToken)
+      .digest('hex');
+
+    // Enforce a 60-second resend cooldown atomically.
+    const reserved = await User.updateOne(
+      {
+        _id: user._id,
+        status: 'ACTIVE',
+        $or: [
+          { passwordResetRequestedAt: { $exists: false } },
+          {
+            passwordResetRequestedAt: {
+              $lte: new Date(now.getTime() - 60_000),
+            },
+          },
+        ],
+      },
+      {
+        $set: {
+          passwordResetTokenHash: tokenHash,
+          passwordResetExpiresAt: new Date(
+            now.getTime() + 30 * 60 * 1000,
+          ),
+          passwordResetRequestedAt: now,
+        },
+      },
+    );
+
+    if (reserved.modifiedCount !== 1) {
+      passwordResetAccepted(res);
+      return;
+    }
+
+    let emailSent = false;
+
+    try {
+      emailSent = await sendPasswordResetEmail({
+        name: user.name,
+        email: user.email,
+        roles: user.roles,
+        token: rawToken,
+      });
+    } catch (emailError) {
+      console.warn(
+        'Password reset email could not be sent.',
+        emailError,
+      );
+    }
+
+    // Remove the usable token if email delivery fails.
+    if (!emailSent) {
+      await User.updateOne(
+        {
+          _id: user._id,
+          passwordResetTokenHash: tokenHash,
+        },
+        {
+          $unset: {
+            passwordResetTokenHash: 1,
+            passwordResetExpiresAt: 1,
+          },
+        },
+      );
+    }
+
+    passwordResetAccepted(res);
+  } catch (error) {
+    next(error);
+  }
+});
+
+// Validate the token and save the new password.
+publicRouter.post('/auth/reset-password', async (req: Request, res: Response, next) => {
+  try {
+    const input = parseOrReply(resetPasswordSchema, req.body, res);
+    if (!input) return;
+
+    const now = new Date();
+
+    const tokenHash = createHash('sha256')
+      .update(input.token)
+      .digest('hex');
+
+    const candidate = await User.findOne({
+      passwordResetTokenHash: tokenHash,
+      passwordResetExpiresAt: { $gt: now },
+      status: 'ACTIVE',
+    }).select('_id organizationId');
+
+    if (!candidate) {
+      res.status(400).json({
+        error: {
+          code: 'PASSWORD_RESET_INVALID',
+          message: 'This password reset link is invalid or has expired. Request a new link.',
+        },
+      });
+      return;
+    }
+
+    const organizationIsActive = await Organization.exists({
+      _id: candidate.organizationId,
+      status: 'ACTIVE',
+    });
+
+    if (!organizationIsActive) {
+      res.status(400).json({
+        error: {
+          code: 'PASSWORD_RESET_INVALID',
+          message: 'This password reset link is invalid or has expired. Request a new link.',
+        },
+      });
+      return;
+    }
+
+    const passwordHash = await bcrypt.hash(input.newPassword, 12);
+
+    // Compare-and-set ensures the token can only be used once.
+    const updatedUser = await User.findOneAndUpdate(
+      {
+        _id: candidate._id,
+        status: 'ACTIVE',
+        passwordResetTokenHash: tokenHash,
+        passwordResetExpiresAt: { $gt: now },
+      },
+      {
+        $set: {
+          passwordHash,
+          mustChangePassword: false,
+        },
+        $unset: {
+          passwordResetTokenHash: 1,
+          passwordResetExpiresAt: 1,
+          passwordResetRequestedAt: 1,
+        },
+      },
+      { new: true },
+    ).select('_id');
+
+    if (!updatedUser) {
+      res.status(400).json({
+        error: {
+          code: 'PASSWORD_RESET_INVALID',
+          message: 'This password reset link is invalid or has expired. Request a new link.',
+        },
+      });
+      return;
+    }
+
+    // Revoke every existing refresh session after a password reset.
+    await revokeUserRefreshSessions(
+      String(updatedUser._id),
+      'PASSWORD_RESET',
+    );
+
+    clearRefreshCookie(res);
+
+    res.json({
+      data: {
+        success: true,
+        message: 'Your password has been reset. Sign in with your new password.',
+      },
+    });
+  } catch (error) {
     next(error);
   }
 });

@@ -1,32 +1,30 @@
 /**
- * Normalize an AI-extracted laboratory value without inventing information.
- * The OCR/source text is the authority for both the value and its formatting.
+ * Small helpers for checking an AI lab result against the OCR text.
+ * The OCR text is always the source of truth. The AI is never allowed to
+ * introduce a value that is not present in the uploaded report.
  */
-
 
 /**
- * Canonical form used only to compare OCR evidence. It tolerates layout noise
- * (whitespace, table separators, punctuation spacing and Unicode dash variants)
- * while preserving digits, decimal points, signs, comparison operators and units.
+ * Make text easier to compare without changing any clinically important
+ * characters such as digits, decimal points, minus signs, /, % or < and >.
  */
 export function canonicalizeLabEvidence(value: string): string {
-  return Array.from(value.normalize('NFKC').toLocaleLowerCase())
-    .map((character) => /[\u2010-\u2015\u2212]/u.test(character) ? '-' : character)
-    // Ignore OCR/table punctuation, but preserve decimal points, signs,
-    // comparison operators, slashes, percent signs and all digits.
-    .filter((character) => !/[\s,\u00a0:;|()[\]{}]/u.test(character))
-    .join('');
+  return value
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[\u2010-\u2015\u2212]/g, '-')
+    .replace(/[\s,\u00a0:;|()[\]{}]/g, '');
 }
 
-function compactTestName(value: string): string {
-  return value.normalize('NFKC').toLocaleLowerCase().replace(/[^a-z0-9]+/g, '');
+function compactName(value: string): string {
+  return value.normalize('NFKC').toLowerCase().replace(/[^a-z0-9]/g, '');
 }
 
-// Common laboratory-name variants. These aliases help locate the original
-// row when an AI expands or abbreviates a test name, without relaxing value checks.
-const LAB_TEST_NAME_GROUPS = [
-  ['hba1c', 'a1c', 'glycatedhemoglobin', 'glycosylatedhemoglobin'],
-  ['fastingglucose', 'fastingbloodglucose', 'fastingbloodsugar', 'fbs'],
+// Common names used by laboratories for the same test.
+const TEST_NAME_GROUPS: string[][] = [
+  ['hba1c', 'a1c', 'glycatedhemoglobin', 'glycatedhaemoglobin', 'glycosylatedhemoglobin'],
+  ['fastingplasmaglucose', 'fastingglucose', 'fastingbloodglucose', 'fastingbloodsugar', 'fbs'],
+  ['estimatedaverageglucose', 'averageglucose', 'eag'],
   ['glucose', 'bloodglucose', 'bloodsugar'],
   ['creatinine', 'serumcreatinine'],
   ['urea', 'bloodurea'],
@@ -34,213 +32,190 @@ const LAB_TEST_NAME_GROUPS = [
   ['wbc', 'totalleucocytecount', 'totalwhitebloodcellcount', 'whitebloodcellcount', 'tlc'],
   ['plateletcount', 'platelets', 'platelet', 'plt'],
   ['totalcholesterol', 'cholesteroltotal', 'tc'],
-  ['ldl', 'ldlcholesterol', 'ldlc'],
+  ['ldl', 'ldlcholesterol', 'ldlcholesteroldirect', 'ldlc'],
   ['hdl', 'hdlcholesterol', 'hdlc'],
   ['triglyceride', 'triglycerides', 'tg'],
+  ['egfr', 'estimatedgfr', 'estimatedglomerularfiltrationrate'],
   ['tsh', 'thyroidstimulatinghormone'],
   ['alt', 'sgpt', 'alanineaminotransferase'],
   ['ast', 'sgot', 'aspartateaminotransferase'],
   ['crp', 'creactiveprotein'],
 ];
 
-/** Check a test-name anchor against a source row, including common lab aliases. */
+/** Check whether a source row contains the test name supplied by the AI. */
 export function labTestNameAppearsInSource(sourceText: string, testName: string): boolean {
-  const sourceKey = compactTestName(sourceText);
-  const testKey = compactTestName(testName);
-  if (!sourceKey || !testKey) return false;
-  if (testKey.length >= 3 && sourceKey.includes(testKey)) return true;
-  if (testKey.length < 3 && new RegExp(`(?:^|[^a-z0-9])${testKey}(?:$|[^a-z0-9])`, 'i').test(sourceText)) return true;
+  const source = compactName(sourceText);
+  const test = compactName(testName);
+  if (!source || !test) return false;
 
-  const aliasGroup = LAB_TEST_NAME_GROUPS.find((group) => group.some((alias) => testKey === alias || (alias.length >= 4 && testKey.includes(alias))));
-  if (aliasGroup?.some((alias) => alias.length >= 3
-    ? sourceKey.includes(alias)
-    : new RegExp(`(?:^|[^a-z0-9])${alias}(?:$|[^a-z0-9])`, 'i').test(sourceText))) return true;
+  // Exact names and names that include the same words are accepted first.
+  if (source.includes(test)) return true;
 
-  // For less common tests, require at least one meaningful name token to match.
-  // Generic descriptors alone are not accepted as a test-name anchor.
-  const ignored = new Set(['serum', 'plasma', 'blood', 'whole', 'level', 'test', 'result', 'total', 'direct', 'indirect', 'urine']);
-  const tokens = testName.normalize('NFKC').toLocaleLowerCase().split(/[^a-z0-9]+/).filter((token) => token.length >= 3 && !ignored.has(token));
-  return tokens.length > 0 && tokens.some((token) => sourceKey.includes(token));
+  // Then check common laboratory aliases, for example HbA1c and glycated Hb.
+  const group = TEST_NAME_GROUPS.find((names) => names.includes(test) || names.some((name) => test.includes(name)));
+  if (group && group.some((name) => source.includes(name))) return true;
+
+  // For an uncommon test, require at least one meaningful word to match.
+  const ignoredWords = new Set(['serum', 'plasma', 'blood', 'whole', 'level', 'test', 'result', 'total', 'direct', 'indirect', 'urine', 'estimated']);
+  const words = testName.toLowerCase().split(/[^a-z0-9]+/).filter((word) => word.length >= 3 && !ignoredWords.has(word));
+  return words.some((word) => source.includes(compactName(word)));
 }
 
-type CanonicalEvidenceMap = { value: string; starts: number[]; ends: number[] };
+const NUMBER_TOKEN = /(?<![a-z0-9.])[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?![a-z0-9.])/gi;
+const COMPARISON_TOKEN = /([<>]=?)\s*([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)/g;
 
-function canonicalEvidenceMap(value: string): CanonicalEvidenceMap {
-  let canonical = '';
-  const starts: number[] = [];
-  const ends: number[] = [];
-  for (let index = 0; index < value.length;) {
-    const codePoint = value.codePointAt(index);
-    if (codePoint === undefined) break;
-    const character = String.fromCodePoint(codePoint);
-    const width = character.length;
-    const normalized = character.normalize('NFKC').toLocaleLowerCase();
-    const replacement = /[\u2010-\u2015\u2212]/u.test(character) ? '-' : normalized;
-    for (const outputCharacter of Array.from(replacement)) {
-      if (/[\s,\u00a0:;|()[\]{}]/u.test(outputCharacter)) continue;
-      canonical += outputCharacter;
-      starts.push(index);
-      ends.push(index + width);
-    }
-    index += width;
+function toNumber(value: string): number {
+  return Number(value.replace(/,/g, ''));
+}
+
+/** Convert a plain value such as "7.2" to a number. */
+export function parseUnambiguousLabNumber(valueText: string): number | undefined {
+  const value = valueText.trim();
+  if (!/^[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$/.test(value)) return undefined;
+  const parsed = toNumber(value);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+function findNumberInSource(sourceText: string, expected: number): string | undefined {
+  // Do not mistake a reference threshold such as "< 5" for the measured value.
+  const comparisonRanges: Array<[number, number]> = [];
+  for (const match of sourceText.matchAll(COMPARISON_TOKEN)) {
+    const start = match.index ?? 0;
+    comparisonRanges.push([start, start + match[0].length]);
   }
-  return { value: canonical, starts, ends };
+
+  for (const match of sourceText.matchAll(NUMBER_TOKEN)) {
+    const rawValue = match[0];
+    const start = match.index ?? 0;
+    const end = start + rawValue.length;
+    const isComparisonValue = comparisonRanges.some(([a, b]) => start >= a && end <= b);
+    if (!isComparisonValue && toNumber(rawValue) === expected) return rawValue;
+  }
+  return undefined;
 }
 
 /**
- * Finds a model-quoted evidence fragment within one sanitized OCR buffer line.
- * Returns the exact source slice and its buffer offset for audit traceability.
+ * Check that the measured value exists in the OCR row and return the exact
+ * spelling used by the report (for example, preserve "7.20" rather than "7.2").
+ */
+export function normalizeLabValueText(value: unknown, sourceText: string, maxLength = 80): string {
+  if (!sourceText.trim()) throw new Error('LAB_EXTRACTION_INVALID_SOURCE_TEXT');
+
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) throw new Error('LAB_EXTRACTION_INVALID_VALUE_TEXT');
+    const found = findNumberInSource(sourceText, value);
+    if (!found) throw new Error('LAB_EXTRACTION_SOURCE_EVIDENCE_MISMATCH');
+    return found;
+  }
+
+  if (typeof value !== 'string' || !value.trim() || value.trim().length > maxLength) {
+    throw new Error('LAB_EXTRACTION_INVALID_VALUE_TEXT');
+  }
+
+  const cleanValue = value.trim();
+  const comparison = cleanValue.match(/^([<>]=?)\s*([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)$/);
+  if (comparison) {
+    const expected = toNumber(comparison[2]);
+    const found = [...sourceText.matchAll(COMPARISON_TOKEN)]
+      .find((match) => match[1] === comparison[1] && toNumber(match[2]) === expected);
+    if (!found) throw new Error('LAB_EXTRACTION_SOURCE_EVIDENCE_MISMATCH');
+    return found[0].trim();
+  }
+
+  const numericValue = parseUnambiguousLabNumber(cleanValue);
+  if (numericValue !== undefined) {
+    const found = findNumberInSource(sourceText, numericValue);
+    if (!found) throw new Error('LAB_EXTRACTION_SOURCE_EVIDENCE_MISMATCH');
+    return found;
+  }
+
+  if (!canonicalizeLabEvidence(sourceText).includes(canonicalizeLabEvidence(cleanValue))) {
+    throw new Error('LAB_EXTRACTION_SOURCE_EVIDENCE_MISMATCH');
+  }
+  return cleanValue;
+}
+
+/**
+ * Find the real OCR row for a candidate.
+ * The AI's sourceText is only a hint. The accepted source row is always taken
+ * directly from providerText, never copied from the AI reply.
  */
 export function findLabSourceEvidence(
   sourceBuffer: string,
   reportedSourceText: string,
-  anchors?: { testName?: string; valueText?: unknown },
+  anchors?: { testName?: string; valueText?: unknown; unit?: unknown; referenceRangeText?: unknown },
 ): { sourceText: string; sourceOffset: number } | undefined {
-  const needle = canonicalizeLabEvidence(reportedSourceText);
-  let lineOffset = 0;
-  const lines = sourceBuffer.split(/\r?\n/);
+  const rows = sourceBuffer.split(/\r?\n/);
+  let offset = 0;
 
-  // First prefer a direct normalized match of the provider-quoted source row.
-  if (needle.length >= 5) {
-    for (const line of lines) {
-      const mapped = canonicalEvidenceMap(line);
-      const matchIndex = mapped.value.indexOf(needle);
-      if (matchIndex >= 0) {
-        const start = mapped.starts[matchIndex];
-        const finalIndex = matchIndex + needle.length - 1;
-        const end = mapped.ends[finalIndex];
-        if (start !== undefined && end !== undefined && end > start) {
-          // A direct quote is accepted only when this same OCR row also proves
-          // the candidate test name and value. This avoids matching a quoted
-          // fragment from a different result elsewhere in the report.
-          if (anchors?.testName && anchors.valueText !== undefined && anchors.valueText !== null) {
-            if (!labTestNameAppearsInSource(line, anchors.testName)) {
-              lineOffset += line.length + 1;
-              continue;
-            }
-            try {
-              normalizeLabValueText(anchors.valueText, line);
-            } catch {
-              lineOffset += line.length + 1;
-              continue;
-            }
-          }
-          return { sourceText: line, sourceOffset: lineOffset };
+  for (const row of rows) {
+    // Most reports are now sent to the AI as one complete table row per line.
+    if (anchors?.testName && anchors.valueText !== undefined && anchors.valueText !== null) {
+      const hasTestName = labTestNameAppearsInSource(row, anchors.testName);
+      if (hasTestName) {
+        try {
+          normalizeLabValueText(anchors.valueText, row);
+          const rowEvidence = canonicalizeLabEvidence(row);
+          if (typeof anchors.unit === 'string' && anchors.unit.trim()
+            && !rowEvidence.includes(canonicalizeLabEvidence(anchors.unit))) continue;
+          if (typeof anchors.referenceRangeText === 'string' && anchors.referenceRangeText.trim()
+            && !rowEvidence.includes(canonicalizeLabEvidence(anchors.referenceRangeText))) continue;
+          return { sourceText: row.trim(), sourceOffset: offset };
+        } catch {
+          // Keep checking. The same test can appear more than once in a report.
         }
       }
-      lineOffset += line.length + 1;
-    }
-  }
-
-  // OCR providers and LLMs sometimes reflow table cells or round a displayed
-  // decimal in their quoted sourceText. In that case, anchor to a single actual
-  // sanitized OCR row using BOTH the test name and a value proven in that row.
-  // The returned evidence is still the exact OCR-buffer line, never model text.
-  const testAnchor = anchors?.testName ?? '';
-  const valueAnchor = anchors?.valueText;
-  if (typeof testAnchor !== 'string' || testAnchor.trim().length < 2 || valueAnchor === undefined || valueAnchor === null) return undefined;
-
-  lineOffset = 0;
-  for (const line of lines) {
-    if (labTestNameAppearsInSource(line, testAnchor)) {
-      try {
-        // The test name AND reported value must both be evidenced on this exact row.
-        normalizeLabValueText(valueAnchor, line);
-        return { sourceText: line, sourceOffset: lineOffset };
-      } catch {
-        // Continue looking. The same test may occur more than once in a report.
+    } else if (reportedSourceText) {
+      // Backward-compatible exact quote check for callers without anchors.
+      if (canonicalizeLabEvidence(row).includes(canonicalizeLabEvidence(reportedSourceText))) {
+        return { sourceText: row.trim(), sourceOffset: offset };
       }
     }
-    lineOffset += line.length + 1;
+    offset += row.length + 1;
   }
+
+  // Last fallback: the OCR service may have returned one table cell per line.
+  // Join only a small window and never cross into another recognized lab test.
+  if (!anchors?.testName || anchors.valueText === undefined || anchors.valueText === null) return undefined;
+
+  const expectedTestKey = compactName(anchors.testName);
+  const expectedGroup = TEST_NAME_GROUPS.find((group) =>
+    group.some((name) => expectedTestKey === name || expectedTestKey.includes(name) || name.includes(expectedTestKey)),
+  );
+
+  function isAnotherKnownTest(line: string): boolean {
+    const lineKey = compactName(line);
+    if (!lineKey) return false;
+    return TEST_NAME_GROUPS.some((group) => {
+      if (group === expectedGroup) return false;
+      return group.some((name) => name.length >= 3 && lineKey.includes(name));
+    });
+  }
+
+  offset = 0;
+  for (let start = 0; start < rows.length; start += 1) {
+    for (let size = 2; size <= 6 && start + size <= rows.length; size += 1) {
+      const windowRows = rows.slice(start, start + size);
+
+      // Do not accidentally join this result to the next laboratory test.
+      if (windowRows.slice(1).some(isAnotherKnownTest)) break;
+
+      const joined = windowRows.join(' | ');
+      if (!labTestNameAppearsInSource(joined, anchors.testName)) continue;
+      try {
+        normalizeLabValueText(anchors.valueText, joined);
+        const rowEvidence = canonicalizeLabEvidence(joined);
+        if (typeof anchors.unit === 'string' && anchors.unit.trim()
+          && !rowEvidence.includes(canonicalizeLabEvidence(anchors.unit))) continue;
+        if (typeof anchors.referenceRangeText === 'string' && anchors.referenceRangeText.trim()
+          && !rowEvidence.includes(canonicalizeLabEvidence(anchors.referenceRangeText))) continue;
+        return { sourceText: joined, sourceOffset: offset };
+      } catch {
+        // Try a slightly larger window.
+      }
+    }
+    offset += rows[start].length + 1;
+  }
+
   return undefined;
-}
-
-const NUMERIC_TOKEN = /(?<![A-Za-z0-9.])[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?![A-Za-z0-9.])/g;
-const COMPARISON_TOKEN = /([<>]=?)\s*([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)/g;
-
-function numericValue(value: string): number {
-  return Number(value.replace(/,/g, ''));
-}
-
-function evidenceForm(value: string): string {
-  return value.trim().toLocaleLowerCase().replace(/[\s,\u00a0]/g, '');
-}
-
-function findSourceNumericToken(sourceText: string, expected: number): string | undefined {
-  const comparisonSpans: Array<[number, number]> = [];
-  for (const match of sourceText.matchAll(COMPARISON_TOKEN)) {
-    // Exclude only the threshold token itself; the same number may also be
-    // present as a separate measured result elsewhere in this source row.
-    const start = match.index ?? 0;
-    comparisonSpans.push([start, start + match[0].length]);
-  }
-
-  for (const match of sourceText.matchAll(NUMERIC_TOKEN)) {
-    const raw = match[0];
-    const start = match.index ?? 0;
-    const end = start + raw.length;
-    if (comparisonSpans.some(([spanStart, spanEnd]) => start >= spanStart && end <= spanEnd)) continue;
-    if (numericValue(raw) === expected) return raw;
-  }
-  return undefined;
-}
-
-function findSourceComparison(sourceText: string, operator: string, expected: number): string | undefined {
-  for (const match of sourceText.matchAll(COMPARISON_TOKEN)) {
-    if (match[1] === operator && numericValue(match[2]) === expected) return match[0].trim();
-  }
-  return undefined;
-}
-
-/** Returns a numeric value only for a plain, unqualified number. */
-export function parseUnambiguousLabNumber(valueText: string): number | undefined {
-  const match = valueText.trim().match(/^[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$/);
-  if (!match) return undefined;
-  const value = numericValue(match[0]);
-  return Number.isFinite(value) ? value : undefined;
-}
-
-/**
- * Accepts provider strings or finite JSON numbers. For numeric values, recover
- * the original token from sourceText so decimal precision and grouping survive.
- */
-export function normalizeLabValueText(value: unknown, sourceText: string, maxLength = 80): string {
-  if (typeof sourceText !== 'string' || !sourceText.trim()) {
-    throw new Error('LAB_EXTRACTION_INVALID_SOURCE_TEXT');
-  }
-
-  if (typeof value === 'number') {
-    if (!Number.isFinite(value)) throw new Error('LAB_EXTRACTION_INVALID_VALUE_TEXT');
-    const sourceToken = findSourceNumericToken(sourceText, value);
-    if (!sourceToken) throw new Error('LAB_EXTRACTION_SOURCE_EVIDENCE_MISMATCH');
-    if (sourceToken.length > maxLength) throw new Error('LAB_EXTRACTION_INVALID_VALUE_TEXT');
-    return sourceToken;
-  }
-
-  if (typeof value !== 'string') throw new Error('LAB_EXTRACTION_INVALID_VALUE_TEXT');
-  const normalized = value.trim();
-  if (!normalized || normalized.length > maxLength) throw new Error('LAB_EXTRACTION_INVALID_VALUE_TEXT');
-
-  const comparison = normalized.match(/^([<>]=?)\s*([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)$/);
-  if (comparison) {
-    const sourceComparison = findSourceComparison(sourceText, comparison[1], numericValue(comparison[2]));
-    if (!sourceComparison) throw new Error('LAB_EXTRACTION_SOURCE_EVIDENCE_MISMATCH');
-    if (sourceComparison.length > maxLength) throw new Error('LAB_EXTRACTION_INVALID_VALUE_TEXT');
-    return sourceComparison;
-  }
-
-  const plainNumber = parseUnambiguousLabNumber(normalized);
-  if (plainNumber !== undefined) {
-    const sourceToken = findSourceNumericToken(sourceText, plainNumber);
-    if (!sourceToken) throw new Error('LAB_EXTRACTION_SOURCE_EVIDENCE_MISMATCH');
-    if (sourceToken.length > maxLength) throw new Error('LAB_EXTRACTION_INVALID_VALUE_TEXT');
-    return sourceToken;
-  }
-
-  if (!evidenceForm(sourceText).includes(evidenceForm(normalized))) {
-    throw new Error('LAB_EXTRACTION_SOURCE_EVIDENCE_MISMATCH');
-  }
-
-  return normalized;
 }

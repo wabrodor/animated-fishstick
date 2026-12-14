@@ -18,8 +18,13 @@ export type MedicalOcrResult = {
 /** Calls the private plain PaddleOCR service; OCR text is returned only to the worker. */
 export async function runMedicalDocumentOcr(buffer: Buffer, mimeType: string): Promise<MedicalOcrResult> {
   if (!env.PRESCRIPTION_OCR_ENABLED || !env.PRESCRIPTION_OCR_BASE_URL) {
+    console.info('[Lab OCR] OCR is disabled or not configured.');
     return { status: 'UNAVAILABLE', reason: 'PaddleOCR service is not enabled or configured.' };
   }
+
+  // The source PDF is sent to the configured PaddleOCR server. Keep this server
+  // private/under your control because the PDF can contain patient identifiers.
+  console.info('[Lab OCR] Step 1: Sending the PDF to the configured OCR server.', { fileBytes: buffer.length });
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), env.PRESCRIPTION_OCR_TIMEOUT_MS);
@@ -41,12 +46,16 @@ export async function runMedicalDocumentOcr(buffer: Buffer, mimeType: string): P
       result?: { ocrResults?: Array<{ prunedResult?: { rec_texts?: unknown; rec_scores?: unknown; dt_polys?: unknown } }> };
     } | null;
     if (!response.ok || !payload || (typeof payload.errorCode === 'number' && payload.errorCode !== 0)) {
+      console.error('[Lab OCR] Step 2: OCR server returned an error.', { status: response.status, errorCode: payload?.errorCode ?? null });
       return { status: 'FAILED', reason: `PaddleOCR request failed (code ${payload?.errorCode ?? response.status}).` };
     }
 
     if (!Array.isArray(payload.result?.ocrResults) || payload.result.ocrResults.some((page) => !page?.prunedResult || !Array.isArray(page.prunedResult.rec_texts))) {
+      console.error('[Lab OCR] Step 2: OCR server response format was not recognised.');
       return { status: 'FAILED', reason: 'PaddleOCR returned an unexpected response format.' };
     }
+
+    console.info('[Lab OCR] Step 2: OCR server returned text.', { pages: payload.result.ocrResults.length });
 
     const lines: MedicalOcrLine[] = [];
     let characterCount = 0;
@@ -76,11 +85,13 @@ export async function runMedicalDocumentOcr(buffer: Buffer, mimeType: string): P
       if (characterCount >= 20_000) break;
     }
     const rawText = lines.map((line) => line.text).join('\n');
+    console.info('[Lab OCR] Step 3: OCR text is ready.', { lineCount: lines.length, textCharacters: rawText.length });
     return { status: 'COMPLETED', rawText, lines, ...(!rawText ? { warningCode: 'NO_TEXT_DETECTED' as const } : {}) };
   } catch (error) {
     const reason = error instanceof Error && error.name === 'AbortError'
       ? `PaddleOCR timed out after ${env.PRESCRIPTION_OCR_TIMEOUT_MS} ms.`
       : 'PaddleOCR service could not be reached.';
+    console.error('[Lab OCR] OCR request failed.', { reason });
     return { status: 'FAILED', reason };
   } finally {
     clearTimeout(timeout);

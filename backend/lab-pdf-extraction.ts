@@ -5,6 +5,11 @@ import { readLabPdf } from './storage.js';
 import { runMedicalDocumentOcr } from './medical-document-ocr.js';
 
 export const LAB_PDF_EXTRACTION_VERSION = 2;
+
+function logStep(message: string, details: Record<string, string | number | boolean> = {}) {
+  // Never print extracted report text or patient information to the console.
+  console.info(`[Lab PDF] ${message}`, details);
+}
 const PROCESSING_LEASE_MS = 10 * 60 * 1000;
 const MAX_EXTRACTED_TEXT = 100_000;
 
@@ -159,20 +164,25 @@ async function ensureLabExtractionOutbox(document: { _id: unknown; clinicOrganiz
 }
 
 export async function processLabDocumentExtraction(documentId: string, now = new Date(), processingVersion = 1) {
+  logStep('Step 1: Claiming uploaded PDF for extraction.');
   const document = await claimLabDocumentExtraction(documentId, now, processingVersion);
   if (!document) {
     const completed = await LabDocument.findOne({ _id: documentId, ...(processingVersion === 1 ? { $or: [{ processingVersion: 1 }, { processingVersion: { $exists: false } }] } : { processingVersion }), extractionStatus: 'COMPLETED' }).select('_id clinicOrganizationId patientId apexcareOrganizationId sha256 processingVersion').lean();
     if (completed) await ensureLabExtractionOutbox(completed);
+    logStep('PDF was already extracted or is currently being extracted.');
     return { processed: false, idempotent: true };
   }
 
   let extractionPersisted = false;
   try {
+    logStep('Step 2: Reading the stored PDF.');
     const pdf = await readLabPdf(document.storageKey, document.storageProvider);
+    logStep('Step 3: Starting OCR.', { pdfBytes: pdf.length });
     const ocr = await runMedicalDocumentOcr(pdf, 'application/pdf');
     if (ocr.status === 'FAILED') throw new Error('PADDLEOCR_REQUEST_FAILED');
     const extractedText = ocr.status === 'COMPLETED' ? (ocr.rawText ?? '') : extractPdfText(pdf);
     const legacyPdfFallback = ocr.status === 'UNAVAILABLE';
+    logStep('Step 4: OCR step finished.', { ocrStatus: ocr.status, textCharacters: extractedText.length, ocrLineCount: ocr.lines?.length ?? 0 });
     const updated = await LabDocument.updateOne(
       {
         _id: document._id,
@@ -203,10 +213,12 @@ export async function processLabDocumentExtraction(documentId: string, now = new
     );
     if (updated.modifiedCount !== 1) throw new Error('LAB_PDF_EXTRACTION_COMPLETION_NOT_PERSISTED');
     extractionPersisted = true;
+    logStep('Step 5: OCR text saved. Queuing lab result structuring.', { textCharacters: extractedText.length });
     await ensureLabExtractionOutbox(document);
     return { processed: true, idempotent: false, documentId: String(document._id), textLength: extractedText.length };
   } catch (error) {
     const message = error instanceof Error ? error.message : 'LAB_PDF_EXTRACTION_FAILED';
+    logStep('PDF extraction failed.', { reason: /^[A-Z0-9_:-]+$/.test(message) ? message : 'LAB_PDF_EXTRACTION_FAILED' });
     if (!extractionPersisted) {
       await LabDocument.updateOne(
         { _id: document._id, $and: [processingVersion === 1 ? { $or: [{ processingVersion: 1 }, { processingVersion: { $exists: false } }] } : { processingVersion }], extractionStatus: 'PROCESSING' },

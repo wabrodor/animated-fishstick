@@ -14,6 +14,7 @@ vi.mock('../queues.js', async () => {
     scheduleCoordinatorCallSla: vi.fn().mockResolvedValue('test-coordinator-call-sla-job'),
     scheduleCareTaskReminder: vi.fn().mockResolvedValue('test-care-task-reminder-job'),
     scheduleCarePlanReviewSla: vi.fn().mockResolvedValue('test-care-plan-review-sla-job'),
+    scheduleNutritionPlanReview: vi.fn().mockResolvedValue('test-nutrition-plan-review-job'),
     scheduleOpdTriageAcknowledgementSla: vi.fn().mockResolvedValue('test-opd-triage-sla-job'),
   };
 });
@@ -41,6 +42,7 @@ let OpdTriageEvent: typeof import('../models.js')['OpdTriageEvent'];
 let Subscription: typeof import('../models.js')['Subscription'];
 let ApexCareEnrollment: typeof import('../models.js')['ApexCareEnrollment'];
 let DietitianAssessment: typeof import('../models.js')['DietitianAssessment'];
+let NutritionPlan: typeof import('../models.js')['NutritionPlan'];
 let ApexCareReferral: typeof import('../models.js')['ApexCareReferral'];
 let PrescriptionDocument: typeof import('../models.js')['PrescriptionDocument'];
 let LabDocument: typeof import('../models.js')['LabDocument'];
@@ -122,6 +124,7 @@ beforeAll(async () => {
     Subscription,
     ApexCareEnrollment,
     DietitianAssessment,
+    NutritionPlan,
     ApexCareReferral,
     PrescriptionDocument,
     LabDocument,
@@ -160,6 +163,7 @@ beforeEach(async () => {
     Subscription.deleteMany({}),
     ApexCareEnrollment.deleteMany({}),
     DietitianAssessment.deleteMany({}),
+    NutritionPlan.deleteMany({}),
     ApexCareReferral.deleteMany({}),
     PrescriptionDocument.deleteMany({}),
     LabDocument.deleteMany({}),
@@ -351,7 +355,7 @@ beforeEach(async () => {
     name: 'ApexCare Doctor',
     email: 'apexcare-doctor@test.local',
     passwordHash,
-    roles: ['APEXCARE_DOCTOR'],
+    roles: ['APEXCARE_COORDINATOR'],
   });
   apexcareDoctorId = String(apexcareDoctor._id);
 
@@ -464,7 +468,7 @@ beforeEach(async () => {
   apexcareDoctorToken = issueAccessToken({
     userId: apexcareDoctorId,
     organizationId: apexcareOrganizationId,
-    roles: ['APEXCARE_DOCTOR'],
+    roles: ['APEXCARE_COORDINATOR'],
   });
 });
 
@@ -866,7 +870,7 @@ describe('ApexCare provider security boundaries', () => {
     await Patient.updateOne({ _id: patientId, organizationId }, { $set: { enrollmentStatus: 'ENROLLED' } });
 
     const response = await request(app)
-      .post(`/api/v1/apexcare/patients/${patientId}/dietitian-assessment`)
+      .post(`/api/v1/apexcare/patients/${patientId}/nutrition-plan`)
       .set('Authorization', `Bearer ${apexcareDietitianAToken}`)
       .send({ remarks: 'Diet assessment completed.' });
 
@@ -874,7 +878,7 @@ describe('ApexCare provider security boundaries', () => {
     expect(response.body.error.code).toBe('COORDINATOR_CALL_REQUIRED');
   });
 
-  it('queues one idempotent care-plan generation job for one dietitian assessment', async () => {
+  it('versions repeated nutrition-plan submissions without creating duplicate assessments', async () => {
     await ApexCareEnrollment.updateOne(
       { patientId, apexcareOrganizationId },
       {
@@ -895,38 +899,31 @@ describe('ApexCare provider security boundaries', () => {
 
     const queues = await import('../queues.js');
     const schedule = vi.mocked(queues.scheduleHypertensionDraftGeneration);
+    const scheduleCallsBefore = schedule.mock.calls.length;
 
     const first = await request(app)
-      .post(`/api/v1/apexcare/patients/${patientId}/dietitian-assessment`)
+      .post(`/api/v1/apexcare/patients/${patientId}/nutrition-plan`)
       .set('Authorization', `Bearer ${apexcareDietitianAToken}`)
       .send({ remarks: 'Diet assessment completed.' });
 
-    expect(first.status).toBe(202);
-    expect(first.body.data.carePlanGenerationStatus).toBe('QUEUED');
-    expect(schedule).toHaveBeenCalledTimes(1);
-    expect(schedule.mock.calls[0][0]).toMatchObject({
-      patientId,
-      clinicOrganizationId: organizationId,
-      apexcareOrganizationId,
-      enrollmentId: expect.any(String),
-      assessmentId: expect.any(String),
-      attempt: 1,
-    });
+    expect(first.status).toBe(201);
+    expect(first.body.data.nutritionPlan.version).toBe(1);
 
     const second = await request(app)
-      .post(`/api/v1/apexcare/patients/${patientId}/dietitian-assessment`)
+      .post(`/api/v1/apexcare/patients/${patientId}/nutrition-plan`)
       .set('Authorization', `Bearer ${apexcareDietitianAToken}`)
       .send({ remarks: 'Same assessment retried by the client.' });
 
-    expect(second.status).toBe(202);
+    expect(second.status).toBe(201);
     expect(second.body.data.assessment._id).toBe(first.body.data.assessment._id);
-    expect(second.body.data.jobId).toBe(first.body.data.jobId);
-    expect(schedule).toHaveBeenCalledTimes(1);
+    expect(second.body.data.nutritionPlan.version).toBe(2);
+    expect(schedule.mock.calls.length).toBe(scheduleCallsBefore);
     expect(await DietitianAssessment.countDocuments({ patientId })).toBe(1);
+    expect(await NutritionPlan.countDocuments({ patientId })).toBe(2);
 
   });
 
-  it('creates a new generation attempt after a failed job without creating another assessment', async () => {
+  it('does not retry care-plan generation through the nutrition-plan endpoint', async () => {
     const enrollment = await ApexCareEnrollment.findOneAndUpdate(
       { patientId, apexcareOrganizationId },
       {
@@ -960,15 +957,16 @@ describe('ApexCare provider security boundaries', () => {
     const schedule = vi.mocked(queues.scheduleHypertensionDraftGeneration);
     const scheduleCallsBeforeRetry = schedule.mock.calls.length;
     const response = await request(app)
-      .post(`/api/v1/apexcare/patients/${patientId}/dietitian-assessment`)
+      .post(`/api/v1/apexcare/patients/${patientId}/nutrition-plan`)
       .set('Authorization', `Bearer ${apexcareDietitianAToken}`)
       .send({ remarks: 'Retry request.' });
 
-    expect(response.status).toBe(202);
+    expect(response.status).toBe(201);
     expect(response.body.data.assessment._id).toBe(String(assessment._id));
-    expect(schedule.mock.calls.length).toBe(scheduleCallsBeforeRetry + 1);
-    expect(schedule.mock.calls[schedule.mock.calls.length - 1][0].attempt).toBe(2);
+    expect(schedule.mock.calls.length).toBe(scheduleCallsBeforeRetry);
     expect(await DietitianAssessment.countDocuments({ apexCareEnrollmentId: enrollment._id })).toBe(1);
+    const updatedEnrollment = await ApexCareEnrollment.findById(enrollment._id).lean();
+    expect(updatedEnrollment?.carePlanGenerationStatus).toBe('FAILED');
   });
 
   let dietitianCaseId: string;
@@ -1843,7 +1841,7 @@ describe('Phase 2D clinical review boundaries', () => {
     expect(response.body.error.code).toBe('CLINICAL_REVIEW_PENDING');
   });
 
-  it('allows an ApexCare doctor to claim and approve an escalated clinical review', async () => {
+  it('allows an ApexCare coordinator to claim and approve an escalated clinical review', async () => {
     const { reviewCase } = await createClinicalReviewFixture('APEXCARE_REVIEW');
 
     const queue = await request(app)
@@ -1877,7 +1875,7 @@ describe('Phase 2D clinical review boundaries', () => {
     expect(response.status).toBe(403);
   });
 
-  it('prevents an ApexCare doctor from accessing a case owned by another ApexCare organization', async () => {
+  it('prevents an ApexCare coordinator from accessing a case owned by another ApexCare organization', async () => {
     const { reviewCase } = await createClinicalReviewFixture('APEXCARE_REVIEW');
     const foreignApexCare = await Organization.create({ name: 'Foreign ApexCare', type: 'APEXCARE', status: 'ACTIVE' });
     const passwordHash = await bcrypt.hash('TestPassword@123', 4);
@@ -1886,12 +1884,12 @@ describe('Phase 2D clinical review boundaries', () => {
       name: 'Foreign ApexCare Doctor',
       email: 'foreign-apexcare-doctor@test.local',
       passwordHash,
-      roles: ['APEXCARE_DOCTOR'],
+      roles: ['APEXCARE_COORDINATOR'],
     });
     const foreignToken = issueAccessToken({
       userId: String(foreignDoctor._id),
       organizationId: String(foreignApexCare._id),
-      roles: ['APEXCARE_DOCTOR'],
+      roles: ['APEXCARE_COORDINATOR'],
     });
 
     const response = await request(app)
@@ -2017,7 +2015,7 @@ describe('ApexCare organization isolation', () => {
     expect(response.body.error.code).toBe('PATIENT_NOT_FOUND');
   });
 
-  it('allows a clinic coordinator to complete an accessible milestone but blocks an ApexCare doctor', async () => {
+  it('allows a clinic coordinator to complete an accessible milestone but blocks an ApexCare coordinator', async () => {
     const plan = await CarePlan.create({
       organizationId,
       patientId,

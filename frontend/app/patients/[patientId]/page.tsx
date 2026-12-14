@@ -1,7 +1,7 @@
 "use client";
 
 import { CoordinatorEnrollment } from "@/components/CordinatorEnrollment";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import {
@@ -28,6 +28,10 @@ import {
   Phone,
   ClipboardCheck,
   CheckCircle2,
+  Sparkles,
+  PencilLine,
+  CircleCheck,
+  CircleAlert,
 } from "lucide-react";
 
 import { Shell, Gate } from "@/components/Shell";
@@ -120,6 +124,70 @@ function labStructuringMessage(errorCode?: string) {
   return 'The OCR completed, but the result rows could not be processed. Retry extraction or review the original report manually.';
 }
 
+
+type LabUiProgress = {
+  state: 'PROCESSING' | 'COMPLETED' | 'FAILED';
+  percent: number;
+  label: string;
+  detail: string;
+};
+
+function getLabUiProgress(doc: LabDocument): LabUiProgress {
+  if (doc.extractionStatus === 'FAILED' || doc.structuringStatus === 'FAILED') {
+    return {
+      state: 'FAILED',
+      percent: 100,
+      label: 'We could not finish processing this report',
+      detail: 'The report is uploaded, but the test results could not be prepared. A team member can review it or retry processing.',
+    };
+  }
+
+  if (doc.interpretationStatus === 'FAILED') {
+    return {
+      state: 'FAILED',
+      percent: 100,
+      label: 'Lab results are ready, but the AI summary needs attention',
+      detail: 'The extracted test results are saved. A clinician can still review them while the AI summary is checked.',
+    };
+  }
+
+  if (doc.structuringStatus === 'COMPLETED') {
+    if (doc.interpretationStatus === 'PROCESSING') {
+      return {
+        state: 'PROCESSING',
+        percent: 88,
+        label: 'Preparing the clinician summary',
+        detail: 'Your test results are ready. The clinical summary is being prepared.',
+      };
+    }
+
+    return {
+      state: 'COMPLETED',
+      percent: 100,
+      label: 'Report ready for clinician review',
+      detail: doc.interpretationStatus === 'NOT_STARTED'
+        ? 'The test values have been extracted and are ready for clinician review.'
+        : 'The report has been processed successfully.',
+    };
+  }
+
+  if (doc.extractionStatus === 'COMPLETED') {
+    return {
+      state: 'PROCESSING',
+      percent: doc.structuringStatus === 'PROCESSING' ? 68 : 52,
+      label: 'Organising the test results',
+      detail: 'The report has been read. We are preparing the results for review.',
+    };
+  }
+
+  return {
+    state: 'PROCESSING',
+    percent: doc.extractionStatus === 'PROCESSING' ? 34 : 18,
+    label: 'Reading the uploaded report',
+    detail: 'Please keep this page open or return later. This usually takes a short time.',
+  };
+}
+
 type Section = "overview" | "care" | "vitals" | "labs" | "signals" | "appointments" | "medications" | "opd" | "services";
 
 function asLocalDateTime(value?: string) {
@@ -198,6 +266,7 @@ export default function PatientPage() {
   const [services, setServices] = useState<ServiceCase[]>([]);
   const [labDocs, setLabDocs] = useState<LabDocument[]>([]);
   const [labData, setLabData] = useState<Record<string, { results: LabResult[]; interpretation?: LabInterpretation }>>({});
+  const [labSummaryDrafts, setLabSummaryDrafts] = useState<Record<string, { clinician: string; patient: string }>>({});
   const [labUploadBusy, setLabUploadBusy] = useState(false);
   const [labUploadFeedback, setLabUploadFeedback] = useState<{ text: string; error: boolean } | null>(null);
   const [labReviewId, setLabReviewId] = useState<string | null>(null);
@@ -285,6 +354,9 @@ export default function PatientPage() {
   const clinician = roles.clinician;
   const coordinator = roles.coordinator;
   const admin = roles.admin;
+  // Coordinators must never receive or render clinical signal data, even if an
+  // account happens to carry both CLINICIAN and CLINIC_COORDINATOR roles.
+  const canViewClinicalSignals = clinician && !coordinator;
 
   // ==========================================================
   // NEW: Patient lifecycle state
@@ -381,11 +453,11 @@ export default function PatientPage() {
       setGeneralHistoryError(null);
       const [labsResult, signalResult, historyResult, expertOpinionResult] = await Promise.allSettled([
         labDocuments(patientId),
-        clinician ? clinicalSignals(patientId) : Promise.resolve([]),
+        canViewClinicalSignals ? clinicalSignals(patientId) : Promise.resolve([]),
         clinician ? patientApexGeneralHistory(patientId) : Promise.resolve(null),
-        clinician ? patientExpertOpinions(patientId) : Promise.resolve([]),
+        canViewClinicalSignals ? patientExpertOpinions(patientId) : Promise.resolve([]),
       ]);
-      if (expertOpinionResult.status === 'fulfilled') setExpertOpinions(expertOpinionResult.value);
+      if (canViewClinicalSignals && expertOpinionResult.status === 'fulfilled') setExpertOpinions(expertOpinionResult.value);
       if (historyResult.status === 'fulfilled') {
         setGeneralHistory(historyResult.value);
       } else {
@@ -403,7 +475,7 @@ export default function PatientPage() {
         })) : [];
         setLabData(Object.fromEntries(entries));
       }
-      if (signalResult.status === "fulfilled") setSignals(signalResult.value);
+      if (canViewClinicalSignals && signalResult.status === "fulfilled") setSignals(signalResult.value);
     }
 
     // --------------------------------------------------------
@@ -425,17 +497,60 @@ export default function PatientPage() {
   }
 
 
+  // Refresh just the lab panel. The OCR and AI jobs run in the background,
+  // so a full Patient 360 reload is unnecessary while waiting for a report.
+  const refreshLabRecords = useCallback(async () => {
+    const documents = await labDocuments(patientId);
+    setLabDocs(documents);
+
+    if (!clinician) return;
+    const entries = await Promise.all(documents.slice(0, 8).map(async (doc) => {
+      const [resultSet, interpretation] = await Promise.allSettled([
+        labResults(patientId, doc._id),
+        labInterpretation(patientId, doc._id),
+      ]);
+      return [doc._id, {
+        results: resultSet.status === 'fulfilled' ? resultSet.value.results : [],
+        interpretation: interpretation.status === 'fulfilled' ? interpretation.value : undefined,
+      }] as const;
+    }));
+    setLabData(Object.fromEntries(entries));
+  }, [patientId, clinician]);
+
+  useEffect(() => {
+    // While OCR, result structuring or interpretation is running, refresh the
+    // lab panel every 5 seconds so the clinician does not have to reload.
+    if (section !== 'labs' || (!clinician && !coordinator)) return;
+    const stillProcessing = labDocs.some((doc) =>
+      ['NOT_STARTED', 'QUEUED', 'PROCESSING'].includes(doc.extractionStatus ?? '') ||
+      ['NOT_STARTED', 'PROCESSING'].includes(doc.structuringStatus ?? '') ||
+      ['NOT_STARTED', 'PROCESSING'].includes(doc.interpretationStatus ?? '') ||
+      (!doc.interpretationStatus && doc.structuringStatus === 'COMPLETED')
+    );
+    if (!stillProcessing) return;
+
+    const timer = window.setInterval(() => {
+      void refreshLabRecords().catch((error) => {
+        console.error('[Patient 360] Lab panel refresh failed.', error);
+      });
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [section, clinician, coordinator, labDocs, refreshLabRecords]);
+
   useEffect(() => {
     refresh().catch((error) => {
       setMessage(
         error instanceof Error ? error.message : "Unable to load patient.",
       );
     });
-  }, [patientId, clinician]);
+  }, [patientId, clinician, coordinator]);
 
   useEffect(() => {
     const requested = new URLSearchParams(window.location.search).get('section');
-    if (requested && ['overview', 'care', 'vitals', 'labs', 'signals', 'appointments', 'medications', 'opd', 'services'].includes(requested)) setSection(requested as Section);
+    const allowedRequestedSections = ['overview', 'care', 'vitals', 'labs', 'appointments', 'medications', 'opd', 'services'];
+    if (requested === 'signals' && canViewClinicalSignals) setSection('signals');
+    else if (requested && allowedRequestedSections.includes(requested)) setSection(requested as Section);
+    else if (requested === 'signals' && !canViewClinicalSignals) setSection('overview');
     const reviewId = new URLSearchParams(window.location.search).get('reviewId');
     if (reviewId && coordinator) {
       setOpdLinkedReviewId(reviewId);
@@ -475,14 +590,23 @@ export default function PatientPage() {
     } catch (error) { setMessage(error instanceof Error ? error.message : 'Unable to update the care milestone.'); } finally { setClinicalActionBusy(null); }
   }
 
-  async function handleLabReview(documentId: string, decision: 'APPROVED' | 'MODIFIED' | 'REJECTED') {
+  async function handleLabReview(
+    documentId: string,
+    decision: 'APPROVED' | 'MODIFIED' | 'REJECTED',
+    summaries?: { clinicianApprovedSummary: string; patientApprovedSummary: string },
+  ) {
     setClinicalActionBusy(`lab:${documentId}`);
     setMessage("");
     try {
-      const updated = await reviewLabInterpretation(patientId, documentId, { decision });
+      const updated = await reviewLabInterpretation(patientId, documentId, { decision, ...summaries });
       setLabData((current) => ({ ...current, [documentId]: { ...current[documentId], interpretation: updated } }));
-      setMessage(decision === 'REJECTED' ? 'Lab interpretation rejected.' : 'Lab interpretation reviewed successfully.');
-      if (decision !== 'REJECTED') setSignals(await clinicalSignals(patientId));
+      setLabSummaryDrafts((current) => {
+        const next = { ...current };
+        delete next[documentId];
+        return next;
+      });
+      setMessage(decision === 'REJECTED' ? 'Lab interpretation rejected.' : 'Lab interpretation approved and the patient-friendly summary has been published.');
+      if (canViewClinicalSignals && decision !== 'REJECTED') setSignals(await clinicalSignals(patientId));
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Unable to review the lab interpretation.');
     } finally {
@@ -503,7 +627,7 @@ export default function PatientPage() {
       setLabReviewId(reviewId || null);
       await uploadLabDocument(patientId, file, reviewId);
       setLabUploadFeedback({ text: reviewId ? 'Lab report uploaded and linked to the lab-only review. Return to the review queue to close it.' : 'Lab report uploaded. OCR and extraction are queued.', error: false });
-      await refreshClinicalData();
+      await refreshLabRecords();
     } catch (error) {
       setLabUploadFeedback({ text: error instanceof Error ? error.message : 'Unable to upload the lab report.', error: true });
     } finally { setLabUploadBusy(false); }
@@ -514,7 +638,7 @@ export default function PatientPage() {
     try {
       await retryLabDocument(patientId, documentId, stage);
       setMessage(`${stage === 'OCR' ? 'OCR' : stage === 'AI_EXTRACTION' ? 'AI extraction' : 'AI interpretation'} retry queued.`);
-      await refreshClinicalData();
+      await refreshLabRecords();
     } catch (error) { setMessage(error instanceof Error ? error.message : 'Unable to retry document processing.'); }
     finally { setClinicalActionBusy(null); }
   }
@@ -684,14 +808,36 @@ export default function PatientPage() {
   }
 
   async function handleSignalReview(signalId: string, decision: 'ACTION_REQUIRED' | 'REVIEWED' | 'DISMISSED', notes?: string) {
+    if (!canViewClinicalSignals) return;
     setClinicalActionBusy(`signal:${signalId}`);
     setMessage("");
     try {
       const result = await reviewClinicalSignal(signalId, { decision, notes });
-      if (decision === 'ACTION_REQUIRED' || decision === 'DISMISSED' || decision === 'REVIEWED') {
-        setSignals((current) => current.map((signal) => signal._id === signalId ? result.signal : signal));
+      if (decision === 'ACTION_REQUIRED' && result.task) {
+        const task = result.task;
+        setSignals((current) => current.map((signal) => signal._id === signalId ? {
+          ...result.signal,
+          coordinatorFollowUp: {
+            taskId: task._id,
+            carePlanId: task.carePlanId,
+            status: task.status,
+            dueAt: task.dueAt,
+            assignedCoordinatorUserId: task.assignedCoordinatorUserId ?? null,
+            assignedCoordinatorName: task.assignedCoordinatorName ?? null,
+            claimedAt: task.claimedAt ?? null,
+            outcome: task.coordinatorOutcome ?? null,
+            outcomeNotes: task.coordinatorOutcomeNotes ?? null,
+            outcomeAt: task.coordinatorOutcomeAt ?? null,
+            outcomeByUserId: task.coordinatorOutcomeByUserId ?? null,
+          },
+        } : signal));
+      } else {
+        setSignals((current) => current.map((signal) => signal._id === signalId ? {
+          ...result.signal,
+          coordinatorFollowUp: result.signal.coordinatorFollowUp ?? signal.coordinatorFollowUp,
+        } : signal));
       }
-      setMessage(decision === 'ACTION_REQUIRED' ? 'Follow-up assigned to the clinic coordinator and added to their prioritized task list.' : decision === 'DISMISSED' ? 'Clinical signal dismissed.' : 'Clinical signal reviewed.');
+      setMessage(decision === 'ACTION_REQUIRED' ? 'Follow-up added to the clinic coordinator worklist. The clinical signal will remain open for clinician review.' : decision === 'DISMISSED' ? 'Clinical signal dismissed.' : 'Clinical signal reviewed.');
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Unable to review the clinical signal.');
     } finally {
@@ -700,6 +846,7 @@ export default function PatientPage() {
   }
 
   async function handleExpertOpinionRequest(signal: ClinicalSignal) {
+    if (!canViewClinicalSignals) return;
     const evidence = signal.evidence && typeof signal.evidence === 'object' ? signal.evidence as Record<string, unknown> : {};
     const documentId = String(evidence.labDocumentId || '');
     if (!documentId) { setMessage('This lab signal is missing its source report link. Open the lab report and confirm the source before requesting review.'); return; }
@@ -846,6 +993,15 @@ export default function PatientPage() {
     finally { setClinicalActionBusy(null); }
   }
 
+  // The Lab tab has its own lightweight refresh so background processing
+  // does not reload unrelated Patient 360 sections.
+  async function refreshLabPanel() {
+    setClinicalActionBusy('refresh');
+    try { await refreshLabRecords(); } catch (error) { setMessage(error instanceof Error ? error.message : 'Unable to refresh lab records.'); } finally { setClinicalActionBusy(null); }
+  }
+
+  // Keep the full Patient 360 refresh for non-lab workflows such as the
+  // coordinator medical-history retry action.
   async function refreshClinicalData() {
     setClinicalActionBusy('refresh');
     try { await refresh(); } catch (error) { setMessage(error instanceof Error ? error.message : 'Unable to refresh clinical data.'); } finally { setClinicalActionBusy(null); }
@@ -873,14 +1029,28 @@ export default function PatientPage() {
   );
 
   const zeroAdherenceSignal = signals.find((signal) => {
-    if (!['OPEN', 'ACTION_REQUIRED'].includes(signal.status)) return false;
+    if (signal.status !== 'OPEN') return false;
     if (signal.sourceType !== 'ADHERENCE_REVIEW' || !signal.evidence || typeof signal.evidence !== 'object') return false;
     const evidence = signal.evidence as Record<string, unknown>;
     return Number(evidence.totalDueTasks) > 0 && Number(evidence.completionRate) === 0;
   });
-  const abnormalLabSignal = signals.find((signal) => ['OPEN', 'ACTION_REQUIRED'].includes(signal.status) && (signal.kind === 'ABNORMAL_LAB' || signal.kind === 'URGENT_LAB'));
-  const coordinatorHandoffPending = signals.some((signal) => signal.status === 'ACTION_REQUIRED');
-  const canOfferSignalActions = Boolean(clinician && zeroAdherenceSignal && abnormalLabSignal && !coordinatorHandoffPending);
+  const abnormalLabSignal = signals.find((signal) => signal.status === 'OPEN' && (signal.kind === 'ABNORMAL_LAB' || signal.kind === 'URGENT_LAB'));
+  const hasActionRequiredSignals = signals.some((signal) => signal.status === 'ACTION_REQUIRED');
+  useEffect(() => {
+    if (!canViewClinicalSignals || !patientId || !hasActionRequiredSignals) return;
+    let active = true;
+    const timer = window.setInterval(async () => {
+      try {
+        const latest = await clinicalSignals(patientId);
+        if (active) setSignals(latest);
+      } catch {
+        // Keep the current patient view intact when a background refresh is temporarily unavailable.
+      }
+    }, 15000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [patientId, canViewClinicalSignals, hasActionRequiredSignals]);
+
+  const canOfferSignalActions = Boolean(canViewClinicalSignals && zeroAdherenceSignal && abnormalLabSignal);
   const bloodPressureTrend = vitals.filter((item) => Number.isFinite(item.bloodPressure?.systolic) && Number.isFinite(item.bloodPressure?.diastolic)).slice(0, 10).reverse();
   const bpValues = bloodPressureTrend.flatMap((item) => [item.bloodPressure!.systolic!, item.bloodPressure!.diastolic!]);
   const bpMin = bpValues.length ? Math.floor((Math.min(...bpValues) - 8) / 10) * 10 : 50;
@@ -1188,7 +1358,7 @@ async function handleEnrollmentCompleted() {
                 ["vitals", "Vitals"],
                 ...((clinician || coordinator || admin) ? [["appointments", "Appointments"]] : []),
                 ...((clinician || coordinator) ? [["labs", "Labs"]] : []),
-                ...((clinician || coordinator) ? [["signals", "Clinical signals"]] : []),
+                ...(canViewClinicalSignals ? [["signals", "Clinical signals"]] : []),
                 ["medications", "Medicines"],
                 ["opd", "OPD"],
                 ["services", "ApexCare"],
@@ -1583,7 +1753,7 @@ async function handleEnrollmentCompleted() {
             )}
 
             {/* =================================================
-                LABS + CLINICAL SIGNALS
+                LAB REPORTS
                 ================================================= */}
 
             {(clinician || coordinator || admin) && section === "appointments" && (
@@ -1617,7 +1787,7 @@ async function handleEnrollmentCompleted() {
               </div>
             )}
 
-            {(clinician || coordinator) && (section === "labs" || section === "signals") && (
+            {(((clinician || coordinator) && section === "labs") || (canViewClinicalSignals && section === "signals")) && (
               <div className="patient360-grid">
                 {section === "labs" && <>
                 <section className="card glass">
@@ -1631,7 +1801,7 @@ async function handleEnrollmentCompleted() {
                         {labUploadBusy ? 'Uploading…' : 'Upload lab PDF'}
                         <input type="file" accept="application/pdf,.pdf" hidden disabled={labUploadBusy} onChange={(event) => { void handleLabUpload(event.target.files?.[0]); event.currentTarget.value = ''; }} />
                       </label>}
-                      <button className="icon-button" onClick={refreshClinicalData} disabled={clinicalActionBusy === 'refresh'} title="Refresh lab records" aria-label="Refresh lab records">
+                      <button className="icon-button" onClick={refreshLabPanel} disabled={clinicalActionBusy === 'refresh'} title="Refresh lab records" aria-label="Refresh lab records">
                         <RefreshCw size={16} className={clinicalActionBusy === 'refresh' ? 'spin' : ''} />
                       </button>
                     </div>
@@ -1646,7 +1816,17 @@ async function handleEnrollmentCompleted() {
                     </div>
                   </details>
 
-                  {labUploadBusy && <p className="muted" role="status" aria-live="polite">Uploading lab report…</p>}
+                  {
+                    labUploadBusy && (
+                      <div className="lab-upload-progress is-processing" role="status" aria-live="polite">
+                        <div className="lab-upload-progress-heading">
+                          <span className="lab-upload-progress-icon"><FileText size={17} /></span>
+                          <div><b>Uploading your lab report</b><small>Please wait while the file is securely uploaded.</small></div>
+                        </div>
+                        <div className="lab-upload-progress-track is-indeterminate"><span /></div>
+                      </div>
+                    )
+                  }
 {labUploadFeedback && <p className={labUploadFeedback.error ? 'alert alert-error' : 'muted'} role={labUploadFeedback.error ? 'alert' : 'status'} aria-live="polite">{labUploadFeedback.text}{labReviewId && !labUploadFeedback.error && <> <Link href={`/reviews?reviewId=${encodeURIComponent(labReviewId)}`}>Close the lab-only review <ArrowUpRight size={13}/></Link></>}</p>}
 
                   {!labDocs.length && <div className="empty-state">No lab reports available yet.</div>}
@@ -1663,15 +1843,37 @@ async function handleEnrollmentCompleted() {
                           <Badge s={interpretation?.clinicianReviewStatus || doc.interpretationStatus || doc.structuringStatus} />
                         </div>
                         <div className="patient-lab-toolbar"><button className="secondary" type="button" onClick={() => void handleOpenLabFile(doc._id)}>View original report</button></div>
+                        {(() => {
+                          const progress = getLabUiProgress(doc);
+                          return (
+                            <div className={`lab-upload-progress ${progress.state.toLowerCase()}`} role={progress.state === 'FAILED' ? 'alert' : 'status'} aria-live="polite">
+                              <div className="lab-upload-progress-heading">
+                                <span className="lab-upload-progress-icon">
+                                  {progress.state === 'COMPLETED' ? <CircleCheck size={18} /> : progress.state === 'FAILED' ? <CircleAlert size={18} /> : <Sparkles size={18} />}
+                                </span>
+                                <div><b>{progress.label}</b><small>{progress.detail}</small></div>
+                                <span className="lab-upload-progress-percent">{progress.state === 'COMPLETED' ? 'Done' : progress.state === 'FAILED' ? 'Needs attention' : 'Processing'}</span>
+                              </div>
+                              <div className={`lab-upload-progress-track ${progress.state === 'PROCESSING' ? 'is-active' : ''}`}>
+                                <span style={{ width: `${progress.percent}%` }} />
+                              </div>
+                            </div>
+                          );
+                        })()}
                         {(doc.extractionStatus === 'FAILED' || (doc.extractionStatus === 'COMPLETED' && (doc.structuringStatus === 'FAILED' || (doc.structuringStatus === 'COMPLETED' && doc.structuredResultCount === 0))) || (doc.structuringStatus === 'COMPLETED' && doc.interpretationStatus === 'FAILED')) && <details className="lab-processing-details"><summary>Processing details <span>{doc.processingStage || doc.extractionStatus || 'Queued'}</span></summary>
                           <p>OCR: {doc.ocrEngine ? `${doc.ocrEngine}${doc.ocrEngineVersion ? ` ${doc.ocrEngineVersion}` : ''}` : 'Not available'}{doc.ocrWarningCode || doc.extractionWarningCode ? ` · ${doc.ocrWarningCode || doc.extractionWarningCode}` : ''} · {doc.processingAttempts ?? 0} attempts</p>
                           {doc.extractionStatus === 'COMPLETED' && doc.structuringStatus === 'COMPLETED' && !doc.structuredResultCount && <p className="lab-processing-notice">OCR completed, but no supported lab result rows were found. Check the source report or retry extraction after confirming AI consent.</p>}
                           {doc.structuringStatus === 'FAILED' && <p className="lab-processing-notice">{labStructuringMessage(doc.structuringError)}{doc.structuringError && <small> Diagnostic: {doc.structuringError}</small>}</p>}
                           {doc.safeLastErrorCode === 'LAB_AI_PATIENT_CONSENT_REQUIRED' && <p className="lab-processing-notice">Interpretation is waiting for patient consent. Record consent above to queue it again.</p>}
+                          {doc.interpretationStatus === 'FAILED' && doc.interpretationError && doc.safeLastErrorCode !== 'LAB_AI_PATIENT_CONSENT_REQUIRED' && <p className="lab-processing-notice">AI interpretation failed: {doc.interpretationError}</p>}
                           {doc.extractionStatus === 'FAILED' && <button className="secondary" disabled={clinicalActionBusy === `lab-retry:${doc._id}`} onClick={() => void handleLabRetry(doc._id, 'OCR')}>Retry OCR</button>}
                           {doc.extractionStatus === 'COMPLETED' && (doc.structuringStatus === 'FAILED' || (doc.structuringStatus === 'COMPLETED' && doc.structuredResultCount === 0)) && <button className="secondary" disabled={clinicalActionBusy === `lab-retry:${doc._id}`} onClick={() => void handleLabRetry(doc._id, 'AI_EXTRACTION')}>Retry result extraction</button>}
                           {doc.structuringStatus === 'COMPLETED' && doc.interpretationStatus === 'FAILED' && doc.safeLastErrorCode !== 'LAB_AI_PATIENT_CONSENT_REQUIRED' && <button className="secondary" disabled={clinicalActionBusy === `lab-retry:${doc._id}`} onClick={() => void handleLabRetry(doc._id, 'INTERPRETATION')}>Retry interpretation</button>}
                         </details>}
+
+                        {!interpretation && doc.interpretationStatus === 'PROCESSING' && <p className="lab-processing-notice" role="status">AI interpretation is being prepared. This panel will update automatically.</p>}
+                        {!interpretation && doc.interpretationStatus === 'NOT_STARTED' && doc.structuringStatus === 'COMPLETED' && <p className="lab-processing-notice" role="status">Lab values are ready. AI interpretation is waiting to start.</p>}
+                        {!interpretation && doc.interpretationStatus === 'COMPLETED' && <p className="lab-processing-notice" role="status">The document is marked interpreted, but the interpretation record could not be loaded. Use Refresh lab records or check the worker logs.</p>}
 
                         {!!data?.results?.length && (
                           <>
@@ -1698,13 +1900,51 @@ async function handleEnrollmentCompleted() {
                             <div className="interpretation-confidence-track" role="img" aria-label={`${Math.round((interpretation.confidence || 0) * 100)} percent AI confidence`}><span style={{ width: `${Math.min(100, Math.max(0, (interpretation.confidence || 0) * 100))}%` }} /></div>
                             <div className="interpretation-findings-heading"><b>Key findings</b><span>Check each item against the original report</span></div>
                             <ul className="interpretation-summary">{(interpretation.clinicianReviewStatus === 'PENDING' ? interpretation.clinicianSummary : (interpretation.clinicianApprovedSummary || interpretation.clinicianSummary)).split(/(?<=[.!?])\s+|;\s*|\n+/).map((item) => item.trim()).filter(Boolean).map((sentence, index) => <li key={`${index}-${sentence}`}><span className="interpretation-bullet" aria-hidden="true" /><span>{sentence}</span></li>)}</ul>
-                            {interpretation.suggestedDiscussionPoints?.length ? <div className="interpretation-discussion"><b>Discussion points</b><ul>{interpretation.suggestedDiscussionPoints.map((point) => <li key={point}>{point}</li>)}</ul></div> : null}
-                            <div className="interpretation-note"><ShieldCheck size={14} aria-hidden="true" /><span>AI-generated summary. Confirm findings and reference ranges in the source report.</span></div>
-                            {clinician && interpretation.clinicianReviewStatus === 'PENDING' && (
-                              <div className="toolbar">
-                                <button className="secondary" disabled={clinicalActionBusy === `lab:${doc._id}`} onClick={() => handleLabReview(doc._id, 'REJECTED')}>Reject</button>
-                                <button className="primary" disabled={clinicalActionBusy === `lab:${doc._id}`} onClick={() => handleLabReview(doc._id, 'APPROVED')}><Check size={14}/> Approve & create signals</button>
+                            {interpretation.suggestedDiscussionPoints?.length ? (
+                              <div className="interpretation-discussion interpretation-ai-discussion">
+                                <div className="interpretation-ai-section-heading"><Sparkles size={17} aria-hidden="true" /><b>AI discussion points</b></div>
+                                <ul className="interpretation-ai-list">
+                                  {interpretation.suggestedDiscussionPoints.map((point, index) => (
+                                    <li key={`${index}-${point}`}><Sparkles size={15} aria-hidden="true" /><span>{point}</span></li>
+                                  ))}
+                                </ul>
                               </div>
+                            ) : null}
+                            <div className="interpretation-note"><ShieldCheck size={14} aria-hidden="true" /><span>AI-generated summary. Confirm findings and reference ranges in the source report.</span></div>
+                            {interpretation.patientSummary && (
+                              <div className="interpretation-discussion interpretation-patient-explanation">
+                                <div className="interpretation-ai-section-heading"><Sparkles size={17} aria-hidden="true" /><b>Patient-friendly explanation</b></div>
+                                <p>{interpretation.clinicianReviewStatus === 'PENDING' ? interpretation.patientSummary : (interpretation.patientApprovedSummary || interpretation.patientSummary)}</p>
+                                <small>This explanation is shared with the patient only after clinician approval.</small>
+                              </div>
+                            )}
+                            {clinician && interpretation.clinicianReviewStatus === 'PENDING' && (
+                              <>
+                                <details className="lab-summary-edit">
+                                  <summary><PencilLine size={16} aria-hidden="true" /><span><b>Edit summaries</b><small>Review or adjust the wording before publishing it.</small></span><span className="lab-summary-edit-toggle">Edit</span></summary>
+                                  <div className="lab-summary-edit-body">
+                                    <label>
+                                      <span>Clinical summary <small>For the clinician record</small></span>
+                                      <textarea rows={5} maxLength={8000} value={labSummaryDrafts[doc._id]?.clinician ?? interpretation.clinicianSummary} onChange={(event) => setLabSummaryDrafts((current) => ({ ...current, [doc._id]: { clinician: event.target.value, patient: current[doc._id]?.patient ?? interpretation.patientSummary } }))} placeholder="Review the clinical findings and relevant context…" />
+                                    </label>
+                                    <label>
+                                      <span>Patient-friendly explanation <small>Use clear, simple language for the patient</small></span>
+                                      <textarea rows={5} maxLength={8000} value={labSummaryDrafts[doc._id]?.patient ?? interpretation.patientSummary} onChange={(event) => setLabSummaryDrafts((current) => ({ ...current, [doc._id]: { clinician: current[doc._id]?.clinician ?? interpretation.clinicianSummary, patient: event.target.value } }))} placeholder="Explain what the results mean in everyday language…" />
+                                    </label>
+                                    <p className="lab-summary-edit-hint"><ShieldCheck size={14} /> Check every statement against the uploaded report before approving.</p>
+                                  </div>
+                                </details>
+                                <div className="toolbar">
+                                  <button className="secondary" disabled={clinicalActionBusy === `lab:${doc._id}`} onClick={() => handleLabReview(doc._id, 'REJECTED')}>Reject</button>
+                                  <button className="primary" disabled={clinicalActionBusy === `lab:${doc._id}`} onClick={() => {
+                                    const clinicianSummary = (labSummaryDrafts[doc._id]?.clinician ?? interpretation.clinicianSummary).trim();
+                                    const patientSummary = (labSummaryDrafts[doc._id]?.patient ?? interpretation.patientSummary).trim();
+                                    if (!clinicianSummary || !patientSummary) { setMessage('Both summaries are required before approval.'); return; }
+                                    const modified = clinicianSummary !== interpretation.clinicianSummary || patientSummary !== interpretation.patientSummary;
+                                    void handleLabReview(doc._id, modified ? 'MODIFIED' : 'APPROVED', { clinicianApprovedSummary: clinicianSummary, patientApprovedSummary: patientSummary });
+                                  }}><Check size={14}/> Approve & publish to patient</button>
+                                </div>
+                              </>
                             )}
                           </div>
                         )}
@@ -1714,7 +1954,7 @@ async function handleEnrollmentCompleted() {
                 </section>
                 </>}
 
-                {section === "signals" && <section className="card glass">
+                {canViewClinicalSignals && section === "signals" && <section className="card glass">
                   <div className="section-head"><div><div className="eyebrow">Clinician attention</div><h2>Clinical signals</h2></div><Badge s={signals.length ? 'OPEN' : 'COMPLETED'} /></div>
                   {!signals.length && <div className="empty-state">No clinical signals for this patient.</div>}
                   {signals.map((signal) => {
@@ -1728,12 +1968,22 @@ async function handleEnrollmentCompleted() {
                       <ul className="patient-signal-summary">{bullets.map((item, index) => <li key={`${signal._id}-${index}`}>{item}</li>)}</ul>
                       {!isAdherence && abnormalResults.length > 0 && <div className="patient-signal-lab-values"><b>Abnormal results</b><ul>{abnormalResults.slice(0, 6).map((result) => <li key={result._id}><span>{result.testName}</span><strong className="abnormal">{result.valueText}{result.unit ? ` ${result.unit}` : ''} · {result.abnormalFlag === 'HIGH' ? 'High' : 'Low'}</strong>{result.referenceRangeText && <small>Range {result.referenceRangeText}</small>}</li>)}</ul></div>}
                       {isAdherence && <div className="patient-signal-metrics"><span><b>{Math.round(Number(evidence.completionRate || 0) * 100)}%</b> completed</span><span><b>{Number(evidence.overdueTasks || 0)}</b> overdue</span><span><b>{Number(evidence.skippedTasks || 0)}</b> skipped</span></div>}
-                      <div className="patient-signal-footer"><Badge s={signal.status} />{clinician && signal.status === 'OPEN' && <>
+                      {signal.coordinatorFollowUp && <div className="clinical-signal-follow-up-summary">
+                        <div className="clinical-signal-follow-up-summary-head"><b>Coordinator follow-up</b><span className={`clinical-signal-follow-up-state ${signal.coordinatorFollowUp.status === 'COMPLETED' ? 'is-complete' : 'is-pending'}`}>{signal.coordinatorFollowUp.status === 'COMPLETED' ? 'Coordinator completed' : 'Coordinator action pending'}</span></div>
+                        <div className="clinical-signal-follow-up-meta"><span>Assigned: {signal.coordinatorFollowUp.assignedCoordinatorName || 'Not yet claimed'}</span>{signal.coordinatorFollowUp.claimedAt && <span>Claimed {new Date(signal.coordinatorFollowUp.claimedAt).toLocaleString()}</span>}{signal.coordinatorFollowUp.outcomeAt && <span>Outcome {new Date(signal.coordinatorFollowUp.outcomeAt).toLocaleString()}</span>}</div>
+                        {signal.coordinatorFollowUp.outcome && <div className="clinical-signal-follow-up-outcome"><b>Outcome: {signal.coordinatorFollowUp.outcome.replaceAll('_', ' ')}</b>{signal.coordinatorFollowUp.outcomeByName && <span>Recorded by {signal.coordinatorFollowUp.outcomeByName}</span>}</div>}
+                        {signal.coordinatorFollowUp.outcomeNotes && <p className="clinical-signal-follow-up-notes">{signal.coordinatorFollowUp.outcomeNotes}</p>}
+                        {signal.status === 'ACTION_REQUIRED' && signal.coordinatorFollowUp.status !== 'COMPLETED' && <p className="clinical-signal-follow-up-waiting">The clinical signal remains open. The coordinator cannot dismiss or resolve it.</p>}
+                      </div>}
+                      <div className="patient-signal-footer"><Badge s={signal.status} />{canViewClinicalSignals && signal.status === 'OPEN' && <>
                         <button className="secondary compact-action" disabled={clinicalActionBusy === `signal:${signal._id}`} onClick={() => void handleSignalReview(signal._id, 'DISMISSED')}>Dismiss</button>
-                        {!coordinatorHandoffPending && <button className="secondary compact-action" disabled={clinicalActionBusy === `signal:${signal._id}`} onClick={() => void handleSignalReview(signal._id, 'ACTION_REQUIRED', 'Clinic coordinator to contact the patient and arrange follow-up.')}>Send to coordinator</button>}
+                        <button className="secondary compact-action" disabled={clinicalActionBusy === `signal:${signal._id}`} onClick={() => void handleSignalReview(signal._id, 'ACTION_REQUIRED', 'Clinic coordinator to contact the patient and arrange follow-up.')}>Send to coordinator</button>
                       </>}
-                      {canOfferSignalActions && <details className="patient-signal-action-menu"><summary><MoreHorizontal size={16} /> Actions</summary><div>
-                        <button type="button" disabled={clinicalActionBusy === `signal:${signal._id}`} onClick={() => void handleSignalReview(signal._id, 'ACTION_REQUIRED', 'Clinic coordinator to contact the patient and arrange follow-up.')}>Transfer to clinic coordinator</button>
+                      {canViewClinicalSignals && signal.status === 'ACTION_REQUIRED' && signal.coordinatorFollowUp?.status === 'COMPLETED' && signal.coordinatorFollowUp.outcome && <>
+                        <button className="secondary compact-action" disabled={clinicalActionBusy === `signal:${signal._id}`} onClick={() => void handleSignalReview(signal._id, 'REVIEWED', 'Coordinator follow-up reviewed by clinician.')}>Mark reviewed</button>
+                        <button className="secondary compact-action" disabled={clinicalActionBusy === `signal:${signal._id}`} onClick={() => void handleSignalReview(signal._id, 'DISMISSED', 'Coordinator follow-up reviewed and signal dismissed by clinician.')}>Dismiss signal</button>
+                      </>}
+                      {canViewClinicalSignals && canOfferSignalActions && signal.status === 'OPEN' && <details className="patient-signal-action-menu"><summary><MoreHorizontal size={16} /> Actions</summary><div>
                         <button type="button" onClick={() => { setSection('medications'); setMessage('Review the verified medication and prescription records. Record any clinician-confirmed treatment change in OPD to create an approval-required care-plan amendment.'); }}>Review medicine & care plan</button>
                         <button type="button" disabled={!abnormalLabSignal || clinicalActionBusy === `expert:${abnormalLabSignal?._id}`} onClick={() => abnormalLabSignal && void handleExpertOpinionRequest(abnormalLabSignal)}>{clinicalActionBusy === `expert:${abnormalLabSignal?._id}` ? 'Sending…' : 'Request ApexCare expert opinion'}</button>
                       </div></details>}

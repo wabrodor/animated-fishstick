@@ -560,9 +560,15 @@ protectedRouter.patch('/patients/:patientId/care-plan-reviews/:reviewId/complete
 });
 
 
-protectedRouter.get('/clinical-signals', requireRoles('CLINIC_ADMIN', 'CLINICIAN', 'CLINIC_COORDINATOR'), async (req: Request, res, next) => {
+protectedRouter.get('/clinical-signals', requireRoles('CLINIC_ADMIN', 'CLINICIAN'), async (req: Request, res, next) => {
   try {
     const auth = authContext(req);
+    // Coordinator accounts must not access clinician-only signal records,
+    // even when a user has been assigned multiple clinic roles.
+    if (auth.roles.includes('CLINIC_COORDINATOR')) {
+      res.status(403).json({ error: { code: 'CLINICAL_SIGNALS_CLINICIAN_ONLY', message: 'Clinical signals are available to clinician accounts only.' } });
+      return;
+    }
     const status = typeof req.query.status === 'string' ? req.query.status : undefined;
     const patientId = typeof req.query.patientId === 'string' ? req.query.patientId : undefined;
     const signals = await listClinicalSignals({ organizationId: auth.organizationId, status, patientId, clinicianUserId: auth.roles.includes('CLINICIAN') ? auth.userId : undefined });
@@ -573,11 +579,23 @@ protectedRouter.get('/clinical-signals', requireRoles('CLINIC_ADMIN', 'CLINICIAN
 protectedRouter.patch('/clinical-signals/:signalId/review', requireRoles('CLINICIAN'), async (req: Request, res, next) => {
   try {
     const auth = authContext(req);
+    if (auth.roles.includes('CLINIC_COORDINATOR')) {
+      res.status(403).json({ error: { code: 'CLINICAL_SIGNALS_CLINICIAN_ONLY', message: 'Clinical signal review is available to clinician accounts only.' } });
+      return;
+    }
     const signalId = routeParam(req.params.signalId, 'signalId');
     const input = z.object({ decision: z.enum(['ACTION_REQUIRED', 'REVIEWED', 'DISMISSED']), notes: z.string().trim().max(2000).optional() }).safeParse(req.body);
     if (!input.success) { res.status(422).json({ error: { code: 'INVALID_CLINICAL_SIGNAL_REVIEW', message: 'Invalid clinical signal review.' } }); return; }
     const result = await reviewClinicalSignal({ organizationId: auth.organizationId, signalId, clinicianUserId: auth.userId, decision: input.data.decision, notes: input.data.notes });
     if (!result) { res.status(404).json({ error: { code: 'CLINICAL_SIGNAL_NOT_FOUND', message: 'Clinical signal not found, not open, or not assigned to this clinician.' } }); return; }
+    if ('errorCode' in result && result.errorCode === 'CARE_PLAN_REQUIRED') {
+      res.status(409).json({ error: { code: 'CARE_PLAN_REQUIRED', message: 'A care plan must exist before this clinical signal can be sent to the coordinator.' } });
+      return;
+    }
+    if ('errorCode' in result && result.errorCode === 'COORDINATOR_FOLLOW_UP_PENDING') {
+      res.status(409).json({ error: { code: 'COORDINATOR_FOLLOW_UP_PENDING', message: 'The coordinator must record an outcome and complete the follow-up before you can resolve this clinical signal.' } });
+      return;
+    }
     res.json({ data: result });
   } catch (error) { next(error); }
 });

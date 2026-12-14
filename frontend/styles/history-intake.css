@@ -122,3 +122,50 @@
   .patient360-general-history-meta { display:grid; gap:5px; }
   .patient360-general-history-answer > div { align-items:flex-start; }
 }
+
+/* New-patient referral detail, clinic contact and auditable follow-up panel. */
+.apex-referral-dialog-backdrop { position:fixed; inset:0; z-index:120; display:flex; align-items:flex-start; justify-content:center; overflow:auto; padding:clamp(12px,3vh,28px) 14px; background:rgba(13,25,38,.48); backdrop-filter:blur(7px); }
+.apex-referral-dialog { width:min(760px,100%); max-height:none; padding:clamp(16px,2.4vw,24px); box-shadow:0 24px 80px rgba(15,35,55,.24); }
+.apex-referral-dialog-header { display:flex; align-items:flex-start; justify-content:space-between; gap:14px; padding-bottom:14px; border-bottom:1px solid var(--line); }
+.apex-referral-dialog-header h2 { margin:3px 0 4px; font-size:20px; }
+.apex-referral-dialog-header .muted { font-size:11px; }
+.apex-referral-summary-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:9px; padding:14px 0; }
+.apex-referral-summary-grid > div { display:grid; gap:5px; min-width:0; padding:10px; border:1px solid var(--line); border-radius:10px; background:rgba(120,140,155,.045); }
+.apex-referral-summary-grid small, .apex-referral-contact-line small { color:var(--muted); font-size:10px; }
+.apex-referral-summary-grid b { font-size:11px; line-height:1.45; overflow-wrap:anywhere; }
+.apex-referral-contact-block, .apex-referral-followup-form, .apex-referral-history { display:grid; gap:10px; padding:14px 0; border-top:1px solid var(--line); }
+.apex-referral-contact-block h3, .apex-referral-followup-form h3, .apex-referral-history h3 { margin:0; font-size:13px; }
+.apex-referral-contact-block p, .apex-referral-followup-form p { margin:3px 0 0; font-size:10px; line-height:1.5; }
+.apex-referral-contact-line { display:flex; justify-content:space-between; align-items:center; gap:12px; padding:10px 11px; border:1px solid var(--line); border-radius:10px; }
+.apex-referral-contact-line > span { display:grid; gap:3px; min-width:0; }
+.apex-referral-contact-line b { font-size:11px; }
+.apex-referral-contact-line a { display:inline-flex; align-items:center; gap:6px; flex:0 0 auto; color:var(--blue,#276a91); font-size:11px; font-weight:700; text-decoration:none; }
+.apex-referral-no-contact { padding:11px; border:1px dashed var(--line); border-radius:9px; }
+.apex-referral-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+.apex-referral-fields label, .apex-referral-notes-field { display:grid; gap:6px; min-width:0; }
+.apex-referral-fields label > span, .apex-referral-notes-field > span { font-size:10px; font-weight:700; color:var(--muted); }
+.apex-referral-fields select, .apex-referral-notes-field textarea { width:100%; min-width:0; padding:10px 11px; border:1px solid var(--line); border-radius:9px; background:var(--card,rgba(255,255,255,.05)); color:inherit; font:inherit; font-size:12px; }
+.apex-referral-notes-field textarea { min-height:78px; resize:vertical; line-height:1.5; }
+.apex-referral-notes-field em { color:var(--danger,#b84b4b); font-style:normal; }
+.apex-referral-fields select:focus, .apex-referral-notes-field textarea:focus { outline:none; border-color:var(--blue,#276a91); box-shadow:0 0 0 2px rgba(22,119,255,.1); }
+.apex-referral-form-actions { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+.apex-referral-form-actions span { color:var(--muted); font-size:10px; }
+.apex-referral-form-actions button { min-height:38px; }
+.apex-referral-history-title { display:flex; align-items:center; gap:8px; color:var(--muted); }
+.apex-referral-history-title h3 { color:var(--text); }
+.apex-referral-history-title > span { display:grid; place-items:center; min-width:22px; height:22px; padding:0 6px; border-radius:999px; background:rgba(22,119,255,.09); color:var(--blue,#276a91); font-size:10px; font-weight:750; }
+.apex-referral-history-event { display:grid; gap:7px; padding:11px 12px; border:1px solid var(--line); border-radius:10px; }
+.apex-referral-history-event > div { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:3px 10px; }
+.apex-referral-history-event b { font-size:11px; }
+.apex-referral-history-event span, .apex-referral-history-event small { color:var(--muted); font-size:10px; }
+.apex-referral-history-event small { grid-column:1 / -1; }
+.apex-referral-history-event p { margin:0; font-size:11px; line-height:1.5; white-space:pre-wrap; overflow-wrap:anywhere; }
+@media (max-width: 640px) {
+  .apex-referral-dialog-backdrop { padding:8px; }
+  .apex-referral-dialog { padding:14px; }
+  .apex-referral-summary-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .apex-referral-fields { grid-template-columns:minmax(0,1fr); }
+  .apex-referral-contact-line { align-items:flex-start; flex-direction:column; }
+  .apex-referral-form-actions { align-items:stretch; flex-direction:column; }
+  .apex-referral-form-actions button { width:100%; }
+}

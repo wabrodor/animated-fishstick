@@ -17,7 +17,7 @@ let patientId: mongoose.Types.ObjectId;
 let userId: mongoose.Types.ObjectId;
 
 function pdfWithText(text: string) {
-  const stream = `BT\n/F1 12 Tf\n(${text.replace(/[()\\]/g, '\\$&')}) Tj\nET`;
+  const stream = `BT\n/F1 12 Tf\n${text.split('\n').map((line) => `(${line.replace(/[()\\]/g, '\\$&')}) Tj T*`).join('\n')}\nET`;
   return Buffer.from(`%PDF-1.7\n1 0 obj\n<< /Length ${Buffer.byteLength(stream)} >>\nstream\n${stream}\nendstream\nendobj\n%%EOF`, 'latin1');
 }
 

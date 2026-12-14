@@ -17,7 +17,7 @@ import { approveMedicationClinicalReview, escalateMedicationClinicalReview, open
 import { completePatientReview, getPatientReview } from '../patient-review.js';
 import { createCareTaskReminderCommunication, createPatientReviewReminderCommunication } from '../patient-communication.js';
 import { listCoordinatorEscalations, resolveCoordinatorEscalation } from '../coordinator-escalation.js';
-import { ensureLabClinicalSignals, listClinicalSignals, reviewClinicalSignal } from '../clinical-signal.js';
+import { claimClinicalSignalFollowUp, recordClinicalSignalCoordinatorOutcome, releaseClinicalSignalFollowUp } from '../clinical-signal.js';
 import { readPrescriptionImage, savePrescriptionImage } from '../storage.js';
 import { createLabDocument } from '../lab-document.js';
 import { ApexCareEnrollment, ApexCareGeneralHistory, ApexCareReferral, CarePlan, CarePlanDraft, CarePlanMilestone, CareTask, PatientCommunication, Diagnosis, DietitianAssessment, Organization, Patient, PatientClinicRelationship, PrescriptionDocument, MedicationDraft, MedicationRecord, MedicationHistory, ClinicalReviewCase, ClinicalReviewEvent, LabResult, ProgramConsent, Subscription, User, VitalRecord, OpdVisit, ServiceCase, VisitReview, PatientReview, LabDocument, LabInterpretation, type Role } from '../models.js';
@@ -25,6 +25,16 @@ import { APEX_GENERAL_HISTORY_QUESTIONNAIRE_VERSION, APEX_GENERAL_HISTORY_QUESTI
 
 import * as Common from './shared.js';
 const { conditionCodes, objectIdSchema, registerSchema, visitReviewSchema, patientReviewCompletionSchema, coordinatorEscalationResolutionSchema, coordinatorReviewContactSchema, loginSchema, passwordChangeSchema, clinicianPatientSchema, enrolPatientSchema, enrollmentProfileSchema, medicationDraftItemSchema, prescriptionDocumentSchema, medicationSubmitSchema, medicationFinalizeSchema, clinicalReviewDecisionSchema, apexCareClinicalReviewDecisionSchema, coordinatorCallSchema, apexGeneralHistoryAnswerSchema, apexGeneralHistorySaveSchema, medicationDraftCreateSchema, medicationDraftReviewSchema, dietitianAssessmentSchema, diagnosisRecordSchema, staffCreateSchema, staffStatusSchema, vitalRecordSchema, opdVisitSchema, carePlanAdjustmentSchema, taskCompleteSchema, serviceCaseSchema, serviceCaseQuerySchema, deactivatePatientSchema, carePlanSchema, parseOrReply, authContext, findApexCareOrganization, routeParam, findAccessiblePatient, publicRouter, protectedRouter, careTaskPriority, isDuplicateKey, reservePatientSlot, isKnownValidationError } = Common;
+
+// Coordinator APIs expose an operational view only. Never return signal identifiers,
+// internal task keys, or signal-specific task titles in task mutation responses.
+function serializeCoordinatorTask(task: unknown) {
+  if (!task || typeof task !== 'object') return task;
+  const { clinicalSignalId, taskKey, ...safeTask } = task as Record<string, unknown>;
+  return clinicalSignalId
+    ? { ...safeTask, title: 'Patient follow-up', requiresCoordinatorClaim: true }
+    : safeTask;
+}
 
 protectedRouter.get('/care-queue', requireRoles('CLINIC_ADMIN', 'CLINIC_COORDINATOR'), async (req: Request, res, next) => {
   try {
@@ -46,25 +56,40 @@ protectedRouter.get('/care-queue', requireRoles('CLINIC_ADMIN', 'CLINIC_COORDINA
       status: 'ACTIVE',
     }).select('_id name medicalRecordNumber enrollmentStatus conditions assignedClinicianId phone whatsapp preferredContactChannel').lean();
     const patientById = new Map(patients.map((patient) => [String(patient._id), patient]));
+    const coordinatorIds = [...new Set(rawTasks.map((task) => task.assignedCoordinatorUserId).filter(Boolean).map(String))];
+    const coordinatorUsers = coordinatorIds.length ? await User.find({ _id: { $in: coordinatorIds }, organizationId: auth.organizationId }).select('_id name').lean() : [];
+    const coordinatorNameById = new Map(coordinatorUsers.map((user) => [String(user._id), user.name]));
 
     const tasks = rawTasks
-      .map((task) => ({
-        ...task,
-        priority: careTaskPriority(task, now),
-        contactStatus: task.contactStatus ?? 'NOT_CONTACTED',
-        lastContactedAt: task.lastContactedAt ?? null,
-        contactNotes: task.contactNotes ?? null,
-        patient: patientById.get(String(task.patientId)) ? {
-          _id: patientById.get(String(task.patientId))!._id,
-          name: patientById.get(String(task.patientId))!.name,
-          medicalRecordNumber: patientById.get(String(task.patientId))!.medicalRecordNumber,
-          enrollmentStatus: patientById.get(String(task.patientId))!.enrollmentStatus,
-          condition: patientById.get(String(task.patientId))!.conditions?.[0]?.code ?? null,
-          phone: patientById.get(String(task.patientId))!.phone ?? null,
-          whatsapp: patientById.get(String(task.patientId))!.whatsapp ?? null,
-          preferredContactChannel: patientById.get(String(task.patientId))!.preferredContactChannel ?? 'PHONE',
-        } : null,
-      }))
+      .map((task) => {
+        const { clinicalSignalId, taskKey, ...coordinatorTask } = task;
+        const requiresCoordinatorClaim = Boolean(clinicalSignalId);
+        const patient = patientById.get(String(task.patientId));
+        return {
+          ...coordinatorTask,
+          // Keep the signal relationship server-side. Coordinators receive only
+          // an operational claim requirement, never a signal identifier or details.
+          requiresCoordinatorClaim,
+          title: requiresCoordinatorClaim ? 'Patient follow-up' : task.title,
+          assignedCoordinatorUserId: task.assignedCoordinatorUserId ? String(task.assignedCoordinatorUserId) : null,
+          assignedCoordinatorName: task.assignedCoordinatorUserId ? coordinatorNameById.get(String(task.assignedCoordinatorUserId)) ?? null : null,
+          isClaimedByCurrentUser: Boolean(task.assignedCoordinatorUserId && String(task.assignedCoordinatorUserId) === auth.userId),
+          priority: careTaskPriority(task, now),
+          contactStatus: task.contactStatus ?? 'NOT_CONTACTED',
+          lastContactedAt: task.lastContactedAt ?? null,
+          contactNotes: task.contactNotes ?? null,
+          patient: patient ? {
+            _id: patient._id,
+            name: patient.name,
+            medicalRecordNumber: patient.medicalRecordNumber,
+            enrollmentStatus: patient.enrollmentStatus,
+            condition: patient.conditions?.[0]?.code ?? null,
+            phone: patient.phone ?? null,
+            whatsapp: patient.whatsapp ?? null,
+            preferredContactChannel: patient.preferredContactChannel ?? 'PHONE',
+          } : null,
+        };
+      })
       .filter((task) => task.patient);
 
     const priorityRank = { HIGH: 0, MEDIUM: 1, LOW: 2 } as const;
@@ -108,6 +133,7 @@ protectedRouter.get('/care-queue', requireRoles('CLINIC_ADMIN', 'CLINIC_COORDINA
     const missedCareTasks = tasks.filter((task) => task.status === 'OVERDUE' || task.status === 'SKIPPED');
     res.json({
       data: {
+        canClaimCoordinatorFollowUps: auth.roles.includes('CLINIC_COORDINATOR'),
         counts: { overdueVisits: overdueVisits.length, incompleteLabs: incompleteLabs.length, missedCareTasks: missedCareTasks.length, pendingReviews: reviews.length },
         overdueVisits,
         incompleteLabs,
@@ -157,19 +183,63 @@ protectedRouter.post('/coordinator/care-plan-callbacks/:draftId/attempts', requi
   } catch (error) { next(error); }
 });
 
+const coordinatorFollowUpOutcomeSchema = z.object({
+  outcome: z.enum(['REACHED', 'NO_ANSWER', 'APPOINTMENT_SCHEDULED', 'PATIENT_DECLINED', 'ESCALATED', 'OTHER']),
+  notes: z.string().trim().max(1000).optional(),
+});
+
+protectedRouter.patch('/coordinator/tasks/:taskId/claim', requireRoles('CLINIC_COORDINATOR'), async (req: Request, res, next) => {
+  try {
+    const auth = authContext(req);
+    const taskId = routeParam(req.params.taskId, 'taskId');
+    const result = await claimClinicalSignalFollowUp({ organizationId: auth.organizationId, taskId, coordinatorUserId: auth.userId });
+    if ('errorCode' in result) {
+      const status = result.errorCode === 'COORDINATOR_TASK_ALREADY_CLAIMED' ? 409 : 404;
+      res.status(status).json({ error: { code: result.errorCode, message: result.errorCode === 'COORDINATOR_TASK_ALREADY_CLAIMED' ? 'Another coordinator has already claimed this follow-up.' : 'This follow-up is no longer available to claim.' } });
+      return;
+    }
+    res.json({ data: serializeCoordinatorTask(result.task) });
+  } catch (error) { next(error); }
+});
+
+protectedRouter.patch('/coordinator/tasks/:taskId/release', requireRoles('CLINIC_COORDINATOR'), async (req: Request, res, next) => {
+  try {
+    const auth = authContext(req);
+    const taskId = routeParam(req.params.taskId, 'taskId');
+    const result = await releaseClinicalSignalFollowUp({ organizationId: auth.organizationId, taskId, coordinatorUserId: auth.userId });
+    if ('errorCode' in result) { res.status(409).json({ error: { code: result.errorCode, message: 'Only the coordinator who claimed this follow-up can release it.' } }); return; }
+    res.json({ data: serializeCoordinatorTask(result.task) });
+  } catch (error) { next(error); }
+});
+
+protectedRouter.patch('/coordinator/tasks/:taskId/outcome', requireRoles('CLINIC_COORDINATOR'), async (req: Request, res, next) => {
+  try {
+    const auth = authContext(req);
+    const taskId = routeParam(req.params.taskId, 'taskId');
+    const input = parseOrReply(coordinatorFollowUpOutcomeSchema, req.body, res);
+    if (!input) return;
+    const result = await recordClinicalSignalCoordinatorOutcome({ organizationId: auth.organizationId, taskId, coordinatorUserId: auth.userId, outcome: input.outcome, notes: input.notes });
+    if ('errorCode' in result) { res.status(409).json({ error: { code: result.errorCode, message: 'Claim this follow-up before recording its outcome.' } }); return; }
+    res.json({ data: serializeCoordinatorTask(result.task) });
+  } catch (error) { next(error); }
+});
+
 protectedRouter.patch('/coordinator/tasks/:taskId/contact', requireRoles('CLINIC_COORDINATOR'), async (req: Request, res, next) => {
   try {
     const auth = authContext(req);
     const taskId = routeParam(req.params.taskId, 'taskId');
     const input = parseOrReply(coordinatorReviewContactSchema, req.body, res);
     if (!input) return;
+    const existingTask = await CareTask.findOne({ _id: taskId, organizationId: auth.organizationId, status: { $in: ['PENDING', 'OVERDUE', 'SKIPPED'] } }).select('clinicalSignalId assignedCoordinatorUserId').lean();
+    if (!existingTask) { res.status(404).json({ error: { code: 'COORDINATOR_TASK_NOT_FOUND', message: 'Task is not available for contact update.' } }); return; }
+    if (existingTask.clinicalSignalId && String(existingTask.assignedCoordinatorUserId ?? '') !== auth.userId) { res.status(409).json({ error: { code: 'COORDINATOR_TASK_NOT_CLAIMED', message: 'Claim this follow-up before recording contact.' } }); return; }
     const task = await CareTask.findOneAndUpdate(
-      { _id: taskId, organizationId: auth.organizationId, status: { $in: ['PENDING', 'OVERDUE', 'SKIPPED'] } },
+      { _id: taskId, organizationId: auth.organizationId, status: { $in: ['PENDING', 'OVERDUE', 'SKIPPED'] }, ...(existingTask.clinicalSignalId ? { assignedCoordinatorUserId: auth.userId } : {}) },
       { $set: { contactStatus: input.outcome, lastContactedAt: new Date(), lastContactedByUserId: auth.userId, contactNotes: input.notes } },
       { new: true },
     ).lean();
     if (!task) { res.status(404).json({ error: { code: 'COORDINATOR_TASK_NOT_FOUND', message: 'Task is not available for contact update.' } }); return; }
-    res.json({ data: task });
+    res.json({ data: serializeCoordinatorTask(task) });
   } catch (error) { next(error); }
 });
 
@@ -177,8 +247,16 @@ protectedRouter.post('/coordinator/tasks/:taskId/message', requireRoles('CLINIC_
   try {
     const auth = authContext(req);
     const taskId = routeParam(req.params.taskId, 'taskId');
-    const task = await CareTask.findOne({ _id: taskId, organizationId: auth.organizationId, status: { $in: ['PENDING', 'OVERDUE', 'SKIPPED'] } }).lean();
+    const task = await CareTask.findOne({ _id: taskId, organizationId: auth.organizationId, status: { $in: ['PENDING', 'OVERDUE', 'SKIPPED'] } }).select('clinicalSignalId assignedCoordinatorUserId').lean();
     if (!task) { res.status(404).json({ error: { code: 'COORDINATOR_TASK_NOT_FOUND', message: 'Task is not available for messaging.' } }); return; }
+    if (task.clinicalSignalId && String(task.assignedCoordinatorUserId ?? '') !== auth.userId) {
+      res.status(409).json({ error: { code: 'COORDINATOR_TASK_NOT_CLAIMED', message: 'Claim this follow-up before sending a patient message.' } });
+      return;
+    }
+    if (task.clinicalSignalId) {
+      res.status(409).json({ error: { code: 'COORDINATOR_FOLLOW_UP_REMINDER_DISABLED', message: 'Use direct patient contact and record the outcome for this follow-up. Automated reminders are not enabled for this task.' } });
+      return;
+    }
     const communication = await createCareTaskReminderCommunication({ organizationId: auth.organizationId, taskId });
     if (!communication) { res.status(409).json({ error: { code: 'PATIENT_COMMUNICATION_NOT_AVAILABLE', message: 'Patient communication consent is not available or no configured contact channel is available.' } }); return; }
     await CareTask.updateOne({ _id: task._id, organizationId: auth.organizationId }, { $set: { contactStatus: 'MESSAGE_QUEUED', lastContactedAt: new Date(), lastContactedByUserId: auth.userId } });
@@ -192,12 +270,31 @@ protectedRouter.patch('/coordinator/tasks/:taskId', requireRoles('CLINIC_COORDIN
     const input = parseOrReply(taskCompleteSchema, req.body, res);
     if (!input) return;
     const taskId = routeParam(req.params.taskId, 'taskId');
+    const existingTask = await CareTask.findOne({
+      _id: taskId,
+      organizationId: auth.organizationId,
+      status: { $in: ['PENDING', 'OVERDUE', 'SKIPPED'] },
+      type: { $in: ['FOLLOW_UP', 'VITALS'] },
+    }).select('clinicalSignalId assignedCoordinatorUserId coordinatorOutcome').lean();
+    if (!existingTask) {
+      res.status(404).json({ error: { code: 'COORDINATOR_TASK_NOT_FOUND', message: 'This task is not available for coordinator completion.' } });
+      return;
+    }
+    if (existingTask.clinicalSignalId && String(existingTask.assignedCoordinatorUserId ?? '') !== auth.userId) {
+      res.status(409).json({ error: { code: 'COORDINATOR_TASK_NOT_CLAIMED', message: 'Claim this follow-up before completing it.' } });
+      return;
+    }
+    if (existingTask.clinicalSignalId && !existingTask.coordinatorOutcome) {
+      res.status(409).json({ error: { code: 'COORDINATOR_OUTCOME_REQUIRED', message: 'Record the contact outcome before completing this follow-up.' } });
+      return;
+    }
     const task = await CareTask.findOneAndUpdate(
       {
         _id: taskId,
         organizationId: auth.organizationId,
         status: { $in: ['PENDING', 'OVERDUE', 'SKIPPED'] },
         type: { $in: ['FOLLOW_UP', 'VITALS'] },
+        ...(existingTask.clinicalSignalId ? { assignedCoordinatorUserId: auth.userId, coordinatorOutcome: { $exists: true } } : {}),
       },
       {
         $set: {
@@ -211,7 +308,7 @@ protectedRouter.patch('/coordinator/tasks/:taskId', requireRoles('CLINIC_COORDIN
       res.status(404).json({ error: { code: 'COORDINATOR_TASK_NOT_FOUND', message: 'This task is not available for coordinator completion.' } });
       return;
     }
-    res.json({ data: task });
+    res.json({ data: serializeCoordinatorTask(task) });
   } catch (error) { next(error); }
 });
 

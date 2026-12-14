@@ -295,7 +295,36 @@ async function startWorkers() {
         return processLabResultStructuring(String(job.data.documentId), new Date(), Number(job.data.processingVersion ?? 1));
       }
       if (job.name === 'interpret-lab-results') {
-        return processLabInterpretation(String(job.data.documentId), { organizationId: String(job.data.organizationId), patientId: String(job.data.patientId), apexcareOrganizationId: String(job.data.apexcareOrganizationId) });
+        const jobContext = {
+          organizationId: job.data.organizationId,
+          patientId: job.data.patientId,
+          apexcareOrganizationId: job.data.apexcareOrganizationId,
+        };
+        console.log('[Lab Interpretation] Step 1/4: Job received.', {
+          jobId: String(job.id),
+          documentId: String(job.data.documentId ?? ''),
+          hasOrganizationId: Boolean(jobContext.organizationId),
+          hasPatientId: Boolean(jobContext.patientId),
+          hasApexCareOrganizationId: Boolean(jobContext.apexcareOrganizationId),
+        });
+        if (!job.data.documentId || !jobContext.organizationId || !jobContext.patientId || !jobContext.apexcareOrganizationId) {
+          throw new UnrecoverableError('LAB_INTERPRETATION_JOB_CONTEXT_INVALID');
+        }
+        console.log('[Lab Interpretation] Step 2/4: Calling interpretation processor.', { jobId: String(job.id) });
+        const result = await processLabInterpretation(String(job.data.documentId), {
+          organizationId: String(jobContext.organizationId),
+          patientId: String(jobContext.patientId),
+          apexcareOrganizationId: String(jobContext.apexcareOrganizationId),
+        });
+        console.log('[Lab Interpretation] Step 3/4: Processor returned.', {
+          jobId: String(job.id),
+          processed: result.processed,
+          idempotent: 'idempotent' in result ? result.idempotent : false,
+          deferredReason: 'deferred' in result ? result.deferred : null,
+          hasInterpretationId: 'interpretationId' in result ? Boolean(result.interpretationId) : false,
+        });
+        console.log('[Lab Interpretation] Step 4/4: Job handler finished.', { jobId: String(job.id) });
+        return result;
       }
       return;
     },

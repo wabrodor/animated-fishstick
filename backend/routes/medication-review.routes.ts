@@ -141,7 +141,7 @@ protectedRouter.patch('/clinical-review-cases/:caseId/decision', requireRoles('C
   } catch (error) { next(error); }
 });
 
-protectedRouter.get('/apexcare/clinical-review-queue', requireOrganizationType('APEXCARE'), requireRoles('APEXCARE_DOCTOR'), async (req: Request, res: Response, next) => {
+protectedRouter.get('/apexcare/clinical-review-queue', requireOrganizationType('APEXCARE'), requireRoles('APEXCARE_COORDINATOR'), async (req: Request, res: Response, next) => {
   try {
     const auth = authContext(req);
     const cases = await ClinicalReviewCase.find({ apexcareOrganizationId: auth.organizationId, status: 'APEXCARE_REVIEW' })
@@ -150,7 +150,7 @@ protectedRouter.get('/apexcare/clinical-review-queue', requireOrganizationType('
   } catch (error) { next(error); }
 });
 
-protectedRouter.patch('/apexcare/clinical-review-cases/:caseId/claim', requireOrganizationType('APEXCARE'), requireRoles('APEXCARE_DOCTOR'), async (req: Request, res: Response, next) => {
+protectedRouter.patch('/apexcare/clinical-review-cases/:caseId/claim', requireOrganizationType('APEXCARE'), requireRoles('APEXCARE_COORDINATOR'), async (req: Request, res: Response, next) => {
   try {
     const auth = authContext(req);
     const caseId = routeParam(req.params.caseId, 'caseId');
@@ -169,14 +169,14 @@ protectedRouter.patch('/apexcare/clinical-review-cases/:caseId/claim', requireOr
       fromStatus: 'APEXCARE_REVIEW',
       toStatus: 'APEXCARE_REVIEW',
       actorUserId: auth.userId,
-      actorType: 'APEXCARE_DOCTOR',
-      reason: 'ApexCare doctor claimed the clinical review case.',
+      actorType: 'APEXCARE_COORDINATOR',
+      reason: 'ApexCare coordinator claimed the clinical review case.',
     });
     res.json({ data: reviewCase });
   } catch (error) { next(error); }
 });
 
-protectedRouter.patch('/apexcare/clinical-review-cases/:caseId/decision', requireOrganizationType('APEXCARE'), requireRoles('APEXCARE_DOCTOR'), async (req: Request, res: Response, next: NextFunction) => {
+protectedRouter.patch('/apexcare/clinical-review-cases/:caseId/decision', requireOrganizationType('APEXCARE'), requireRoles('APEXCARE_COORDINATOR'), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const auth = authContext(req);
     const input = parseOrReply(apexCareClinicalReviewDecisionSchema, req.body, res);
@@ -188,20 +188,20 @@ protectedRouter.patch('/apexcare/clinical-review-cases/:caseId/decision', requir
     if (input.decision === 'REJECT' && !input.reason) { res.status(422).json({ error: { code: 'REVIEW_REASON_REQUIRED', message: 'A reason is required when rejecting a clinical review case.' } }); return; }
 
     if (input.decision === 'APPROVE') {
-      const result = await approveMedicationClinicalReview(caseId, auth.userId, 'APEXCARE_DOCTOR');
+      const result = await approveMedicationClinicalReview(caseId, auth.userId, 'APEXCARE_COORDINATOR');
       if (!result) { res.status(409).json({ error: { code: 'CLINICAL_REVIEW_ALREADY_PROCESSED', message: 'This clinical review case has already been processed.' } }); return; }
       if ('error' in result) { res.status(409).json({ error: { code: result.error, message: 'The medication review context is no longer available.' } }); return; }
       res.json({ data: result });
       return;
     }
 
-    const result = await rejectMedicationClinicalReview(caseId, auth.userId, 'APEXCARE_DOCTOR', input.reason!);
+    const result = await rejectMedicationClinicalReview(caseId, auth.userId, 'APEXCARE_COORDINATOR', input.reason!);
     if (!result) { res.status(409).json({ error: { code: 'CLINICAL_REVIEW_ALREADY_PROCESSED', message: 'This clinical review case has already been processed.' } }); return; }
     res.json({ data: result });
   } catch (error) { next(error); }
 });
 
-protectedRouter.get('/apexcare/clinical-review-cases/:caseId', requireOrganizationType('APEXCARE'), requireRoles('APEXCARE_DOCTOR'), async (req: Request, res: Response, next: NextFunction) => {
+protectedRouter.get('/apexcare/clinical-review-cases/:caseId', requireOrganizationType('APEXCARE'), requireRoles('APEXCARE_COORDINATOR'), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const auth = authContext(req);
     const reviewCase = await ClinicalReviewCase.findOne({ _id: routeParam(req.params.caseId, 'caseId'), apexcareOrganizationId: auth.organizationId }).lean();
@@ -358,7 +358,7 @@ protectedRouter.patch('/patients/:patientId/prescription-documents/:documentId/m
   } catch (error) { next(error); }
 });
 
-protectedRouter.get('/apexcare/patients/:patientId/prescription-documents/:documentId/image', requireOrganizationType('APEXCARE'), requireRoles('APEXCARE_DOCTOR'), async (req: Request, res: Response, next) => {
+protectedRouter.get('/apexcare/patients/:patientId/prescription-documents/:documentId/image', requireOrganizationType('APEXCARE'), requireRoles('APEXCARE_COORDINATOR'), async (req: Request, res: Response, next) => {
   try {
     const auth = authContext(req);
     const patientId = routeParam(req.params.patientId, 'patientId');
@@ -371,7 +371,7 @@ protectedRouter.get('/apexcare/patients/:patientId/prescription-documents/:docum
     }).select('_id apexcareAssignedUserId').lean();
     if (!reviewCase) { res.status(404).json({ error: { code: 'CLINICAL_REVIEW_CASE_NOT_FOUND', message: 'No active ApexCare clinical review case exists for this prescription.' } }); return; }
     if (reviewCase.apexcareAssignedUserId && String(reviewCase.apexcareAssignedUserId) !== auth.userId) {
-      res.status(403).json({ error: { code: 'CLINICAL_REVIEW_NOT_ASSIGNED', message: 'This clinical review case is assigned to another ApexCare doctor.' } }); return;
+      res.status(403).json({ error: { code: 'CLINICAL_REVIEW_NOT_ASSIGNED', message: 'This clinical review case is assigned to another ApexCare coordinator.' } }); return;
     }
     const document = await PrescriptionDocument.findOne({ _id: documentId, patientId, apexcareOrganizationId: auth.organizationId }).select('storageKey storageProvider mimeType fileName').lean();
     if (!document) { res.status(404).json({ error: { code: 'PRESCRIPTION_DOCUMENT_NOT_FOUND', message: 'Prescription document not found.' } }); return; }

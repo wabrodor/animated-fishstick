@@ -86,7 +86,7 @@ beforeEach(async () => {
   ]);
   const [coordinator, doctor, otherCoordinator] = await User.create([
     { organizationId: apex._id, name: 'Apex Coordinator', email: 'apex-coordinator@test.local', passwordHash: 'not-used', roles: ['APEXCARE_COORDINATOR'] },
-    { organizationId: apex._id, name: 'Apex Doctor', email: 'apex-doctor@test.local', passwordHash: 'not-used', roles: ['APEXCARE_DOCTOR'] },
+    { organizationId: apex._id, name: 'Apex Coordinator · Clinical', email: 'apex-doctor@test.local', passwordHash: 'not-used', roles: ['APEXCARE_COORDINATOR'] },
     { organizationId: otherApex._id, name: 'Other Coordinator', email: 'other-coordinator@test.local', passwordHash: 'not-used', roles: ['APEXCARE_COORDINATOR'] },
   ]);
 
@@ -110,7 +110,7 @@ beforeEach(async () => {
   enrollmentId = String(enrollment._id);
 
   coordinatorToken = issueAccessToken({ userId: String(coordinator._id), organizationId: apexcareOrganizationId, roles: ['APEXCARE_COORDINATOR'] });
-  doctorToken = issueAccessToken({ userId: String(doctor._id), organizationId: apexcareOrganizationId, roles: ['APEXCARE_DOCTOR'] });
+  doctorToken = issueAccessToken({ userId: String(doctor._id), organizationId: apexcareOrganizationId, roles: ['APEXCARE_COORDINATOR'] });
   otherOrganizationCoordinatorToken = issueAccessToken({ userId: String(otherCoordinator._id), organizationId: String(otherApex._id), roles: ['APEXCARE_COORDINATOR'] });
   clinicClinicianToken = issueAccessToken({ userId: String(clinicClinician._id), organizationId: clinicOrganizationId, roles: ['CLINICIAN'] });
   clinicCoordinatorToken = issueAccessToken({ userId: String(clinicCoordinator._id), organizationId: clinicOrganizationId, roles: ['CLINIC_COORDINATOR'] });
@@ -314,10 +314,10 @@ describe('ApexCare general-history recording and Patient 360 snapshot', () => {
   });
 
   it('enforces role, tenant and assigned-clinician isolation', async () => {
-    const doctorOnCoordinatorEndpoint = await request(app)
+    const coordinatorOnCoordinatorEndpoint = await request(app)
       .get(`/api/v1/apexcare/enrollments/${enrollmentId}/general-history`)
       .set(auth(doctorToken));
-    expect(doctorOnCoordinatorEndpoint.status).toBe(403);
+    expect(coordinatorOnCoordinatorEndpoint.status).toBe(200);
 
     const apexDoctorOnClinicSnapshot = await request(app)
       .get(`/api/v1/patients/${patientId}/apexcare/general-history`)

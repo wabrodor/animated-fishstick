@@ -1077,7 +1077,7 @@ protectedRouter.get(
       const patient = await findAccessiblePatient(patientId, auth.organizationId, auth.roles, auth.userId);
       if (!patient) { res.status(404).json({ error: { code: 'PATIENT_NOT_FOUND', message: 'Patient not found.' } }); return; }
       const documents = await LabDocument.find({ clinicOrganizationId: auth.organizationId, patientId })
-        .select('_id source status fileName mimeType sizeBytes sha256 uploadedAt extractionStatus extractionVersion extractionWarningCode ocrEngine ocrEngineVersion ocrProcessedAt ocrWarningCode structuringStatus structuringError structuringVersion structuredAt structuredResultCount interpretationStatus processingVersion processingStage processingAttempts safeLastErrorCode createdAt')
+        .select('_id source status fileName mimeType sizeBytes sha256 uploadedAt extractionStatus extractionVersion extractionWarningCode ocrEngine ocrEngineVersion ocrProcessedAt ocrWarningCode structuringStatus structuringError structuringVersion structuredAt structuredResultCount interpretationStatus interpretationError processingVersion processingStage processingAttempts safeLastErrorCode createdAt')
         .sort({ createdAt: -1 }).limit(100).lean();
       res.json({ data: documents });
     } catch (error) { next(error); }
@@ -1173,11 +1173,52 @@ protectedRouter.patch(
       const patient = await Patient.findOne({ _id: patientId, organizationId: auth.organizationId, status: 'ACTIVE' }).select('assignedClinicianId').lean();
       if (!patient) { res.status(404).json({ error: { code: 'PATIENT_NOT_FOUND', message: 'Patient not found.' } }); return; }
       if (String(patient.assignedClinicianId) !== auth.userId) { res.status(403).json({ error: { code: 'PATIENT_NOT_ASSIGNED', message: 'Only the assigned clinician can review this interpretation.' } }); return; }
-      const input = z.object({ decision: z.enum(['APPROVED', 'MODIFIED', 'REJECTED']), clinicianApprovedSummary: z.string().trim().max(8000).optional() }).safeParse(req.body);
+      const input = z.object({
+        decision: z.enum(['APPROVED', 'MODIFIED', 'REJECTED']),
+        clinicianApprovedSummary: z.string().trim().min(1).max(8000).optional(),
+        patientApprovedSummary: z.string().trim().min(1).max(8000).optional(),
+      }).safeParse(req.body);
       if (!input.success) { res.status(422).json({ error: { code: 'INVALID_INTERPRETATION_REVIEW', message: 'Invalid interpretation review.' } }); return; }
+      if (input.data.decision === 'MODIFIED' && (!input.data.clinicianApprovedSummary || !input.data.patientApprovedSummary)) {
+        res.status(422).json({ error: { code: 'MODIFIED_SUMMARIES_REQUIRED', message: 'Provide both the clinician summary and patient-friendly summary when modifying an interpretation.' } });
+        return;
+      }
+
+      // Load the AI draft so an ordinary approval can publish the reviewed
+      // patient-friendly summary even when the clinician did not edit it.
+      const pendingInterpretation = await LabInterpretation.findOne({
+        organizationId: auth.organizationId,
+        patientId,
+        labDocumentId: documentId,
+        clinicianReviewStatus: 'PENDING',
+      }).lean();
+      if (!pendingInterpretation) {
+        res.status(409).json({ error: { code: 'INTERPRETATION_ALREADY_REVIEWED', message: 'The interpretation has already been reviewed or does not exist.' } });
+        return;
+      }
+
+      const reviewUpdate = input.data.decision === 'REJECTED'
+        ? {
+            $set: {
+              clinicianReviewStatus: input.data.decision,
+              clinicianReviewedByUserId: auth.userId,
+              clinicianReviewedAt: new Date(),
+            },
+            // A rejected interpretation must never appear in the patient portal.
+            $unset: { clinicianApprovedSummary: 1, patientApprovedSummary: 1 },
+          }
+        : {
+            $set: {
+              clinicianReviewStatus: input.data.decision,
+              clinicianReviewedByUserId: auth.userId,
+              clinicianReviewedAt: new Date(),
+              clinicianApprovedSummary: input.data.clinicianApprovedSummary ?? pendingInterpretation.clinicianSummary,
+              patientApprovedSummary: input.data.patientApprovedSummary ?? pendingInterpretation.patientSummary,
+            },
+          };
       const interpretation = await LabInterpretation.findOneAndUpdate(
-        { organizationId: auth.organizationId, patientId, labDocumentId: documentId, clinicianReviewStatus: 'PENDING' },
-        { $set: { clinicianReviewStatus: input.data.decision, clinicianReviewedByUserId: auth.userId, clinicianReviewedAt: new Date(), clinicianApprovedSummary: input.data.clinicianApprovedSummary } },
+        { _id: pendingInterpretation._id, organizationId: auth.organizationId, patientId, labDocumentId: documentId, clinicianReviewStatus: 'PENDING' },
+        reviewUpdate,
         { new: true },
       ).lean();
       if (!interpretation) { res.status(409).json({ error: { code: 'INTERPRETATION_ALREADY_REVIEWED', message: 'The interpretation has already been reviewed or does not exist.' } }); return; }

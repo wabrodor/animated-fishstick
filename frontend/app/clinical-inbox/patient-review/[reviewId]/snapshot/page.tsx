@@ -5,8 +5,8 @@ import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { Activity, ArrowLeft, ArrowRight, CheckCircle2, ClipboardList, Droplets, FileText, FlaskConical, HeartPulse, Lightbulb, RefreshCw, ShieldCheck, Stethoscope, Weight } from 'lucide-react';
 import { Gate, RoleGate, Shell } from '@/components/Shell';
-import { clinicianPatientReviewIntakes, labDocuments, medications, patientReviewSnapshot, requestPatientReviewSnapshot } from '@/lib/api';
-import type { LabDocument, Medication } from '@/types/api';
+import { carePlanExecution, clinicianPatientReviewIntakes, labDocuments, medications, patientReviewSnapshot, plans, requestPatientReviewSnapshot } from '@/lib/api';
+import type { CarePlan, CarePlanExecution, LabDocument, Medication } from '@/types/api';
 
 type Intakes = Awaited<ReturnType<typeof clinicianPatientReviewIntakes>>;
 type Snapshot = Awaited<ReturnType<typeof patientReviewSnapshot>>;
@@ -22,6 +22,8 @@ export default function PatientReviewSnapshotPage() {
   const [snapshot, setSnapshot] = useState<Snapshot>(null);
   const [priorLabs, setPriorLabs] = useState<LabDocument[]>([]);
   const [currentMedications, setCurrentMedications] = useState<Medication[]>([]);
+  const [activeCarePlan, setActiveCarePlan] = useState<CarePlan | null>(null);
+  const [carePlanTasks, setCarePlanTasks] = useState<Array<Record<string, any>>>([]);
   const [loading, setLoading] = useState(true);
   const [generating, setGenerating] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -34,9 +36,15 @@ export default function PatientReviewSnapshotPage() {
       setIntake(activeIntake);
       setSnapshot(result);
       if (activeIntake) {
-        const [labs, medicines] = await Promise.allSettled([labDocuments(activeIntake.patientId), medications(activeIntake.patientId)]);
+        const [labs, medicines, planList] = await Promise.allSettled([labDocuments(activeIntake.patientId), medications(activeIntake.patientId), plans(activeIntake.patientId)]);
         setPriorLabs(labs.status === 'fulfilled' ? labs.value.slice(0, 5) : []);
         setCurrentMedications(medicines.status === 'fulfilled' ? medicines.value.filter((item) => item.status === 'ACTIVE').slice(0, 8) : []);
+        const activePlan = planList.status === 'fulfilled' ? planList.value.find((item) => item.status === 'ACTIVE' && item.condition === 'HYPERTENSION') ?? null : null;
+        setActiveCarePlan(activePlan);
+        if (activePlan) {
+          try { const execution: CarePlanExecution = await carePlanExecution(activeIntake.patientId, activePlan._id); setCarePlanTasks(execution.tasks ?? []); }
+          catch { setCarePlanTasks([]); }
+        } else setCarePlanTasks([]);
       }
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Unable to load the patient snapshot.'); }
     finally { setLoading(false); }
@@ -107,6 +115,7 @@ export default function PatientReviewSnapshotPage() {
 
       <section className="snapshot-lower-grid">
         <article className="card glass snapshot-context"><div className="snapshot-section-title"><div className="snapshot-section-icon"><ClipboardList size={18}/></div><div><div className="eyebrow">Coordinator intake</div><h2>Patient responses</h2></div></div><ul>{intake.answers.map((answer) => <li key={answer.questionId}><b>{answer.question}</b><span>{answer.answer || 'Not recorded'}</span></li>)}</ul></article>
+        <article className="card glass snapshot-context"><div className="snapshot-section-title"><div className="snapshot-section-icon"><HeartPulse size={18}/></div><div><div className="eyebrow">Current care</div><h2>Active hypertension plan</h2></div></div>{activeCarePlan ? <><p><b>Plan version {activeCarePlan.version}</b>{activeCarePlan.startDate ? ` · Started ${new Date(activeCarePlan.startDate).toLocaleDateString()}` : ''}</p>{activeCarePlan.summary && <p>{activeCarePlan.summary}</p>}<b>Goals</b>{activeCarePlan.goals.length ? <ul>{activeCarePlan.goals.slice(0, 6).map((goal, index) => <li key={`${index}-${goal.title}`}><b>{goal.title}</b><span>{[goal.target, goal.unit].filter(Boolean).join(' ') || 'No target recorded'}</span></li>)}</ul> : <p className="muted">No goals recorded.</p>}<b>Scheduled tasks</b>{carePlanTasks.length ? <ul className="snapshot-record-list">{carePlanTasks.slice(0, 8).map((task, index) => <li key={String(task._id ?? index)}><ClipboardList size={15}/><span><b>{String(task.title ?? task.type ?? 'Care task')}</b><small>{String(task.status ?? 'Planned').replaceAll('_', ' ')}{task.dueAt ? ` · due ${new Date(String(task.dueAt)).toLocaleDateString()}` : ''}</small></span></li>)}</ul> : <p className="muted">No scheduled tasks are available.</p>}<Link className="secondary" href={`/patients/${intake.patientId}?section=care-plans`}>Open care plan in Patient 360 <ArrowRight size={14}/></Link></> : <p className="muted">No active hypertension care plan was found.</p>}</article>
         <article className="card glass snapshot-context"><div className="snapshot-section-title"><div className="snapshot-section-icon"><FlaskConical size={18}/></div><div><div className="eyebrow">Recent clinical record</div><h2>Prior lab reports</h2></div></div>{priorLabs.length ? <ul className="snapshot-record-list">{priorLabs.map((lab) => <li key={lab._id}><FileText size={15}/><span><b>{lab.fileName}</b><small>{lab.processingStage?.replaceAll('_', ' ') || lab.status || 'Uploaded'}{lab.uploadedAt ? ` · ${new Date(lab.uploadedAt).toLocaleDateString()}` : ''}</small></span></li>)}</ul> : <p className="muted">No previous lab reports were found.</p>}<Link className="secondary" href={`/patients/${intake.patientId}?section=labs`}>Open lab reports in Patient 360 <ArrowRight size={14}/></Link></article>
         <article className="card glass snapshot-context"><div className="snapshot-section-title"><div className="snapshot-section-icon"><HeartPulse size={18}/></div><div><div className="eyebrow">Current treatment</div><h2>Active medication</h2></div></div>{currentMedications.length ? <ul className="snapshot-record-list">{currentMedications.map((medicine) => <li key={medicine._id}><span className="snapshot-medication-mark"/><span><b>{medicine.name}{medicine.strength ? ` · ${medicine.strength}` : ''}</b><small>{[medicine.dose, medicine.route, medicine.frequency].filter(Boolean).join(' · ') || 'No directions recorded'}</small></span></li>)}</ul> : <p className="muted">No active medications were found.</p>}<Link className="secondary" href={`/patients/${intake.patientId}?section=medications`}>Open medication history in Patient 360 <ArrowRight size={14}/></Link></article>
       </section>

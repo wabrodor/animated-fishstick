@@ -1,0 +1,285 @@
+/* =========================================================
+   ApexCare lab interpretation and upload progress polish
+   ========================================================= */
+
+.interpretation-ai-section-heading {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-bottom: 12px;
+  color: var(--foreground, #1f2937);
+}
+.interpretation-ai-section-heading svg {
+  flex: 0 0 auto;
+  color: #7c5ce7;
+}
+.interpretation-ai-list {
+  display: grid;
+  gap: 9px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.interpretation-ai-list li {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+  padding: 11px 13px;
+  border: 1px solid rgba(124, 92, 231, 0.13);
+  border-radius: 12px;
+  background: rgba(124, 92, 231, 0.045);
+  line-height: 1.65;
+  word-spacing: 0.08em;
+  overflow-wrap: anywhere;
+}
+.interpretation-ai-list li svg {
+  margin-top: 3px;
+  color: #8062df;
+}
+.interpretation-ai-list li span,
+.interpretation-patient-explanation p {
+  min-width: 0;
+  line-height: 1.7;
+  word-spacing: 0.08em;
+  overflow-wrap: anywhere;
+}
+.interpretation-patient-explanation {
+  padding: 15px 16px;
+  border: 1px solid rgba(49, 130, 105, 0.18);
+  border-radius: 14px;
+  background: rgba(49, 130, 105, 0.055);
+}
+.interpretation-patient-explanation .interpretation-ai-section-heading svg {
+  color: #27866c;
+}
+.interpretation-patient-explanation p {
+  margin: 0 0 10px;
+  white-space: pre-wrap;
+}
+.interpretation-patient-explanation > small {
+  display: block;
+  line-height: 1.5;
+  color: var(--muted, #64748b);
+}
+.lab-summary-edit {
+  margin-top: 16px;
+  overflow: hidden;
+  border: 1px solid var(--border, rgba(100, 116, 139, 0.22));
+  border-radius: 14px;
+  background: rgba(148, 163, 184, 0.045);
+}
+.lab-summary-edit > summary {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 14px 16px;
+  cursor: pointer;
+  list-style: none;
+}
+.lab-summary-edit > summary::-webkit-details-marker { display: none; }
+.lab-summary-edit > summary > svg {
+  flex: 0 0 auto;
+  color: #7257ce;
+}
+.lab-summary-edit > summary > span:nth-child(2) {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+.lab-summary-edit > summary b { font-size: 0.94rem; }
+.lab-summary-edit > summary small {
+  color: var(--muted, #64748b);
+  font-size: 0.8rem;
+  line-height: 1.4;
+}
+.lab-summary-edit-toggle {
+  margin-left: auto;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: rgba(124, 92, 231, 0.1);
+  color: #7257ce;
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+.lab-summary-edit[open] .lab-summary-edit-toggle { background: rgba(124, 92, 231, 0.16); }
+.lab-summary-edit-body {
+  display: grid;
+  gap: 15px;
+  padding: 2px 16px 16px;
+}
+.lab-summary-edit-body label {
+  display: grid;
+  gap: 7px;
+  font-weight: 650;
+}
+.lab-summary-edit-body label > span {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 7px;
+}
+.lab-summary-edit-body label > span small {
+  color: var(--muted, #64748b);
+  font-size: 0.78rem;
+  font-weight: 400;
+}
+.lab-summary-edit-body textarea {
+  width: 100%;
+  min-height: 118px;
+  resize: vertical;
+  padding: 12px 13px;
+  border: 1px solid var(--border, rgba(100, 116, 139, 0.28));
+  border-radius: 10px;
+  background: var(--card, #fff);
+  color: inherit;
+  font: inherit;
+  font-weight: 400;
+  line-height: 1.65;
+  word-spacing: 0.05em;
+  outline: none;
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+.lab-summary-edit-body textarea:focus {
+  border-color: #8062df;
+  box-shadow: 0 0 0 3px rgba(128, 98, 223, 0.14);
+}
+.lab-summary-edit-hint {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  color: var(--muted, #64748b);
+  font-size: 0.82rem;
+  line-height: 1.5;
+}
+.lab-summary-edit-hint svg { flex: 0 0 auto; margin-top: 2px; }
+
+.lab-upload-tracker {
+  display: grid;
+  gap: 12px;
+  margin: 18px 0;
+}
+.lab-upload-tracker-heading {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  gap: 12px;
+}
+.lab-upload-tracker-heading h2 { margin: 3px 0 0; }
+.lab-upload-tracker-heading > span {
+  color: var(--muted, #64748b);
+  font-size: 0.82rem;
+}
+.lab-upload-progress {
+  display: grid;
+  gap: 11px;
+  padding: 14px 16px;
+  border: 1px solid var(--border, rgba(100, 116, 139, 0.2));
+  border-radius: 14px;
+}
+.lab-upload-progress.is-processing,
+.lab-upload-progress.processing {
+  border-color: rgba(93, 112, 180, 0.2);
+}
+.lab-upload-progress.completed {
+  border-color: rgba(36, 145, 104, 0.26);
+  background: rgba(36, 145, 104, 0.045);
+}
+.lab-upload-progress.failed {
+  border-color: rgba(205, 75, 75, 0.28);
+  background: rgba(205, 75, 75, 0.045);
+}
+.lab-upload-progress-heading {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+}
+.lab-upload-progress-icon {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  flex: 0 0 auto;
+  border-radius: 10px;
+  background: rgba(124, 92, 231, 0.1);
+  color: #7257ce;
+}
+.lab-upload-progress.completed .lab-upload-progress-icon {
+  background: rgba(36, 145, 104, 0.12);
+  color: #21845f;
+}
+.lab-upload-progress.failed .lab-upload-progress-icon {
+  background: rgba(205, 75, 75, 0.11);
+  color: #c34848;
+}
+.lab-upload-progress-heading > div {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+.lab-upload-progress-heading b {
+  font-size: 0.9rem;
+  line-height: 1.35;
+}
+.lab-upload-progress-heading small {
+  color: var(--muted, #64748b);
+  font-size: 0.79rem;
+  line-height: 1.45;
+}
+.lab-upload-progress-percent {
+  margin-left: auto;
+  flex: 0 0 auto;
+  color: var(--muted, #64748b);
+  font-size: 0.76rem;
+  font-weight: 700;
+}
+.lab-upload-progress-track {
+  height: 7px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.2);
+}
+.lab-upload-progress-track > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #8570dc, #4e9cc5);
+  transition: width 350ms ease;
+}
+.lab-upload-progress.completed .lab-upload-progress-track > span {
+  background: #26936d;
+}
+.lab-upload-progress.failed .lab-upload-progress-track > span {
+  background: #cf5555;
+}
+.lab-upload-progress-track.is-indeterminate > span {
+  width: 36% !important;
+  animation: lab-upload-indeterminate 1.35s ease-in-out infinite;
+}
+.lab-upload-progress-track.is-active > span {
+  animation: lab-upload-pulse 1.8s ease-in-out infinite;
+}
+.lab-upload-progress-detail {
+  margin: -2px 0 0;
+  color: var(--muted, #64748b);
+  font-size: 0.8rem;
+  line-height: 1.5;
+}
+@keyframes lab-upload-indeterminate {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(300%); }
+}
+@keyframes lab-upload-pulse {
+  0%, 100% { opacity: 0.78; }
+  50% { opacity: 1; }
+}
+@media (max-width: 600px) {
+  .lab-upload-progress { padding: 12px; }
+  .lab-upload-progress-heading { align-items: flex-start; }
+  .lab-upload-progress-percent { font-size: 0.7rem; }
+  .lab-summary-edit > summary { padding: 12px; }
+  .lab-summary-edit-body { padding: 2px 12px 12px; }
+}
+

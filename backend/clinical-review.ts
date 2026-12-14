@@ -95,7 +95,7 @@ async function notifyClinicalReviewDecision(reviewCase: { _id: unknown; patientI
   });
 }
 
-export async function approveMedicationClinicalReview(reviewCaseId: string, actorUserId: string, actorType: 'CLINICIAN' | 'APEXCARE_DOCTOR') {
+export async function approveMedicationClinicalReview(reviewCaseId: string, actorUserId: string, actorType: 'CLINICIAN' | 'APEXCARE_COORDINATOR') {
   const reviewCase = await ClinicalReviewCase.findOne({ _id: reviewCaseId, status: { $in: ['CLINICIAN_REVIEW', 'APEXCARE_REVIEW'] } });
   if (!reviewCase) return null;
 
@@ -146,7 +146,7 @@ export async function approveMedicationClinicalReview(reviewCaseId: string, acto
   return reviewCase.toObject();
 }
 
-export async function rejectMedicationClinicalReview(reviewCaseId: string, actorUserId: string, actorType: 'CLINICIAN' | 'APEXCARE_DOCTOR', reason: string) {
+export async function rejectMedicationClinicalReview(reviewCaseId: string, actorUserId: string, actorType: 'CLINICIAN' | 'APEXCARE_COORDINATOR', reason: string) {
   const reviewCase = await ClinicalReviewCase.findOne({ _id: reviewCaseId, status: { $in: ['CLINICIAN_REVIEW', 'APEXCARE_REVIEW'] } });
   if (!reviewCase) return null;
 

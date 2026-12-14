@@ -1,4 +1,4 @@
-import { CarePlan, CarePlanExecution, CarePlanMilestone, LabResult, MedicationRecord, Patient, PatientReview, PatientReviewSummary, VitalRecord } from './models.js';
+import { CarePlan, CarePlanExecution, CarePlanMilestone, CareTask, LabResult, MedicationRecord, Patient, PatientReview, PatientReviewSummary, VitalRecord } from './models.js';
 import { env } from './config.js';
 
 export type PatientReviewSummaryResult = {
@@ -31,7 +31,7 @@ async function callReviewSummaryAi(input: Record<string, unknown>): Promise<Gene
       messages: [
         {
           role: 'system',
-          content: 'You are a clinical documentation assistant for chronic-care follow-up. Use only supplied minimized, de-identified structured facts. Keep output concise. Produce JSON with clinicianSummary, patientSummary, suggestedActions, and clinicianReviewRequired. clinicianSummary is a compact snapshot for the treating clinician. patientSummary must be understandable to a patient and written in the supplied language. Do not diagnose, prescribe, change medication, invent facts, or claim that a suggested action was ordered. Suggested actions are questions or follow-up considerations for the clinician/staff. The clinician remains the final authority.',
+          content: 'You are a clinical documentation assistant for chronic-care follow-up. Use only supplied minimized, de-identified structured facts. Keep output concise. Produce JSON with clinicianSummary, patientSummary, suggestedActions, and clinicianReviewRequired. clinicianSummary is a compact snapshot for the treating clinician, comparing the current review with the supplied active care plan goals and tasks where useful. Mention relevant current plan items and whether the review data indicates follow-up is due; do not claim tasks are complete unless supplied data says so. patientSummary must be understandable to a patient and written in the supplied language. Do not diagnose, prescribe, change medication, invent facts, or claim that a suggested action was ordered. Suggested actions are questions or follow-up considerations for the clinician/staff. The clinician remains the final authority.',
         },
         { role: 'user', content: JSON.stringify(input) },
       ],
@@ -69,10 +69,11 @@ async function buildReviewSummaryInput(organizationId: string, patientId: string
   ]);
   if (!patient || !execution || !milestone) return null;
   const [plan, medications, labs] = await Promise.all([
-    CarePlan.findOne({ _id: execution.carePlanId, organizationId, patientId }).select('condition goals').lean(),
+    CarePlan.findOne({ _id: execution.carePlanId, organizationId, patientId }).select('condition summary goals version startDate endDate').lean(),
     MedicationRecord.find({ clinicOrganizationId: organizationId, patientId, status: 'ACTIVE' }).select('name strength dose route frequency').limit(12).lean(),
     LabResult.find({ organizationId, patientId, reviewStatus: { $ne: 'SUPERSEDED' } }).sort({ createdAt: -1 }).select('normalizedTestName valueText unit abnormalFlag reviewStatus').limit(12).lean(),
   ]);
+  const planTasks = await CareTask.find({ organizationId, patientId, carePlanId: execution.carePlanId }).sort({ dueAt: 1 }).limit(20).select('type title dueAt status').lean();
   const vitals = review.vitalsRecordId
     ? await VitalRecord.findOne({ _id: review.vitalsRecordId, organizationId, patientId }).lean()
     : null;
@@ -98,7 +99,12 @@ async function buildReviewSummaryInput(organizationId: string, patientId: string
     } : null,
     activeMedications: medications.map((item) => ({ name: item.name, ...(item.strength ? { strength: item.strength } : {}), ...(item.dose ? { dose: item.dose } : {}), ...(item.route ? { route: item.route } : {}), ...(item.frequency ? { frequency: item.frequency } : {}) })),
     recentLabResults: labs.map((item) => ({ test: item.normalizedTestName.replace(/[^A-Z0-9 _-]/gi, '').slice(0, 80), value: item.valueText.replace(/[^A-Za-z0-9 .,+-]/g, '').slice(0, 40), ...(item.unit ? { unit: item.unit.replace(/[^A-Za-z0-9/%.-]/g, '').slice(0, 20) } : {}), flag: item.abnormalFlag, verified: item.reviewStatus === 'VERIFIED' })),
-    carePlanGoalCount: plan?.goals?.length || 0,
+    activeCarePlan: plan ? {
+      version: plan.version ?? 1,
+      summary: plan.summary?.slice(0, 1600) ?? '',
+      goals: (plan.goals || []).slice(0, 10).map((goal) => ({ title: goal.title, ...(goal.target ? { target: goal.target } : {}), ...(goal.unit ? { unit: goal.unit } : {}) })),
+      tasks: planTasks.map((task) => ({ type: task.type, title: task.title, dueAt: task.dueAt.toISOString(), status: task.status })),
+    } : null,
     hasActivePlan: Boolean(plan),
     },
   };

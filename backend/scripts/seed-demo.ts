@@ -63,7 +63,6 @@ const DEMO_PASSWORDS = {
   apexCoordinator: 'ApexApexCoord!2026',
   dietitian: 'ApexDietitian!2026',
   specialist: 'ApexSpecialist!2026',
-  apexDoctor: 'ApexApexDoctor!2026',
   platformAdmin: 'ApexPlatform!2026',
 } as const;
 
@@ -75,7 +74,6 @@ const DEMO_EMAILS = {
   apexCoordinator: 'coordinator@apex.demo.apexcare.local',
   dietitian: 'dietitian@apex.demo.apexcare.local',
   specialist: 'specialist@apex.demo.apexcare.local',
-  apexDoctor: 'doctor@apex.demo.apexcare.local',
   platformAdmin: 'superadmin@apex.demo.apexcare.local',
 } as const;
 
@@ -207,7 +205,6 @@ async function main() {
   const apexCoordinator = await createUser(apex._id, 'ApexCare Coordinator', DEMO_EMAILS.apexCoordinator, DEMO_PASSWORDS.apexCoordinator, ['APEXCARE_COORDINATOR']);
   const dietitian = await createUser(apex._id, 'Dr. Neha Varma — Dietitian', DEMO_EMAILS.dietitian, DEMO_PASSWORDS.dietitian, ['APEXCARE_DIETITIAN']);
   const specialist = await createUser(apex._id, 'Dr. Rahul Iyer — Specialist', DEMO_EMAILS.specialist, DEMO_PASSWORDS.specialist, ['APEXCARE_SPECIALIST']);
-  const apexDoctor = await createUser(apex._id, 'Dr. Arjun Rao — ApexCare Doctor', DEMO_EMAILS.apexDoctor, DEMO_PASSWORDS.apexDoctor, ['APEXCARE_DOCTOR']);
   await createUser(apex._id, 'Super Admin (Demo)', DEMO_EMAILS.platformAdmin, DEMO_PASSWORDS.platformAdmin, ['PLATFORM_ADMIN']);
 
   const patient1 = await Patient.create({
@@ -628,7 +625,6 @@ async function main() {
   console.log(`  Coordinator ${DEMO_EMAILS.apexCoordinator} / ${DEMO_PASSWORDS.apexCoordinator}`);
   console.log(`  Dietitian   ${DEMO_EMAILS.dietitian} / ${DEMO_PASSWORDS.dietitian}`);
   console.log(`  Specialist  ${DEMO_EMAILS.specialist} / ${DEMO_PASSWORDS.specialist}`);
-  console.log(`  Doctor      ${DEMO_EMAILS.apexDoctor} / ${DEMO_PASSWORDS.apexDoctor}`);
   console.log(`  Superadmin  ${DEMO_EMAILS.platformAdmin} / ${DEMO_PASSWORDS.platformAdmin}`);
   console.log('\nSeeded patients:');
   console.log('  APX-DEMO-001 Rahul Krishnan — active care, overdue task, lab interpretation + open clinical signal');

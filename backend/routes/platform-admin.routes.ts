@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
 import type { AuthenticatedRequest } from '../auth.js';
-import { Organization, Patient, PlatformAudit, PlatformSetting, RefreshSession, Subscription, SubscriptionPlan, User } from '../models.js';
+import { CareProtocol, Organization, Patient, PlatformAudit, PlatformSetting, RefreshSession, Subscription, SubscriptionPlan, User } from '../models.js';
 import { sendAccountInvitation, sendEmailTest, verifyEmailTransport } from '../email.js';
 import { redisConnection } from '../queues.js';
 import { WORKER_HEARTBEAT_KEY, WORKER_HEARTBEAT_TTL_SECONDS } from '../health.js';
@@ -21,12 +21,46 @@ platformRouter.use((req, res, next) => {
 
 const actor = (req: Request) => (req as AuthenticatedRequest).auth!.userId;
 const clinicRoles = ['CLINIC_ADMIN', 'CLINICIAN', 'CLINIC_COORDINATOR'] as const;
-const apexRoles = ['APEXCARE_COORDINATOR', 'APEXCARE_DIETITIAN', 'APEXCARE_SPECIALIST', 'APEXCARE_DOCTOR'] as const;
+const apexRoles = ['APEXCARE_COORDINATOR', 'APEXCARE_DIETITIAN', 'APEXCARE_SPECIALIST'] as const;
 const roleSchema = z.enum(['CLINIC_ADMIN', ...apexRoles]);
 const clinicSchema = z.object({ name: z.string().trim().min(2).max(160), adminName: z.string().trim().min(2).max(120), adminEmail: z.string().email(), temporaryPassword: z.string().min(12).max(128) });
 const userSchema = z.object({ organizationId: z.string().regex(/^[a-f\d]{24}$/i), name: z.string().trim().min(2).max(120), email: z.string().email(), temporaryPassword: z.string().min(12).max(128), role: roleSchema });
-const audit = (actorUserId: string, action: string, targetType: 'ORGANIZATION'|'USER'|'SUBSCRIPTION'|'SETTINGS', targetId: string, summary: string, changes?: unknown) => PlatformAudit.create({ actorUserId, action, targetType, targetId, summary, changes });
+const audit = (actorUserId: string, action: string, targetType: 'ORGANIZATION'|'USER'|'SUBSCRIPTION'|'SETTINGS'|'CARE_PROTOCOL', targetId: string, summary: string, changes?: unknown) => PlatformAudit.create({ actorUserId, action, targetType, targetId, summary, changes });
 const fail = (res: Response, status: number, code: string, message: string) => res.status(status).json({ error: { code, message } });
+
+const careProtocolInput = z.object({
+  protocolKey: z.string().trim().min(2).max(80).regex(/^[A-Z0-9_-]+$/),
+  version: z.string().trim().min(1).max(40),
+  condition: z.enum(['HYPERTENSION']),
+  jurisdiction: z.string().trim().min(2).max(80).default('IN'),
+  durationDays: z.number().int().min(1).max(3650),
+  sourceDocument: z.string().trim().max(500).optional(),
+  clinicalGuidance: z.string().trim().min(1).max(12000),
+  milestones: z.array(z.object({ key: z.string().trim().min(1).max(80), label: z.string().trim().min(1).max(180), offsetDays: z.number().int().min(0).max(3650), sequence: z.number().int().min(1), reviewRequired: z.boolean().optional() })).max(100),
+});
+
+platformRouter.get('/care-protocols', async (_req, res, next) => {
+  try { res.json({ data: await CareProtocol.find().sort({ condition: 1, jurisdiction: 1, createdAt: -1 }).lean() }); } catch (error) { next(error); }
+});
+platformRouter.post('/care-protocols', async (req, res, next) => {
+  const parsed = careProtocolInput.safeParse(req.body);
+  if (!parsed.success) return fail(res, 422, 'VALIDATION_ERROR', 'Provide a versioned protocol with source, clinical guidance, and milestones.');
+  try {
+    const protocol = await CareProtocol.create({ ...parsed.data, status: 'INACTIVE' });
+    await audit(actor(req), 'CARE_PROTOCOL_VERSION_CREATED', 'CARE_PROTOCOL', String(protocol._id), `Created ${protocol.protocolKey} protocol version ${protocol.version}`, parsed.data);
+    res.status(201).json({ data: protocol });
+  } catch (error) { if (isDuplicateKey(error)) return fail(res, 409, 'CARE_PROTOCOL_VERSION_EXISTS', 'That protocol key and version already exists. Create a new version instead.'); next(error); }
+});
+platformRouter.post('/care-protocols/:id/activate', async (req, res, next) => {
+  try {
+    const target = await CareProtocol.findById(req.params.id).lean();
+    if (!target) return fail(res, 404, 'CARE_PROTOCOL_NOT_FOUND', 'Protocol version not found.');
+    await CareProtocol.updateMany({ condition: target.condition, jurisdiction: target.jurisdiction, status: 'ACTIVE' }, { $set: { status: 'INACTIVE' } });
+    const active = await CareProtocol.findOneAndUpdate({ _id: target._id }, { $set: { status: 'ACTIVE' } }, { new: true, runValidators: true }).lean();
+    await audit(actor(req), 'CARE_PROTOCOL_VERSION_ACTIVATED', 'CARE_PROTOCOL', String(target._id), `Activated ${target.protocolKey} protocol version ${target.version}`, { protocolKey: target.protocolKey, version: target.version, jurisdiction: target.jurisdiction });
+    res.json({ data: active });
+  } catch (error) { next(error); }
+});
 
 platformRouter.get('/overview', async (_req, res, next) => {
   try {

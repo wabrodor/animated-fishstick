@@ -1,111 +1,159 @@
-'use client';
+"use client";
 
-import { useState } from 'react';
-import { useRouter } from 'next/navigation';
-import { Activity, ArrowRight, ShieldCheck, Stethoscope, UserRound, UsersRound } from 'lucide-react';
-import { login } from '@/lib/api';
-import { logoutSession } from '@/lib/auth-session';
-import type { Role } from '@/types/api';
+import { useState } from "react";
+import { useRouter } from "next/navigation";
+import Link from "next/link";
+import PasswordField from "./PasswordField";
+import {
+  Activity,
+  ArrowRight,
+  ShieldCheck,
+  Stethoscope,
+  UserRound,
+  UsersRound,
+} from "lucide-react";
+import { login } from "@/lib/api";
+import { logoutSession } from "@/lib/auth-session";
+import type { Role } from "@/types/api";
 
-type Experience = 'clinic' | 'apex' | 'patient' | 'platform';
+type Experience = "clinic" | "apex" | "patient" | "platform";
 
-const config: Record<Experience, {
-  eyebrow: string;
-  title: string;
-  subtitle: string;
-  badge: string;
-  icon: typeof Activity;
-  allowedRoles: Role[];
-  successPath: string;
-  placeholder: string;
-  securityText: string;
-}> = {
+const config: Record<
+  Experience,
+  {
+    eyebrow: string;
+    title: string;
+    subtitle: string;
+    badge: string;
+    icon: typeof Activity;
+    allowedRoles: Role[];
+    successPath: string;
+    placeholder: string;
+    securityText: string;
+  }
+> = {
   clinic: {
-    eyebrow: 'Secure clinic access',
-    title: 'Welcome back.',
-    subtitle: 'A calm workspace for patients, care plans and today\'s clinical work.',
-    badge: 'Clinic workspace',
+    eyebrow: "Secure clinic access",
+    title: "Welcome back.",
+    subtitle:
+      "A calm workspace for patients, care plans and today's clinical work.",
+    badge: "Clinic workspace",
     icon: Stethoscope,
-    allowedRoles: ['CLINIC_ADMIN', 'CLINICIAN', 'CLINIC_COORDINATOR'],
-    successPath: '/dashboard',
-    placeholder: 'name@yourclinic.com',
-    securityText: 'Your clinic workspace is protected. Only authorized clinic team members can access patient information.',
+    allowedRoles: ["CLINIC_ADMIN", "CLINICIAN", "CLINIC_COORDINATOR"],
+    successPath: "/dashboard",
+    placeholder: "name@yourclinic.com",
+    securityText:
+      "Your clinic workspace is protected. Only authorized clinic team members can access patient information.",
   },
   apex: {
-    eyebrow: 'ApexCare operations',
-    title: 'Welcome to ApexCare.',
-    subtitle: 'Coordinate escalations, referrals and specialist care across clinics.',
-    badge: 'Apex workspace',
+    eyebrow: "ApexCare operations",
+    title: "Welcome to ApexCare.",
+    subtitle:
+      "Coordinate escalations, referrals and specialist care across clinics.",
+    badge: "Apex workspace",
     icon: UsersRound,
-    allowedRoles: ['APEXCARE_COORDINATOR', 'APEXCARE_DIETITIAN', 'APEXCARE_SPECIALIST', 'APEXCARE_DOCTOR', 'PLATFORM_ADMIN'],
-    successPath: '/apex',
-    placeholder: 'team@apexcare.in',
-    securityText: 'ApexCare operations access is protected and restricted to authorized network team members.',
+    allowedRoles: [
+      "APEXCARE_COORDINATOR",
+      "APEXCARE_DIETITIAN",
+      "APEXCARE_SPECIALIST",
+      "PLATFORM_ADMIN",
+    ],
+    successPath: "/apex",
+    placeholder: "team@apexcare.in",
+    securityText:
+      "ApexCare operations access is protected and restricted to authorized network team members.",
   },
   patient: {
-    eyebrow: 'Your care, simply presented',
-    title: 'Welcome back.',
-    subtitle: 'See what you need to do today and understand your care without medical jargon.',
-    badge: 'Patient app',
+    eyebrow: "Your care, simply presented",
+    title: "Welcome back.",
+    subtitle:
+      "See what you need to do today and understand your care without medical jargon.",
+    badge: "Patient app",
     icon: UserRound,
-    allowedRoles: ['PATIENT'],
-    successPath: '/patient',
-    placeholder: 'you@example.com',
-    securityText: 'Your account is protected by ApexCare authentication.',
+    allowedRoles: ["PATIENT"],
+    successPath: "/patient",
+    placeholder: "you@example.com",
+    securityText: "Your account is protected by ApexCare authentication.",
   },
   platform: {
-    eyebrow: 'Platform administration',
-    title: 'Super Admin access.',
-    subtitle: 'Manage clinics, accounts, subscriptions and platform operations.',
-    badge: 'Super Admin workspace',
+    eyebrow: "Platform administration",
+    title: "Super Admin access.",
+    subtitle:
+      "Manage clinics, accounts, subscriptions and platform operations.",
+    badge: "Super Admin workspace",
     icon: ShieldCheck,
-    allowedRoles: ['PLATFORM_ADMIN'],
-    successPath: '/platform',
-    placeholder: 'admin@apexcare.in',
-    securityText: 'Platform administration is restricted to authorized Super Admin accounts.',
+    allowedRoles: ["PLATFORM_ADMIN"],
+    successPath: "/platform",
+    placeholder: "admin@apexcare.in",
+    securityText:
+      "Platform administration is restricted to authorized Super Admin accounts.",
   },
 };
 
-export default function LoginExperience({ experience }: { experience: Experience }) {
+export default function LoginExperience({
+  experience,
+}: {
+  experience: Experience;
+}) {
   const router = useRouter();
   const copy = config[experience];
   const Icon = copy.icon;
-  const [email, setEmail] = useState('');
-  const [pw, setPw] = useState('');
-  const [err, setErr] = useState('');
+  const [email, setEmail] = useState("");
+  const [pw, setPw] = useState("");
+  const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
-    setErr('');
+    setErr("");
     try {
       const result = await login(email.trim(), pw);
-      const matches = result.user.roles.some((role) => copy.allowedRoles.includes(role));
+      const matches = result.user.roles.some((role) =>
+        copy.allowedRoles.includes(role),
+      );
       if (!matches) {
         await logoutSession();
-        throw Object.assign(new Error(`This account belongs to a different ApexCare workspace.`), { code: 'WRONG_WORKSPACE' });
+        throw Object.assign(
+          new Error(`This account belongs to a different ApexCare workspace.`),
+          { code: "WRONG_WORKSPACE" },
+        );
       }
-      localStorage.setItem('apexcare_user', JSON.stringify(result.user));
+      localStorage.setItem("apexcare_user", JSON.stringify(result.user));
       if (result.user.mustChangePassword) {
-        router.push('/account/password');
+        router.push("/account/password");
         return;
       }
       router.push(copy.successPath);
     } catch (error) {
-      setErr(error instanceof Error ? error.message : 'Unable to sign in.');
+      setErr(error instanceof Error ? error.message : "Unable to sign in.");
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <main className={`login login-experience login-experience--${experience} page-enter`}>
+    <main
+      className={`login login-experience login-experience--${experience} page-enter`}
+    >
       <section className="card glass login-card">
         <div className="brand login-brand">
-          <div className="mark"><Activity size={20} /></div>
-          <div><b>ApexCare</b><small>{copy.badge}</small></div>
-          <span className="login-workspace-label">{experience === 'clinic' ? 'CARE DELIVERY' : experience === 'apex' ? 'NETWORK OPERATIONS' : experience === 'platform' ? 'PLATFORM ADMIN' : 'PATIENT PORTAL'}</span>
+          <div className="mark">
+            <Activity size={20} />
+          </div>
+          <div>
+            <b>ApexCare</b>
+            <small>{copy.badge}</small>
+          </div>
+          <span className="login-workspace-label">
+            {experience === "clinic"
+              ? "CARE DELIVERY"
+              : experience === "apex"
+                ? "NETWORK OPERATIONS"
+                : experience === "platform"
+                  ? "PLATFORM ADMIN"
+                  : "PATIENT PORTAL"}
+          </span>
         </div>
 
         <div className="login-hero-icon glass-subtle">
@@ -121,18 +169,42 @@ export default function LoginExperience({ experience }: { experience: Experience
         <form onSubmit={submit}>
           <div className="field">
             <label>Email</label>
-            <input required autoComplete="email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder={copy.placeholder} />
-          </div>
-          <div className="field">
-            <label>Password</label>
-            <input required autoComplete="current-password" type="password" value={pw} onChange={(e) => setPw(e.target.value)} placeholder="••••••••" />
+            <input
+              required
+              autoComplete="email"
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder={copy.placeholder}
+            />
           </div>
 
-          {err && <div className="alert alert-error page-enter" role="alert">{err}</div>}
+          <PasswordField
+            id="login-password"
+            label="Password"
+            value={pw}
+            onChange={setPw}
+            autoComplete="current-password"
+            placeholder="••••••••"
+          />
 
-          <button className="primary login-submit" disabled={busy} aria-busy={busy}>
-            <span>{busy ? 'Signing in…' : 'Continue'}</span>
-            <ArrowRight size={15} className={busy ? 'button-spinner' : ''} />
+          <Link href={`/account/forgot-password?next=/${experience}/login`}>
+            Forgot password?
+          </Link>
+
+          {err && (
+            <div className="alert alert-error page-enter" role="alert">
+              {err}
+            </div>
+          )}
+
+          <button
+            className="primary login-submit"
+            disabled={busy}
+            aria-busy={busy}
+          >
+            <span>{busy ? "Signing in…" : "Continue"}</span>
+            <ArrowRight size={15} className={busy ? "button-spinner" : ""} />
           </button>
         </form>
 

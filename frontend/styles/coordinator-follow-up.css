@@ -1,0 +1,136 @@
+/* Operational coordinator follow-up card. No clinical signal content is rendered here. */
+.coordinator-follow-up-card {
+  border-color: color-mix(in srgb, var(--accent, #3977d5) 28%, var(--border, rgba(127,127,127,.2)));
+}
+
+.coordinator-follow-up-panel {
+  display: grid;
+  gap: 12px;
+  margin-top: 14px;
+  padding: 14px;
+  border: 1px solid color-mix(in srgb, var(--accent, #3977d5) 22%, var(--border, rgba(127,127,127,.2)));
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--accent, #3977d5) 5%, transparent);
+}
+
+.coordinator-follow-up-panel-head,
+.coordinator-follow-up-claim-state,
+.coordinator-follow-up-form-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 9px 14px;
+}
+
+.coordinator-follow-up-panel-head { justify-content: space-between; }
+.coordinator-follow-up-panel-head > b { font-size: 13px; font-weight: 750; }
+.coordinator-follow-up-panel > p { margin: 0; color: var(--muted, #6b7280); font-size: 12px; line-height: 1.55; }
+
+.coordinator-follow-up-checklist {
+  display: grid;
+  gap: 7px;
+  margin: 0;
+  padding-left: 20px;
+  color: var(--foreground, inherit);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.coordinator-follow-up-patient-link,
+.coordinator-follow-up-call-link {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: 7px;
+  width: fit-content;
+  padding: 8px 11px;
+  border: 1px solid var(--border, rgba(127,127,127,.25));
+  border-radius: 9px;
+  color: var(--foreground, inherit);
+  background: color-mix(in srgb, var(--surface, #fff) 75%, transparent);
+  font-size: 12px;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.coordinator-follow-up-call-link {
+  border-color: color-mix(in srgb, var(--success, #16845b) 30%, var(--border, rgba(127,127,127,.2)));
+  color: var(--success, #16845b);
+  background: color-mix(in srgb, var(--success, #16845b) 7%, transparent);
+}
+
+.coordinator-follow-up-patient-link:hover,
+.coordinator-follow-up-call-link:hover { filter: brightness(.97); }
+.coordinator-follow-up-claim-state { font-size: 12px; font-weight: 650; }
+.coordinator-follow-up-unclaimed { color: var(--muted, #6b7280); }
+.coordinator-follow-up-claimed { color: var(--success, #16845b); }
+.coordinator-follow-up-claimed-other { color: var(--warning, #a36b12); }
+
+.coordinator-follow-up-saved-outcome {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--success, #16845b) 8%, transparent);
+  font-size: 12px;
+}
+.coordinator-follow-up-saved-outcome > span { color: var(--muted, #6b7280); font-size: 11px; }
+.coordinator-follow-up-saved-outcome p { margin: 2px 0 0; line-height: 1.5; overflow-wrap: anywhere; }
+
+.coordinator-follow-up-form {
+  display: grid;
+  grid-template-columns: minmax(180px, .8fr) minmax(240px, 1.4fr);
+  gap: 10px 12px;
+  align-items: end;
+}
+.coordinator-follow-up-form label {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  color: var(--foreground, inherit);
+  font-size: 12px;
+  font-weight: 650;
+}
+.coordinator-follow-up-form label > span { display: flex; align-items: baseline; gap: 5px; }
+.coordinator-follow-up-form label small { color: var(--muted, #6b7280); font-weight: 450; }
+.coordinator-follow-up-form select,
+.coordinator-follow-up-form textarea {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--border, rgba(127,127,127,.25));
+  border-radius: 9px;
+  padding: 9px 10px;
+  color: var(--foreground, inherit);
+  background: var(--surface, rgba(255,255,255,.72));
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.coordinator-follow-up-form textarea { resize: vertical; min-height: 64px; }
+.coordinator-follow-up-form select:focus-visible,
+.coordinator-follow-up-form textarea:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent, #3977d5) 65%, transparent);
+  outline-offset: 2px;
+}
+.coordinator-follow-up-form-actions { grid-column: 1 / -1; justify-content: flex-start; padding-top: 2px; }
+.coordinator-follow-up-claim-button { justify-self: start; }
+.coordinator-follow-up-form .link-action {
+  border: 0;
+  padding: 7px 4px;
+  background: transparent;
+  color: var(--muted, #6b7280);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.coordinator-follow-up-form .link-action:hover:not(:disabled) { color: var(--foreground, inherit); text-decoration: underline; }
+.coordinator-follow-up-form button:disabled { opacity: .55; cursor: not-allowed; }
+
+@media (max-width: 720px) {
+  .coordinator-follow-up-form { grid-template-columns: 1fr; }
+  .coordinator-follow-up-form-actions { grid-column: auto; }
+  .coordinator-follow-up-form-actions > button { flex: 1 1 auto; }
+  .coordinator-follow-up-panel-head { align-items: flex-start; }
+  .coordinator-follow-up-patient-link,
+  .coordinator-follow-up-call-link { width: 100%; justify-content: center; }
+}

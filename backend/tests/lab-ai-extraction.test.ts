@@ -21,7 +21,7 @@ describe('provider-neutral lab candidate extraction', () => {
 
     const result = await extractLabCandidatesWithProvider(line, [{ text: line, confidence: 0.93, page: 1 }]);
 
-    expect(result).toMatchObject([{ normalizedTestName: 'HEMOGLOBIN', abnormalFlag: 'UNKNOWN', sourceText: line, sourcePage: 1, extractionConfidence: 0.93 }]);
+    expect(result).toMatchObject([{ normalizedTestName: 'HEMOGLOBIN', abnormalFlag: 'NORMAL', sourceText: line, sourcePage: 1, extractionConfidence: 0.93 }]);
     expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe('Bearer unit-test-provider-token');
   });
 

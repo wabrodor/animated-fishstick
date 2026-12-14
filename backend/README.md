@@ -185,7 +185,7 @@ The agreed implementation sequence is intentionally incremental:
 2. **Phase 2A — Referral, enrollment, consent, prescription capture, and SLAs**: clinician referral, clinic staff capture/enrollment, consent, prescription document capture, 12-hour clinic referral escalation, and 24-hour coordinator-call SLA.
 3. **Phase 2B — Image-first prescription AI**: private original prescription storage, asynchronous vision extraction, staff review/edit, second AI verification, discrepancy detection, and failure-to-clinical-review safety boundaries.
 4. **Phase 2C — Medication state and worker architecture**: verified `MedicationRecord`, immutable `MedicationHistory`, asynchronous prescription analysis/verification workers, and prevention of medication finalization from unverified drafts.
-5. **Phase 2D — Clinical review and escalation (current)**: dedicated clinical-review cases, assigned clinic clinician review, 24-hour escalation to ApexCare doctor, immutable review events, protocol-safe ApexCare approval, and a hard finalization gate while review is unresolved.
+5. **Phase 2D — Clinical review and escalation (current)**: dedicated clinical-review cases, assigned clinic clinician review, 24-hour escalation to ApexCare coordinator, immutable review events, protocol-safe ApexCare approval, and a hard finalization gate while review is unresolved.
 6. **Phase 3 / 3C — Specialist and general-medicine escalation (later)**: reuse the existing `ServiceCase` specialist workflow, add clinician-only general-medicine doubt clearance, clinic staff scheduling/coordination, and keep teleconsultation as an architectural option without implementing teleconsult infrastructure in v1.
 
 Phase 3 work must not be mixed into Phase 2D.
@@ -235,11 +235,11 @@ Phase 2D adds the clinical-review control layer around prescription/medication v
 - AI discrepancy, terminal AI analysis failure, terminal AI verification failure, and staff-rejected medication drafts can open a `ClinicalReviewCase` for the assigned clinic clinician.
 - The assigned clinic clinician receives a 24-hour review window and can approve, reject, or explicitly escalate the case to ApexCare.
 - A BullMQ operational worker escalates unresolved clinic reviews to `APEXCARE_REVIEW` after the 24-hour SLA.
-- ApexCare doctors can see the ApexCare review queue, atomically claim a case, and approve/reject it.
+- ApexCare coordinators can see the ApexCare review queue, atomically claim a case, and approve/reject it.
 - ApexCare approval is explicitly marked `protocolSafe: true` and only verifies the medication draft; it does not prescribe, discontinue, or silently modify the clinic prescription.
 - Every state transition is recorded in append-only `ClinicalReviewEvent` records.
 - Medication finalization is blocked while an unresolved clinical-review case exists, even if a draft has otherwise been marked verified.
-- ApexCare doctors can access the original prescription image only through an active ApexCare clinical-review case; the image is never public.
+- ApexCare coordinators can access the original prescription image only through an active ApexCare clinical-review case; the image is never public.
 - Specialist referral, general-medicine doubt clearance, specialist scheduling, and teleconsultation remain Phase 3 scope and are not part of Phase 2D.
 
 ## Phase 2E idempotency contract

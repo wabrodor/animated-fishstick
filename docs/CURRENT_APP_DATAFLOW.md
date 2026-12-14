@@ -46,7 +46,7 @@ flowchart LR
 
 - Frontend pages and role workspaces call `frontend/lib/api.ts` (default API base `http://localhost:5000/api/v1`). The helper attaches the bearer access token, serializes JSON or multipart uploads, and handles API errors. Socket.IO connects to the API host.
 - Backend `backend/app.ts` mounts public routes under `/api/v1`, then JWT-protected routes under `/api/v1`; rate limiting applies to login and organization registration. Protected routes additionally enforce roles, organization type, patient assignment, and tenant ownership in route logic.
-- Roles: `PLATFORM_ADMIN`, `APEXCARE_COORDINATOR`, `APEXCARE_DIETITIAN`, `APEXCARE_SPECIALIST`, `APEXCARE_DOCTOR`, `CLINIC_ADMIN`, `CLINICIAN`, `CLINIC_COORDINATOR`, `PATIENT`.
+- Roles: `PLATFORM_ADMIN`, `APEXCARE_COORDINATOR`, `APEXCARE_DIETITIAN`, `APEXCARE_SPECIALIST`, `CLINIC_ADMIN`, `CLINICIAN`, `CLINIC_COORDINATOR`, `PATIENT`.
 - The API validates inputs at route boundaries, persists through Mongoose, and returns JSON `{ data: ... }`-style payloads or authorized document bytes. Passwords are hashed; `passwordHash` is excluded from normal reads. Authorization headers and request-body passwords are redacted in HTTP logs.
 
 ## Functional flows and data points

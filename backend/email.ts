@@ -10,7 +10,6 @@ type AccountRole =
   | 'APEXCARE_COORDINATOR'
   | 'APEXCARE_DIETITIAN'
   | 'APEXCARE_SPECIALIST'
-  | 'APEXCARE_DOCTOR'
   | 'PATIENT';
 
 type AccountEmailInput = {
@@ -58,11 +57,6 @@ const roleTemplates: Record<AccountRole, { workspace: string; loginPath: string;
     workspace: 'ApexCare Specialist Workspace', loginPath: '/apex/login',
     signInTitle: 'Specialist sign-in',
     signInCopy: 'A sign-in was recorded for your ApexCare specialist account.',
-  },
-  APEXCARE_DOCTOR: {
-    workspace: 'ApexCare Clinical Workspace', loginPath: '/apex/login',
-    signInTitle: 'ApexCare doctor sign-in',
-    signInCopy: 'A sign-in was recorded for your ApexCare doctor account.',
   },
   PATIENT: {
     workspace: 'Patient Portal', loginPath: '/patient/login',
@@ -222,6 +216,64 @@ export async function sendRegistrationConfirmation(input: AccountEmailInput) {
   });
   return (await sendMail({ to: input.email, subject: `Welcome to ${brand}`, html, text: `Hello ${input.name}, your account for ${input.organizationName ?? brand} has been created. Sign in at ${loginUrl(input.roles)} with the password you chose during registration.` })).sent;
 }
+export async function sendPasswordResetEmail(
+  input: AccountEmailInput & { token: string },
+) {
+  const name = escapeHtml(input.name);
+
+  const resetUrl = new URL(
+    `${env.WEB_APP_URL.replace(/\/$/, '')}/account/reset-password`,
+  );
+
+  // Store the bearer token in the URL fragment.
+  // Fragments are not sent to the backend in HTTP requests.
+  resetUrl.hash = new URLSearchParams({
+    token: input.token,
+    next: loginUrl(input.roles),
+  }).toString();
+
+  const actionUrl = resetUrl.toString();
+
+  const html = emailShell({
+    preheader: 'Reset your ApexCare account password.',
+    title: 'Reset your password',
+    greeting: `Hello ${name},`,
+    body: `
+      <p style="color:#43546a;font-size:14px;line-height:1.7">
+        We received a request to reset the password for your ApexCare account.
+        Use the secure link below to choose a new password.
+        This link expires in 30 minutes and can only be used once.
+      </p>
+      <p style="color:#43546a;font-size:13px;line-height:1.6">
+        If you did not request a password reset, you can ignore this email.
+        Your existing password will remain unchanged.
+      </p>
+    `,
+    actionLabel: 'Reset password',
+    actionUrl,
+    footer: `Password reset requested for ${input.email}. For your security, never share this link with anyone.`,
+  });
+
+  const result = await sendMail({
+    to: input.email,
+    subject: `${brand} password reset`,
+    html,
+    text: `Hello ${input.name},
+
+We received a request to reset your ApexCare password.
+Open this secure link within 30 minutes:
+
+${actionUrl}
+
+The link can only be used once.
+
+If you did not request this, ignore this email.
+Your existing password will remain unchanged.`,
+  });
+
+  return result.sent;
+}
+
 
 export async function sendLoginNotification(input: AccountEmailInput & { loggedInAt: Date }) {
   const template = roleTemplate(input.roles);

@@ -93,7 +93,7 @@ export async function dispatchOutboxEvent(event: { eventType: string; payload: R
     });
   }
 
-  if (event.eventType === 'CLINICAL_SIGNAL_OPENED' || event.eventType === 'CLINICAL_SIGNAL_ACTION_REQUIRED') {
+  if (event.eventType === 'CLINICAL_SIGNAL_OPENED' || event.eventType === 'CLINICAL_SIGNAL_ACTION_REQUIRED' || event.eventType === 'CLINICAL_SIGNAL_COORDINATOR_OUTCOME_RECORDED') {
     return String(event.payload.signalId ?? event.payload.sourceId ?? event.payload.signalKey ?? 'CLINICAL_SIGNAL');
   }
 

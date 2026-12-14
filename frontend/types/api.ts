@@ -96,6 +96,7 @@ export type CarePlan = {
   status: string;
   startDate: string;
   endDate?: string;
+  summary?: string;
   goals: Array<{ title: string; target: string; unit?: string }>;
   version: number;
   approvedAt?: string;
@@ -227,6 +228,15 @@ export type CareQueueTask = {
   executionId?: string;
   milestoneId?: string;
   taskKey?: string;
+  requiresCoordinatorClaim?: boolean;
+  assignedCoordinatorUserId?: string | null;
+  assignedCoordinatorName?: string | null;
+  isClaimedByCurrentUser?: boolean;
+  claimedAt?: string | null;
+  coordinatorOutcome?: ClinicalSignalCoordinatorOutcome | null;
+  coordinatorOutcomeNotes?: string | null;
+  coordinatorOutcomeAt?: string | null;
+  coordinatorOutcomeByUserId?: string | null;
   type: 'OPD_VISIT' | 'VITALS' | 'LAB' | 'MEDICATION' | 'DIETITIAN_SESSION' | 'FOLLOW_UP';
   title: string;
   dueAt: string;
@@ -249,6 +259,7 @@ export type CareQueueTask = {
 };
 
 export type CareQueue = {
+  canClaimCoordinatorFollowUps?: boolean;
   counts: {
     overdueVisits: number;
     incompleteLabs: number;
@@ -325,7 +336,6 @@ export type Role =
   | "APEXCARE_COORDINATOR"
   | "APEXCARE_DIETITIAN"
   | "APEXCARE_SPECIALIST"
-  | "APEXCARE_DOCTOR"
   | "PLATFORM_ADMIN"
   | "PATIENT";
 export type Me = {
@@ -348,6 +358,7 @@ export type LabDocument = {
   structuringStatus?: string;
   structuringError?: string;
   interpretationStatus?: string;
+  interpretationError?: string;
   processingStage?: string;
   processingVersion?: number;
   processingAttempts?: number;
@@ -410,6 +421,24 @@ export type Appointment = {
   createdAt?: string;
 };
 
+export type ClinicalSignalCoordinatorOutcome = 'REACHED' | 'NO_ANSWER' | 'APPOINTMENT_SCHEDULED' | 'PATIENT_DECLINED' | 'ESCALATED' | 'OTHER';
+
+export type ClinicalSignalCoordinatorFollowUp = {
+  taskId: string;
+  carePlanId: string;
+  status: 'PENDING' | 'COMPLETED' | 'SKIPPED' | 'OVERDUE';
+  dueAt: string;
+  assignedCoordinatorUserId?: string | null;
+  assignedCoordinatorName?: string | null;
+  claimedAt?: string | null;
+  outcome?: ClinicalSignalCoordinatorOutcome | null;
+  outcomeNotes?: string | null;
+  outcomeAt?: string | null;
+  outcomeByUserId?: string | null;
+  outcomeByName?: string | null;
+  completedAt?: string | null;
+};
+
 export type ClinicalSignal = {
   _id: string;
   patientId: string;
@@ -419,11 +448,13 @@ export type ClinicalSignal = {
   status: 'OPEN' | 'REVIEWED' | 'ACTION_REQUIRED' | 'DISMISSED';
   summary: string;
   evidence?: unknown;
+  coordinatorFollowUp?: ClinicalSignalCoordinatorFollowUp | null;
   createdAt?: string;
 };
 
 export type ApexCareExpertOpinion = {
   _id: string;
+  clinic?: { _id: string; name: string } | null;
   patientId: string;
   labDocumentId: string;
   clinicalSignalId: string;
@@ -543,14 +574,44 @@ export type ClinicTeamMember = {
   createdAt?: string;
 };
 
+export type ApexCareReferralFollowUp = {
+  _id: string;
+  channel: 'PHONE' | 'EMAIL' | 'WHATSAPP' | 'OTHER';
+  outcome: 'CONTACTED' | 'NO_RESPONSE' | 'LEFT_MESSAGE' | 'OTHER';
+  notes: string;
+  createdByUserId: string;
+  createdByName: string;
+  createdAt?: string;
+  updatedAt?: string;
+};
+
+export type ApexCareReferralContact = {
+  name: string;
+  email: string;
+};
+
 export type ApexCareReferral = {
   _id: string;
+  clinic?: { _id: string; name: string } | null;
+
+  clinicContacts?: {
+    referringClinician?: ApexCareReferralContact | null;
+    clinicAdmin?: ApexCareReferralContact | null;
+  };
+
   patientId: string;
   condition?: string;
   status?: string;
   referredAt?: string;
   staffEscalationDueAt?: string;
   staffEscalatedAt?: string | null;
+
+  followUpHistory?: ApexCareReferralFollowUp[];
+
+  patient?: Pick<
+    Patient,
+    '_id' | 'name' | 'medicalRecordNumber' | 'phone'
+  > | null;
 };
 
 export type ApexCareCoordinatorCallStatus =
@@ -645,6 +706,7 @@ export type SaveApexCareGeneralHistoryInput = {
 
 export type ApexCareEnrollment = {
   _id: string;
+  clinic?: { _id: string; name: string } | null;
   patientId: string;
   clinicOrganizationId?: string;
   coordinatorCallStatus?: ApexCareCoordinatorCallStatus;
@@ -763,6 +825,8 @@ export type ApexCareMedicationReviewDetail = {
 
 export type DietitianServiceCase = {
   _id: string;
+  clinic?: { _id: string; name: string } | null;
+  patient?: Pick<Patient, '_id' | 'name' | 'medicalRecordNumber'> | null;
   patientId: string;
   service: 'DIETITIAN' | 'ENDOCRINOLOGY' | string;
   status: 'REQUESTED' | 'ASSIGNED' | 'SCHEDULED' | 'COMPLETED' | 'CANCELLED' | string;
@@ -805,4 +869,124 @@ export type AppNotification = {
 export type NotificationList = {
   items: AppNotification[];
   unreadCount: number;
+};
+
+/** Clinic-level workload summary for clinics linked to the authenticated ApexCare organization. */
+export type ApexCareClinicOverviewItem = {
+  _id: string;
+  name: string;
+  status: 'ACTIVE' | 'SUSPENDED' | string;
+  activeEnrollments: number;
+  pendingReferrals: number;
+  contactPending: number;
+  historyIncomplete: number;
+  carePlanFailed: number;
+  returnedCarePlans: number;
+  serviceBacklog: number;
+  clinicianRequests: number;
+  nutritionReviewsDue: number;
+  /** Sum of workflow items; a patient may have more than one open item. */
+  openWorkItems: number;
+};
+
+export type ApexCareClinicOverview = {
+  clinics: ApexCareClinicOverviewItem[];
+  totals: {
+    clinics: number;
+    activeEnrollments: number;
+    pendingReferrals: number;
+    contactPending: number;
+    historyIncomplete: number;
+    carePlanFailed: number;
+    returnedCarePlans: number;
+    serviceBacklog: number;
+    clinicianRequests: number;
+    nutritionReviewsDue: number;
+  };
+  generatedAt: string;
+};
+
+export type ApexCareCoordinatorNutritionReview = {
+  _id: string;
+  enrollmentId: string;
+  patientId: string;
+  clinic: { _id: string; name: string };
+  patient: { _id: string; name: { first: string; last?: string }; medicalRecordNumber?: string };
+  dietitianName: string | null;
+  version: number;
+  planStatus: 'ACTIVE';
+  reviewReason: 'ROUTINE_90_DAY' | 'CLINICIAN_REFERRAL';
+  carePlanAttached: boolean;
+  nextReviewAt: string;
+  reviewStatus: 'DUE' | 'UPCOMING';
+  daysOverdue: number;
+  createdAt?: string;
+};
+
+export type ApexCareCoordinatorNutritionReviewPage = {
+  items: ApexCareCoordinatorNutritionReview[];
+  summary: { due: number; upcoming: number; windowDays: number };
+  pagination: { page: number; limit: number; total: number; pages: number };
+};
+
+export type ApexCareCoordinatorPatientItem = {
+  enrollmentId: string;
+  patientId: string;
+  clinic: { _id: string; name: string; status?: string };
+  patient: {
+    _id: string;
+    name: { first: string; last?: string };
+    medicalRecordNumber?: string;
+    phone?: string;
+    whatsapp?: string;
+    preferredLanguage?: string;
+    preferredContactChannel?: 'PHONE' | 'SMS' | 'WHATSAPP' | 'APP';
+    enrollmentStatus?: string;
+    conditions?: Array<{ code: string; status?: string; diagnosedAt?: string }>;
+    status?: string;
+  };
+  enrollment: {
+    status: 'PENDING' | 'ACTIVE' | 'PAUSED' | 'ENDED' | string;
+    enrolledAt?: string;
+    coordinatorCallStatus?: string;
+    coordinatorCallDueAt?: string;
+    generalHistoryStatus?: string;
+    carePlanGenerationStatus?: string;
+    returnedCarePlanDraftId: string | null;
+    dietitianAssessmentStatus?: string;
+  };
+  nutritionPlan: {
+    _id: string;
+    version: number;
+    status: 'READY' | 'ACTIVE' | 'SUPERSEDED';
+    carePlanAttached: boolean;
+    nextReviewAt: string;
+  } | null;
+  updatedAt?: string;
+};
+
+export type ApexCareCoordinatorPatientPage = {
+  items: ApexCareCoordinatorPatientItem[];
+  pagination: { page: number; limit: number; total: number; pages: number };
+};
+
+export type ApexCareEnrollmentCoordinationSummary = {
+  enrollment: {
+    _id: string;
+    status: string;
+    enrolledAt?: string;
+    coordinatorCallStatus?: string;
+    coordinatorCallDueAt?: string;
+    generalHistoryStatus?: string;
+    carePlanGenerationStatus?: string;
+    carePlanGenerationError?: string;
+    returnedCarePlanDraftId: string | null;
+    dietitianAssessmentStatus?: string;
+  };
+  clinic: { _id: string; name: string; status?: string };
+  patient: ApexCareCoordinatorPatientItem['patient'];
+  nutritionPlan: ApexCareCoordinatorPatientItem['nutritionPlan'];
+  serviceCases: Array<{ _id: string; service: string; status: string; reason?: string; assignedApexcareUserId: string | null; createdAt?: string; updatedAt?: string }>;
+  clinicianRequests: Array<{ _id: string; status: string; requestedAt?: string; verdict?: string; clinicianDecision?: string }>;
+  returnedCarePlan: { _id: string; status: string; rejectionReason?: string; rejectedAt?: string } | null;
 };

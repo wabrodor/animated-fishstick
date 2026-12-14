@@ -7,6 +7,7 @@ import {
   ApexCareGeneralHistory,
   CarePlan,
   CarePlanDraft,
+  CarePlanExecution,
   Patient,
   VitalRecord,
   CareTask,
@@ -15,8 +16,11 @@ import {
   Diagnosis,
   ProgramConsent,
   MedicationRecord,
+  LabResult,
+  NutritionPlan,
 } from "./models.js";
 import { env } from "./config.js";
+import { resolveCareProtocol } from './care-protocol.js';
 
 const PLAN_DAYS = 90;
 
@@ -47,6 +51,9 @@ export type HypertensionCarePlanDraft = {
 
 type PatientSnapshot = {
   coordinatorHistory: string | null;
+  protocol: { key: string; version: string; jurisdiction: string; sourceDocument?: string; clinicalGuidance: string; milestones: Array<{ key: string; offsetDays: number; label: string }> };
+  nutritionInput: string | null;
+  recentLabResults: Array<{ name: string; value: string; unit?: string; referenceRange?: string; flag: string; reviewStatus: string; recordedAt: string }>;
   currentMedicationSummary: string;
   ageYears: number | null;
   sexAtBirth: string | null;
@@ -82,6 +89,12 @@ type PatientSnapshot = {
     dueAt: string;
     status: string;
   }>;
+  patientReviewContext?: {
+    clinicianAssessment: string;
+    confirmedAdjustment: string;
+    coordinatorIntakeAnswers: unknown[];
+    latestPrescriptionDocumentId?: string;
+  };
   coordinatorRevision?: {
     rejectionReason: string;
     coordinatorNotes: string;
@@ -130,6 +143,8 @@ export async function generateHypertensionCarePlanDraft(
     generalHistory,
     returnedDraft,
     activeMedicines,
+    labResults,
+    nutritionPlan,
   ] = await Promise.all([
     Diagnosis.findOne({
       organizationId: clinicOrganizationId,
@@ -181,6 +196,14 @@ export async function generateHypertensionCarePlanDraft(
       .limit(20)
       .select("name strength dose route frequency duration")
       .lean(),
+    LabResult.find({ organizationId: clinicOrganizationId, patientId, reviewStatus: { $ne: 'SUPERSEDED' } })
+      .sort({ createdAt: -1 }).limit(30)
+      .select('testName valueNumber valueText unit referenceLow referenceHigh referenceRangeText abnormalFlag reviewStatus createdAt')
+      .lean(),
+    NutritionPlan.find({ clinicOrganizationId, patientId, status: { $in: ['ACTIVE', 'READY'] } })
+      .sort({ version: -1, updatedAt: -1 }).limit(1)
+      .select('summary dietaryPattern foodPreferences allergiesOrIntolerances activityLevel nutritionGoals version')
+      .lean().then((plans) => plans[0] ?? null),
   ]);
   const activePlan = await CarePlan.findOne({
     organizationId: clinicOrganizationId,
@@ -188,6 +211,8 @@ export async function generateHypertensionCarePlanDraft(
     condition: "HYPERTENSION",
     status: "ACTIVE",
   }).lean();
+  const priorExecution = activePlan ? await CarePlanExecution.findOne({ organizationId: clinicOrganizationId, patientId, carePlanId: activePlan._id }).select('protocolKey protocolVersion').lean() : null;
+  const activeProtocol = await resolveCareProtocol('HYPERTENSION', priorExecution?.protocolVersion ?? undefined);
   const activePlanTasks = activePlan
     ? await CareTask.find({
         organizationId: clinicOrganizationId,
@@ -255,12 +280,32 @@ export async function generateHypertensionCarePlanDraft(
   else missing.push("opdHistory");
   if (generalHistory) known.push("coordinatorGeneralHistory");
   else missing.push("lifestyleHistory");
-  missing.push("medicationAdherence", "laboratoryResults");
+  missing.push("medicationAdherence");
+  if (labResults.length) known.push('laboratoryResults');
+  else missing.push('laboratoryResults');
   const completenessScore = Math.round(
     (known.length / (known.length + missing.length)) * 100,
   );
 
   const snapshot: PatientSnapshot = {
+    protocol: {
+      key: activeProtocol.protocolKey,
+      version: activeProtocol.version,
+      jurisdiction: activeProtocol.jurisdiction,
+      ...(activeProtocol.sourceDocument ? { sourceDocument: activeProtocol.sourceDocument } : {}),
+      clinicalGuidance: activeProtocol.clinicalGuidance ?? '',
+      milestones: activeProtocol.milestones.map(({ key, offsetDays, label }) => ({ key, offsetDays, label })),
+    },
+    nutritionInput: nutritionPlan ? JSON.stringify({ version: nutritionPlan.version, summary: nutritionPlan.summary, dietaryPattern: nutritionPlan.dietaryPattern, foodPreferences: nutritionPlan.foodPreferences, allergiesOrIntolerances: nutritionPlan.allergiesOrIntolerances, activityLevel: nutritionPlan.activityLevel, nutritionGoals: nutritionPlan.nutritionGoals }) : null,
+    recentLabResults: labResults.map((result) => ({
+      name: result.testName,
+      value: result.valueNumber === undefined || result.valueNumber === null ? result.valueText : String(result.valueNumber),
+      ...(result.unit ? { unit: result.unit } : {}),
+      ...(result.referenceRangeText ? { referenceRange: result.referenceRangeText } : result.referenceLow !== undefined || result.referenceHigh !== undefined ? { referenceRange: `${result.referenceLow ?? '—'}–${result.referenceHigh ?? '—'}` } : {}),
+      flag: result.abnormalFlag,
+      reviewStatus: result.reviewStatus,
+      recordedAt: result.createdAt.toISOString(),
+    })),
     coordinatorHistory: generalHistory
       ? summarizeGeneralHistory(generalHistory.answers)
       : null,
@@ -361,6 +406,15 @@ export async function generateHypertensionCarePlanDraft(
     generated = generateSafeRulesDraft(snapshot);
   }
 
+  // Day 0 is reserved for baseline/non-appointment work. Keep the first
+  // generated clinician appointment at day 3 or later even if model output
+  // proposes an earlier OPD_VISIT.
+  const normalizedGeneratedPlan = normalizeDraft(generated.plan);
+  const firstVisit = normalizedGeneratedPlan.tasks
+    .filter((task) => task.type === 'OPD_VISIT')
+    .sort((a, b) => a.dueDay - b.dueDay)[0];
+  if (firstVisit && firstVisit.dueDay < 3) firstVisit.dueDay = 3;
+
   try {
     return await CarePlanDraft.create({
       organizationId: clinicOrganizationId,
@@ -391,7 +445,7 @@ export async function generateHypertensionCarePlanDraft(
       inputSnapshot: snapshot,
       clinicianReviewDueAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
       fallbackEligibleAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
-      plan: generated.plan,
+      plan: normalizedGeneratedPlan,
     });
   } catch (error) {
     if ((error as { code?: number })?.code === 11000) {
@@ -560,6 +614,51 @@ export async function createHypertensionOpdAmendmentDraft(input: {
     ? await PatientReview.findOne({ _id: sourceVisit.patientReviewId, organizationId: input.organizationId, patientId: input.patientId }).select('answers').lean()
     : null;
   const changeSummary = input.planAdjustment.trim().slice(0, 1000);
+  const [patient, vitals, labResults, nutritionPlan, medicines, priorExecution] = await Promise.all([
+    Patient.findOne({ _id: input.patientId, organizationId: input.organizationId }).select('ageAtRegistration dateOfBirth sexAtBirth conditions').lean(),
+    VitalRecord.find({ organizationId: input.organizationId, patientId: input.patientId }).sort({ recordedAt: -1 }).limit(5).lean(),
+    LabResult.find({ organizationId: input.organizationId, patientId: input.patientId, reviewStatus: { $ne: 'SUPERSEDED' } }).sort({ createdAt: -1 }).limit(30).select('testName valueNumber valueText unit referenceLow referenceHigh referenceRangeText abnormalFlag reviewStatus createdAt').lean(),
+    NutritionPlan.find({ clinicOrganizationId: input.organizationId, patientId: input.patientId, status: { $in: ['ACTIVE', 'READY'] } }).sort({ version: -1, updatedAt: -1 }).limit(1).select('summary dietaryPattern foodPreferences allergiesOrIntolerances activityLevel nutritionGoals version').lean().then((plans) => plans[0] ?? null),
+    MedicationRecord.find({ clinicOrganizationId: input.organizationId, patientId: input.patientId, status: 'ACTIVE' }).sort({ updatedAt: -1 }).limit(20).select('name strength dose route frequency duration').lean(),
+    CarePlanExecution.findOne({ organizationId: input.organizationId, patientId: input.patientId, carePlanId: activePlan._id }).select('protocolVersion').lean(),
+  ]);
+  const protocol = await resolveCareProtocol('HYPERTENSION', priorExecution?.protocolVersion ?? undefined);
+  const recentBloodPressures = vitals.flatMap((vital) => vital.bloodPressure ? [{ systolic: vital.bloodPressure.systolic, diastolic: vital.bloodPressure.diastolic, recordedAt: vital.recordedAt.toISOString() }] : []);
+  const ageYears = patient?.ageAtRegistration ?? (patient?.dateOfBirth ? Math.max(0, Math.floor((Date.now() - patient.dateOfBirth.getTime()) / (365.25 * 24 * 60 * 60 * 1000))) : null);
+  const amendmentSnapshot: PatientSnapshot = {
+    protocol: { key: protocol.protocolKey, version: protocol.version, jurisdiction: protocol.jurisdiction, ...(protocol.sourceDocument ? { sourceDocument: protocol.sourceDocument } : {}), clinicalGuidance: protocol.clinicalGuidance ?? '', milestones: protocol.milestones.map(({ key, offsetDays, label }) => ({ key, offsetDays, label })) },
+    coordinatorHistory: null,
+    patientReviewContext: {
+      clinicianAssessment: input.assessment.slice(0, 5000),
+      confirmedAdjustment: changeSummary,
+      coordinatorIntakeAnswers: separateReviewIntake?.answers?.length ? separateReviewIntake.answers : sourceVisit?.coordinatorIntakeAnswers ?? [],
+      ...(sourceVisit?.prescriptionDocumentId ? { latestPrescriptionDocumentId: String(sourceVisit.prescriptionDocumentId) } : {}),
+    },
+    nutritionInput: nutritionPlan ? JSON.stringify({ version: nutritionPlan.version, summary: nutritionPlan.summary, dietaryPattern: nutritionPlan.dietaryPattern, foodPreferences: nutritionPlan.foodPreferences, allergiesOrIntolerances: nutritionPlan.allergiesOrIntolerances, activityLevel: nutritionPlan.activityLevel, nutritionGoals: nutritionPlan.nutritionGoals }) : null,
+    recentLabResults: labResults.map((result) => ({ name: result.testName, value: result.valueNumber === undefined || result.valueNumber === null ? result.valueText : String(result.valueNumber), ...(result.unit ? { unit: result.unit } : {}), ...(result.referenceRangeText ? { referenceRange: result.referenceRangeText } : result.referenceLow !== undefined || result.referenceHigh !== undefined ? { referenceRange: `${result.referenceLow ?? '—'}–${result.referenceHigh ?? '—'}` } : {}), flag: result.abnormalFlag, reviewStatus: result.reviewStatus, recordedAt: result.createdAt.toISOString() })),
+    currentMedicationSummary: summarizeActiveMedicines(medicines),
+    ageYears,
+    sexAtBirth: patient?.sexAtBirth ?? null,
+    hypertensionStatus: patient?.conditions?.find((condition) => condition.code === 'HYPERTENSION')?.status ?? 'UNKNOWN',
+    diagnosedAt: patient?.conditions?.find((condition) => condition.code === 'HYPERTENSION')?.diagnosedAt?.toISOString() ?? null,
+    latestBloodPressure: recentBloodPressures[0] ?? null,
+    recentBloodPressures,
+    latestWeightKg: vitals.find((vital) => typeof vital.weightKg === 'number')?.weightKg ?? null,
+    weightChangeKg: null,
+    recentTaskCompletionRate: 0,
+    overdueTaskCount: existingTasks.filter((task) => task.status === 'OVERDUE').length,
+    recentOpdVisits: 1,
+    dataCompleteness: { score: 0, known: ['activeCarePlan', ...(recentBloodPressures.length ? ['bloodPressure'] : []), ...(labResults.length ? ['laboratoryResults'] : []), ...(nutritionPlan ? ['nutritionInput'] : [])], missing: [...(!labResults.length ? ['laboratoryResults'] : []), ...(!nutritionPlan ? ['nutritionInput'] : []), ...(!ageYears ? ['age'] : [])] },
+    currentCarePlan: { id: String(activePlan._id), version: currentVersion, ...(activePlan.summary ? { summary: activePlan.summary } : {}), goals: activePlan.goals.map((goal) => ({ title: goal.title, ...(goal.target ? { target: goal.target } : {}), ...(goal.unit ? { unit: goal.unit } : {}) })), startDate: activePlan.startDate.toISOString(), endDate: activePlan.endDate.toISOString() },
+    currentCarePlanTasks: existingTasks.map((task) => ({ type: task.type, title: task.title, dueAt: task.dueAt.toISOString(), status: task.status })),
+  };
+  const providerConfigured = Boolean(env.AI_ENABLED && env.EXTERNAL_AI_PROCESSING_ENABLED && env.AI_API_KEY && env.AI_BASE_URL && env.AI_MODEL);
+  const generated = providerConfigured
+    ? await generateWithProvider(amendmentSnapshot)
+    : generateAmendmentDraft(amendmentSnapshot);
+  const generatedPlan = normalizeDraft(generated.plan);
+  const generatedFirstVisit = generatedPlan.tasks.filter((task) => task.type === 'OPD_VISIT').sort((a, b) => a.dueDay - b.dueDay)[0];
+  if (generatedFirstVisit && generatedFirstVisit.dueDay < 3) generatedFirstVisit.dueDay = 3;
   const draft = await CarePlanDraft.create({
     organizationId: input.organizationId,
     patientId: input.patientId,
@@ -571,7 +670,9 @@ export async function createHypertensionOpdAmendmentDraft(input: {
     sourceOpdVisitId: input.opdVisitId,
     changeSummary,
     generatedByUserId: input.clinicianId,
-    source: "RULES",
+    source: generated.source,
+    ...(generated.provider ? { provider: generated.provider } : {}),
+    ...(generated.model ? { model: generated.model } : {}),
     inputSnapshot: {
       source: "OPD_ENCOUNTER",
       opdVisitId: input.opdVisitId,
@@ -580,29 +681,10 @@ export async function createHypertensionOpdAmendmentDraft(input: {
       clinicianAssessment: input.assessment.slice(0, 5000),
       clinicianConfirmedPlanAdjustment: changeSummary,
       coordinatorIntakeAnswers: separateReviewIntake?.answers?.length ? separateReviewIntake.answers : sourceVisit?.coordinatorIntakeAnswers ?? [],
+      patientContext: amendmentSnapshot,
       ...(sourceVisit?.prescriptionDocumentId ? { latestPrescriptionDocumentId: String(sourceVisit.prescriptionDocumentId), latestPrescriptionStatus: 'PENDING_VERIFICATION' } : {}),
     },
-    plan: {
-      summary:
-        `Clinician-requested amendment from OPD encounter. ${changeSummary}`.slice(
-          0,
-          2000,
-        ),
-      goals: activePlan.goals.map((goal) => ({
-        title: goal.title,
-        target: goal.target ?? undefined,
-        unit: goal.unit ?? undefined,
-      })),
-      tasks,
-      clinicalInterventionNeeded: true,
-      confidence: 0.5,
-      safetyNotes: [
-        "Clinician requested this amendment after the OPD encounter.",
-        "Assigned clinician approval is required before this version becomes active.",
-        "The programme start date and 90-day window are preserved.",
-        "No medication order is created or changed by this draft.",
-      ],
-    },
+    plan: generatedPlan,
   });
   return draft;
 }
@@ -704,9 +786,11 @@ async function generateWithProvider(
 
   const system = [
     "You generate a draft, non-prescriptive hypertension care plan for clinician review.",
-    "Use only the supplied structured facts. Do not diagnose, prescribe, recommend medication changes, or invent laboratory values.",
+    "Use only the supplied structured facts and the supplied versioned protocol. Do not diagnose, prescribe, recommend medication changes, or invent laboratory values.",
     "Do not create medication tasks that imply a medication or dose. Use VITALS, LAB, OPD_VISIT, FOLLOW_UP, or DIETITIAN_SESSION tasks only when justified.",
     "Goals must be measurable where possible. Tasks use dueDay: day 0 means the plan start date; day 90 is allowed.",
+    "Use protocol milestones as the default timing framework while tailoring goals and task content to the patient's documented condition and context. The first OPD_VISIT appointment must be due on day 3 or later; day 0 is for baseline/non-appointment tasks. Deviate from milestone timing only when patient-specific facts justify it, and explain the reason in the task rationale or safetyNotes.",
+    "For amendments, compare patientReviewContext and new clinical inputs with currentCarePlan and currentCarePlanTasks. Preserve useful existing goals/tasks, update only when the new facts support it, and make the summary state what changed and why.",
     "Treat missing information as unknown. Never infer missing facts. Use dataCompleteness to keep the plan conservative. If data is sparse or concerning, set clinicalInterventionNeeded=true and explain why in safetyNotes.",
     "When coordinatorRevision is present, address the clinician rejectionReason and incorporate the coordinatorNotes and editedPlan where they are supported by the supplied clinical facts. Preserve safety constraints and clinician approval requirements.",
     "Return JSON only matching the requested schema.",
@@ -1032,9 +1116,9 @@ function generateSafeRulesDraft(snapshot: PatientSnapshot): {
         {
           type: "OPD_VISIT",
           title: "Hypertension OPD review",
-          dueDay: 30,
+          dueDay: 3,
           rationale:
-            "Clinician review of symptoms, vitals, adherence and plan.",
+            "First scheduled clinician appointment after baseline; review symptoms, available results, adherence and plan.",
         },
         {
           type: "OPD_VISIT",

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { AlertTriangle, ArrowUpRight, CalendarClock, Check, CheckCircle2, ClipboardList, FlaskConical, HeartPulse, LoaderCircle, MessageSquareText, MoreHorizontal, Phone, RefreshCw, Search, ShieldAlert, UserPlus, UserRoundX, Users, Utensils, Stethoscope, XCircle } from "lucide-react";
 import { Shell, Gate, RoleGate } from "@/components/Shell";
-import { apexcareReferrals, carePlanCallbacks, completeCoordinatorTask, coordinatorEscalations, coordinatorReviews, newDiagnosisQueue, queue, recordCarePlanCallback, resolveCoordinatorEscalation, sendCoordinatorTaskMessage, serviceCases, updateCoordinatorReviewContact, updateCoordinatorTaskContact, type CarePlanCallback } from "@/lib/api";
+import { apexcareReferrals, carePlanCallbacks, claimCoordinatorFollowUpTask, releaseCoordinatorFollowUpTask, recordCoordinatorFollowUpOutcome, completeCoordinatorTask, coordinatorEscalations, coordinatorReviews, newDiagnosisQueue, queue, recordCarePlanCallback, resolveCoordinatorEscalation, sendCoordinatorTaskMessage, serviceCases, updateCoordinatorReviewContact, updateCoordinatorTaskContact, type CarePlanCallback } from "@/lib/api";
 import type { ApexCareReferral, CareQueue, CareQueueTask, CoordinatorEscalation, CoordinatorReview, NewDiagnosisQueueItem, ServiceCase } from "@/types/api";
 
 type Filter = "ALL" | "URGENT" | "REVIEWS" | "CARE_TASKS" | "ENROLLMENT" | "ESCALATIONS" | "SERVICES";
@@ -35,6 +35,8 @@ export default function CareQueue() {
   const [messaging, setMessaging] = useState<string | null>(null);
   const [resolving, setResolving] = useState<string | null>(null);
   const [reviewAction, setReviewAction] = useState<string | null>(null);
+  const [followUpClaimAction, setFollowUpClaimAction] = useState<string | null>(null);
+  const [followUpOutcomeAction, setFollowUpOutcomeAction] = useState<string | null>(null);
 
   const load = useCallback(async (refresh = false) => {
     if (refresh) setRefreshing(true);
@@ -106,6 +108,30 @@ export default function CareQueue() {
     catch (err) { setError(err instanceof Error ? err.message : "Unable to complete task."); }
     finally { setCompleting(null); }
   }
+
+  async function claimFollowUpTask(task: CareQueueTask) {
+    setFollowUpClaimAction(task._id); setError(null);
+    try { await claimCoordinatorFollowUpTask(task._id); await load(true); }
+    catch (err) { setError(err instanceof Error ? err.message : 'Unable to claim this follow-up.'); }
+    finally { setFollowUpClaimAction(null); }
+  }
+  async function releaseFollowUpTask(task: CareQueueTask) {
+    setFollowUpClaimAction(task._id); setError(null);
+    try { await releaseCoordinatorFollowUpTask(task._id); await load(true); }
+    catch (err) { setError(err instanceof Error ? err.message : 'Unable to release this follow-up.'); }
+    finally { setFollowUpClaimAction(null); }
+  }
+  async function saveFollowUpOutcome(form: HTMLFormElement, task: CareQueueTask) {
+    const fields = new FormData(form);
+    const outcome = String(fields.get('outcome')) as NonNullable<CareQueueTask['coordinatorOutcome']>;
+    const notes = String(fields.get('notes') || '').trim();
+    setFollowUpOutcomeAction(task._id); setError(null);
+    try {
+      await recordCoordinatorFollowUpOutcome(task._id, { outcome, notes: notes || undefined });
+      await load(true);
+    } catch (err) { setError(err instanceof Error ? err.message : 'Unable to save the coordinator outcome.'); }
+    finally { setFollowUpOutcomeAction(null); }
+  }
   async function resolveEscalation(item: CoordinatorEscalation) {
     setResolving(item._id); setError(null);
     try { await resolveCoordinatorEscalation(item._id, "CONTACTED_AND_FOLLOWED_UP"); await load(true); }
@@ -137,7 +163,7 @@ export default function CareQueue() {
       <section className="grid g4 section coordinator-stat-grid">
         <div className="card glass stat"><HeartPulse size={18} /><small>Missed care tasks</small><strong>{q.counts.missedCareTasks}</strong></div>
         <div className="card glass stat"><ClipboardList size={18} /><small>Pending reviews</small><strong>{q.counts.pendingReviews}</strong><span className="muted">Backend review count</span></div>
-        <div className="card glass stat"><UserPlus size={18} /><small>New enrollment</small><strong>{diagnoses.length}</strong><span className="muted">Clinician referrals awaiting staff</span></div>
+        <div className="card glass stat"><UserPlus size={18} /><small>New enrollment</small><strong>{diagnoses.length}</strong><span className="muted">Follow-up requests awaiting staff</span></div>
         <div className="card glass stat"><ShieldAlert size={18} /><small>Open escalations</small><strong>{escalations.length}</strong><span className="muted">{cases.length} service requests also open</span></div>
       </section>
 
@@ -148,7 +174,53 @@ export default function CareQueue() {
       </section>
 
       {showCareTasks && <section className="card glass section page-enter coordinator-queue-section"><div className="section-head"><div><div className="eyebrow">Operational tasks</div><h2>Care tasks</h2><span className="muted">Work from the active care plan: visit, vitals, lab, medication, dietitian and follow-up tasks. Lab and medication tasks cannot be closed manually here.</span><div className="coordinator-detail-chips"><span><ClipboardList size={13} /> Review visits continue in Patient reviews: contact → appointment → clinic intake → clinician.</span><Link className="secondary compact-action" href="/care-queue?filter=REVIEWS">Open patient reviews <ArrowUpRight size={13} /></Link></div></div><span className="badge blue">{q.tasks.filter((task) => matches([patientName(task), task.patient.medicalRecordNumber, task.title, task.type, task.status, task.contactStatus])).length}</span></div>
-        {PRIORITIES.map((priority) => { const list = q.tasks.filter((task) => (filter !== "URGENT" || task.priority === "HIGH") && task.priority === priority && matches([patientName(task), task.patient.medicalRecordNumber, task.title, task.type, task.status, task.contactStatus])); if (!list.length) return null; return <div className="task-priority-group" key={priority}><div className="task-priority-heading"><span className={`priority ${priorityClass(priority)}`}>{priority}</span><span>{priorityTitle(priority)}</span><b>{list.length}</b></div>{list.map((task) => <article className="coordinator-task-card" key={task._id}><div className={`coordinator-priority-dot ${task.priority.toLowerCase()}`} /><div className="coordinator-task-content"><div className="coordinator-work-title"><Link href={`/patients/${task.patient._id}`}><b>{patientName(task)}</b><ArrowUpRight size={13} /></Link><span className={`priority ${priorityClass(task.priority)}`}>{task.priority}</span></div><div className="coordinator-task-meta">{task.patient.medicalRecordNumber || "No MRN"} · {label(task.patient.condition)} · {label(task.patient.enrollmentStatus)} · {label(task.type)}</div><p>{task.title}</p><div className="coordinator-detail-chips"><span>{label(task.status)}</span><span>Contact: {label(task.contactStatus)}</span><span>Due: {fmt(task.dueAt)}</span>{task.lastContactedAt && <span>Last contact: {fmt(task.lastContactedAt)}</span>}{task.patient.preferredContactChannel && <span>Channel: {label(task.patient.preferredContactChannel)}</span>}</div>{task.contactNotes && <small className="muted">Contact note: {task.contactNotes}</small>}</div><div className="coordinator-task-actions">{(task.type === "FOLLOW_UP" || task.type === "VITALS") && <button className="primary compact-action" disabled={completing === task._id} onClick={() => void finishTask(task)}>{completing === task._id ? "Saving…" : "Complete task"}</button>}<details className="coordinator-action-menu"><summary className="coordinator-actions-trigger"><MoreHorizontal size={15} /> More actions</summary><div className="coordinator-actions-popover">{task.patient.phone && <a className="secondary compact-action" href={`tel:${task.patient.phone}`}><Phone size={13} /> Call patient</a>}<button className="secondary compact-action" disabled={messaging === task._id || (!task.patient.phone && !task.patient.whatsapp)} onClick={() => void messageTask(task._id)}>{messaging === task._id ? <LoaderCircle size={13} className="button-spinner" /> : <MessageSquareText size={13} />}{messaging === task._id ? "Queueing…" : "Queue message"}</button>{(task.type === "FOLLOW_UP" || task.type === "VITALS") && <><button className="secondary compact-action" disabled={contacting === task._id} onClick={() => void contactTask(task._id, "CONTACTED")}><Check size={13} /> Mark contacted</button><button className="secondary compact-action danger-action" disabled={contacting === task._id} onClick={() => void contactTask(task._id, "UNANSWERED")}><UserRoundX size={13} /> Mark unanswered</button></>}</div></details></div></article>)}</div>; })}
+        {PRIORITIES.map((priority) => { const list = q.tasks.filter((task) => (filter !== "URGENT" || task.priority === "HIGH") && task.priority === priority && matches([patientName(task), task.patient.medicalRecordNumber, task.title, task.type, task.status, task.contactStatus])); if (!list.length) return null; return <div className="task-priority-group" key={priority}><div className="task-priority-heading"><span className={`priority ${priorityClass(priority)}`}>{priority}</span><span>{priorityTitle(priority)}</span><b>{list.length}</b></div>{list.map((task) => {
+          const requiresCoordinatorClaim = Boolean(task.requiresCoordinatorClaim);
+          const claimedByMe = Boolean(task.isClaimedByCurrentUser);
+          const claimedByOther = Boolean(task.assignedCoordinatorUserId && !claimedByMe);
+          const canWorkFollowUp = requiresCoordinatorClaim && claimedByMe;
+          return <article className={`coordinator-task-card ${requiresCoordinatorClaim ? 'coordinator-follow-up-card' : ''}`} key={task._id}>
+            <div className={`coordinator-priority-dot ${task.priority.toLowerCase()}`} />
+            <div className="coordinator-task-content">
+              <div className="coordinator-work-title">
+                {requiresCoordinatorClaim ? <b>{patientName(task)}</b> : <Link href={`/patients/${task.patient._id}`}><b>{patientName(task)}</b><ArrowUpRight size={13} /></Link>}
+                <span className={`priority ${priorityClass(task.priority)}`}>{task.priority}</span>
+                {requiresCoordinatorClaim && <span className="badge info">Patient follow-up</span>}
+              </div>
+              <div className="coordinator-task-meta">{task.patient.medicalRecordNumber || "No MRN"} · {label(task.patient.condition)} · {label(task.patient.enrollmentStatus)} · {label(task.type)}</div>
+              <p>{requiresCoordinatorClaim ? "Patient follow-up requested" : task.title}</p>
+              <div className="coordinator-detail-chips"><span>{label(task.status)}</span><span>Contact: {label(task.contactStatus)}</span><span>Due: {fmt(task.dueAt)}</span>{task.lastContactedAt && <span>Last contact: {fmt(task.lastContactedAt)}</span>}{task.patient.preferredContactChannel && <span>Channel: {label(task.patient.preferredContactChannel)}</span>}</div>
+              {requiresCoordinatorClaim && <div className="coordinator-follow-up-panel">
+                <div className="coordinator-follow-up-panel-head"><b>Coordinator action guide</b><span className="badge info">Operational task</span></div>
+                <p>This task is for patient contact and care coordination. Use the registered contact details, arrange the next operational step, and report any new or worsening symptoms to the assigned clinician. Do not interpret medical findings or change treatment.</p>
+                <ol className="coordinator-follow-up-checklist">
+                  <li>Contact the patient using the available phone or preferred channel.</li>
+                  <li>Confirm whether an appointment or another operational step is needed.</li>
+                  <li>Record the outcome. Refer new or worsening symptoms to the assigned clinician.</li>
+                </ol>
+                <Link className="coordinator-follow-up-patient-link" href={`/patients/${task.patient._id}`}>Open patient overview <ArrowUpRight size={13} /></Link>
+                {claimedByMe && task.patient.phone && <a className="coordinator-follow-up-call-link" href={`tel:${task.patient.phone}`}><Phone size={14} /> Call {patientName(task)}</a>}
+                <div className="coordinator-follow-up-claim-state">
+                  {!task.assignedCoordinatorUserId && <span className="coordinator-follow-up-unclaimed">Unclaimed · available to the clinic coordinator team</span>}
+                  {claimedByMe && <span className="coordinator-follow-up-claimed">Claimed by you{task.claimedAt ? ` · ${fmt(task.claimedAt)}` : ''}</span>}
+                  {claimedByOther && <span className="coordinator-follow-up-claimed-other">Claimed by {task.assignedCoordinatorName || 'another coordinator'}</span>}
+                </div>
+                {task.coordinatorOutcome && <div className="coordinator-follow-up-saved-outcome"><b>Latest outcome: {label(task.coordinatorOutcome)}</b><span>{task.coordinatorOutcomeAt ? fmt(task.coordinatorOutcomeAt) : 'Recorded'}</span>{task.coordinatorOutcomeNotes && <p>{task.coordinatorOutcomeNotes}</p>}</div>}
+                {canWorkFollowUp && <form className="coordinator-follow-up-form" onSubmit={(event) => { event.preventDefault(); void saveFollowUpOutcome(event.currentTarget, task); }}>
+                  <label><span>Contact outcome</span><select name="outcome" defaultValue={task.coordinatorOutcome || 'REACHED'}><option value="REACHED">Patient reached</option><option value="NO_ANSWER">No answer</option><option value="APPOINTMENT_SCHEDULED">Appointment scheduled</option><option value="PATIENT_DECLINED">Patient declined follow-up</option><option value="ESCALATED">Needs clinician follow-up</option><option value="OTHER">Other</option></select></label>
+                  <label><span>Outcome notes <small>(optional)</small></span><textarea name="notes" rows={2} maxLength={1000} defaultValue={task.coordinatorOutcomeNotes || ''} placeholder="Record the contact result, appointment arrangement or next operational step." /></label>
+                  <div className="coordinator-follow-up-form-actions"><button className="secondary compact-action" type="submit" disabled={followUpOutcomeAction === task._id}>{followUpOutcomeAction === task._id ? 'Saving outcome…' : task.coordinatorOutcome ? 'Update outcome' : 'Save outcome'}</button><button className="primary compact-action" type="button" disabled={!task.coordinatorOutcome || completing === task._id} onClick={() => void finishTask(task)}>{completing === task._id ? 'Completing…' : 'Complete follow-up'}</button><button className="link-action" type="button" disabled={followUpClaimAction === task._id} onClick={() => void releaseFollowUpTask(task)}>Release task</button></div>
+                </form>}
+                {q?.canClaimCoordinatorFollowUps && !claimedByMe && !claimedByOther && <button className="primary compact-action coordinator-follow-up-claim-button" type="button" disabled={followUpClaimAction === task._id} onClick={() => void claimFollowUpTask(task)}>{followUpClaimAction === task._id ? 'Claiming…' : 'Claim follow-up'}</button>}
+              </div>}
+              {!requiresCoordinatorClaim && task.contactNotes && <small className="muted">Contact note: {task.contactNotes}</small>}
+            </div>
+            {!requiresCoordinatorClaim && <div className="coordinator-task-actions">
+              {(task.type === "FOLLOW_UP" || task.type === "VITALS") && <button className="primary compact-action" disabled={completing === task._id} onClick={() => void finishTask(task)}>{completing === task._id ? "Saving…" : "Complete task"}</button>}
+              <details className="coordinator-action-menu"><summary className="coordinator-actions-trigger"><MoreHorizontal size={15} /> More actions</summary><div className="coordinator-actions-popover">{task.patient.phone && <a className="secondary compact-action" href={`tel:${task.patient.phone}`}><Phone size={13} /> Call patient</a>}<button className="secondary compact-action" disabled={messaging === task._id || (!task.patient.phone && !task.patient.whatsapp)} onClick={() => void messageTask(task._id)}>{messaging === task._id ? <LoaderCircle size={13} className="button-spinner" /> : <MessageSquareText size={13} />}{messaging === task._id ? "Queueing…" : "Queue message"}</button>{(task.type === "FOLLOW_UP" || task.type === "VITALS") && <><button className="secondary compact-action" disabled={contacting === task._id} onClick={() => void contactTask(task._id, "CONTACTED")}><Check size={13} /> Mark contacted</button><button className="secondary compact-action danger-action" disabled={contacting === task._id} onClick={() => void contactTask(task._id, "UNANSWERED")}><UserRoundX size={13} /> Mark unanswered</button></>}</div></details>
+            </div>}
+          </article>;
+        })}</div>; })}
         {!q.tasks.some((task) => (filter !== "URGENT" || task.priority === "HIGH") && matches([patientName(task), task.patient.medicalRecordNumber, task.title, task.type, task.status, task.contactStatus])) && <div className="empty-state compact"><CheckCircle2 size={18} /><b>No matching care tasks</b><span>Try another filter or clear your search.</span></div>}
       </section>}
 

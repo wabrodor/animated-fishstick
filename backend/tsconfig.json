@@ -10,5 +10,6 @@
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true
   },
-  "include": ["*.ts", "routes/**/*.ts", "workers/**/*.ts"]
+  "include": ["*.ts", "routes/**/*.ts", "workers/**/*.ts"],
+  "exclude": ["routes/api.ts"]
 }
