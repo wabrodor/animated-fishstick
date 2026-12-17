@@ -12,7 +12,9 @@
     "typecheck": "tsc --noEmit",
     "worker": "tsx workers/reminder.worker.ts",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "migrate:communication-channel-index": "tsx scripts/migrate-communication-channel-index.ts",
+    "migrate:patient-auth-indexes": "tsx scripts/migrate-patient-auth-indexes.ts"
   },
   "engines": {
     "node": ">=20"

@@ -9,13 +9,13 @@
   background:
     radial-gradient(
       circle at 88% 15%,
-      rgba(74, 156, 255, 0.18),
+      rgba(75, 157, 141, 0.18),
       transparent 30%
     ),
     linear-gradient(
       135deg,
       rgba(255, 255, 255, 0.86),
-      rgba(226, 240, 255, 0.62)
+      rgba(237, 244, 243, 0.62)
     );
 }
 .apex-portfolio-hero-copy {
@@ -407,7 +407,7 @@
   background:
     radial-gradient(
       circle at 88% 15%,
-      rgba(74, 156, 255, 0.15),
+      rgba(75, 157, 141, 0.15),
       transparent 30%
     ),
     rgba(255, 255, 255, 0.74);
@@ -723,7 +723,7 @@
   background: linear-gradient(
     145deg,
     rgba(255, 255, 255, 0.84),
-    rgba(234, 243, 255, 0.62)
+    rgba(242, 247, 246, 0.62)
   );
 }
 .apex-tasks-hero > div:first-child {
@@ -1047,7 +1047,7 @@
   background:
     radial-gradient(
       circle at 88% 12%,
-      rgba(74, 156, 255, 0.15),
+      rgba(75, 157, 141, 0.15),
       transparent 28%
     ),
     rgba(255, 255, 255, 0.74);
@@ -1200,8 +1200,8 @@
   width: 34px;
   height: 34px;
   border-radius: 11px;
-  background: linear-gradient(145deg, #e8f4ff, #cde5ff);
-  color: #0754c2;
+  background: linear-gradient(145deg, #F1F6F5, #E0ECEA);
+  color: #06624F;
   font-size: 13px;
   font-weight: 800;
 }
@@ -1291,7 +1291,7 @@
   background:
     radial-gradient(
       circle at 88% 12%,
-      rgba(74, 156, 255, 0.16),
+      rgba(75, 157, 141, 0.16),
       transparent 30%
     ),
     rgba(255, 255, 255, 0.76);
@@ -1408,7 +1408,7 @@
   background:
     radial-gradient(
       circle at 88% 12%,
-      rgba(74, 156, 255, 0.16),
+      rgba(75, 157, 141, 0.16),
       transparent 30%
     ),
     rgba(255, 255, 255, 0.76);

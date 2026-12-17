@@ -8,8 +8,8 @@ import { env } from '../config.js';
 import { issueAccessToken, requireOrganizationType, requireRoles, type AuthenticatedRequest } from '../auth.js';
 import { enqueueOutboxEvent } from '../outbox.js';
 import { listNotifications, markAllNotificationsRead, markNotificationRead } from '../notifications.js';
-import { scheduleApexCareReferralEscalation, scheduleCarePlanReviewSla, scheduleCareTaskReminder, scheduleCoordinatorCallSla, scheduleHypertensionDraftGeneration, scheduleNutritionPlanReview, schedulePrescriptionAnalysis, schedulePrescriptionVerification, scheduleReviewCarePlanAmendment } from '../queues.js';
-import { buildHypertensionProgressSummary } from '../ai.js';
+import { scheduleApexCareReferralEscalation, scheduleCarePlanReviewSla, scheduleCareTaskReminder, scheduleCoordinatorCallSla, scheduleHypertensionDraftGeneration, scheduleNutritionPlanReview, schedulePrescriptionAnalysis, schedulePrescriptionVerification, scheduleReviewCarePlanAmendment, schedulePatientEngagementRefresh } from '../queues.js';
+import { runClinicalIntelligence } from '../ai-orchestrator.js';
 import { generateHypertensionVisitAssist } from '../visit-assist.js';
 import { approveHypertensionCarePlanDraft, approveHypertensionCarePlanDraftAsApexCare, generateHypertensionCarePlanDraft } from '../ai-care-plan.js';
 import { type MedicationCandidate } from '../prescription-analysis.js';
@@ -200,7 +200,7 @@ protectedRouter.get('/service-cases/:caseId', requireRoles('CLINIC_ADMIN', 'CLIN
         _id: serviceCase.patientId,
         organizationId: auth.organizationId,
         status: 'ACTIVE',
-      }).select('name dateOfBirth sexAtBirth preferredLanguage preferredContactChannel conditions assignedClinicianId').lean(),
+      }).select('name dateOfBirth sexAtBirth preferredLanguage conditions assignedClinicianId').lean(),
       User.findOne({
         _id: serviceCase.requestedByUserId,
         organizationId: auth.organizationId,
@@ -224,7 +224,32 @@ protectedRouter.get('/patients/:patientId/hypertension/progress-summary', requir
     if (String(patient.assignedClinicianId) !== auth.userId) { res.status(403).json({ error: { code: 'PATIENT_NOT_ASSIGNED', message: 'Only the assigned clinician can view this clinical summary.' } }); return; }
     const hasHypertension = patient.conditions.some((condition) => condition.code === 'HYPERTENSION' && condition.status !== 'INACTIVE');
     if (!hasHypertension) { res.status(422).json({ error: { code: 'CONDITION_NOT_ENROLLED', message: 'Hypertension is not an active condition for this patient.' } }); return; }
-    const summary = await buildHypertensionProgressSummary(auth.organizationId, routeParam(req.params.patientId, 'patientId'));
+    const idempotencyKey = req.header('Idempotency-Key')?.trim();
+    if (idempotencyKey && (idempotencyKey.length > 180 || !/^[a-zA-Z0-9._:-]+$/.test(idempotencyKey))) {
+      res.status(400).json({ error: { code: 'AI_IDEMPOTENCY_KEY_INVALID', message: 'The Idempotency-Key header is invalid.' } });
+      return;
+    }
+    let summary: Awaited<ReturnType<typeof runClinicalIntelligence>>;
+    try {
+      summary = await runClinicalIntelligence({
+        organizationId: auth.organizationId,
+        patientId: routeParam(req.params.patientId, 'patientId'),
+        requestedByUserId: auth.userId,
+        triggerEvent: 'CLINICIAN_REQUESTED_HYPERTENSION_PROGRESS_SUMMARY',
+        idempotencyKey,
+      });
+    } catch (error) {
+      const code = error instanceof Error ? error.message : '';
+      if (code === 'AI_ANALYSIS_IN_PROGRESS') {
+        res.status(409).json({ error: { code, message: 'This AI analysis request is already being processed.' } });
+        return;
+      }
+      if (code === 'AI_IDEMPOTENCY_KEY_CONFLICT' || code === 'AI_ANALYSIS_PREVIOUSLY_FAILED') {
+        res.status(409).json({ error: { code, message: 'This idempotency key cannot be reused for a different or failed analysis.' } });
+        return;
+      }
+      throw error;
+    }
     if (!summary) { res.status(404).json({ error: { code: 'PATIENT_NOT_FOUND', message: 'Patient not found.' } }); return; }
     res.json({ data: summary });
   } catch (error) { next(error); }
@@ -377,6 +402,7 @@ protectedRouter.patch('/patients/:patientId/hypertension/care-plan-drafts/:draft
     if (plan && !('error' in plan)) {
       const patientId = routeParam(req.params.patientId, 'patientId');
       await Patient.updateOne({ _id: patientId, organizationId: auth.organizationId }, { $set: { enrollmentStatus: 'ACTIVE_CARE' } });
+      await schedulePatientEngagementRefresh({ organizationId: auth.organizationId, patientId, event: 'CARE_PLAN_UPDATED' });
       const reviewAt = new Date(Date.now() + 90 * 24 * 60 * 60 * 1000);
       const waitingPlans = await NutritionPlan.find({ clinicOrganizationId: auth.organizationId, patientId, status: 'READY' }).select('_id').lean();
       await NutritionPlan.updateMany({ clinicOrganizationId: auth.organizationId, patientId, status: 'READY' }, { $set: { status: 'ACTIVE', carePlanId: plan._id, nextReviewAt: reviewAt }, $unset: { reviewDueNotifiedAt: 1 } });
@@ -560,9 +586,15 @@ protectedRouter.patch('/patients/:patientId/care-plan-reviews/:reviewId/complete
 });
 
 
-protectedRouter.get('/clinical-signals', requireRoles('CLINIC_ADMIN', 'CLINICIAN', 'CLINIC_COORDINATOR'), async (req: Request, res, next) => {
+protectedRouter.get('/clinical-signals', requireRoles('CLINIC_ADMIN', 'CLINICIAN'), async (req: Request, res, next) => {
   try {
     const auth = authContext(req);
+    // Coordinator accounts must not access clinician-only signal records,
+    // even when a user has been assigned multiple clinic roles.
+    if (auth.roles.includes('CLINIC_COORDINATOR')) {
+      res.status(403).json({ error: { code: 'CLINICAL_SIGNALS_CLINICIAN_ONLY', message: 'Clinical signals are available to clinician accounts only.' } });
+      return;
+    }
     const status = typeof req.query.status === 'string' ? req.query.status : undefined;
     const patientId = typeof req.query.patientId === 'string' ? req.query.patientId : undefined;
     const signals = await listClinicalSignals({ organizationId: auth.organizationId, status, patientId, clinicianUserId: auth.roles.includes('CLINICIAN') ? auth.userId : undefined });
@@ -573,11 +605,23 @@ protectedRouter.get('/clinical-signals', requireRoles('CLINIC_ADMIN', 'CLINICIAN
 protectedRouter.patch('/clinical-signals/:signalId/review', requireRoles('CLINICIAN'), async (req: Request, res, next) => {
   try {
     const auth = authContext(req);
+    if (auth.roles.includes('CLINIC_COORDINATOR')) {
+      res.status(403).json({ error: { code: 'CLINICAL_SIGNALS_CLINICIAN_ONLY', message: 'Clinical signal review is available to clinician accounts only.' } });
+      return;
+    }
     const signalId = routeParam(req.params.signalId, 'signalId');
     const input = z.object({ decision: z.enum(['ACTION_REQUIRED', 'REVIEWED', 'DISMISSED']), notes: z.string().trim().max(2000).optional() }).safeParse(req.body);
     if (!input.success) { res.status(422).json({ error: { code: 'INVALID_CLINICAL_SIGNAL_REVIEW', message: 'Invalid clinical signal review.' } }); return; }
     const result = await reviewClinicalSignal({ organizationId: auth.organizationId, signalId, clinicianUserId: auth.userId, decision: input.data.decision, notes: input.data.notes });
     if (!result) { res.status(404).json({ error: { code: 'CLINICAL_SIGNAL_NOT_FOUND', message: 'Clinical signal not found, not open, or not assigned to this clinician.' } }); return; }
+    if ('errorCode' in result && result.errorCode === 'CARE_PLAN_REQUIRED') {
+      res.status(409).json({ error: { code: 'CARE_PLAN_REQUIRED', message: 'A care plan must exist before this clinical signal can be sent to the coordinator.' } });
+      return;
+    }
+    if ('errorCode' in result && result.errorCode === 'COORDINATOR_FOLLOW_UP_PENDING') {
+      res.status(409).json({ error: { code: 'COORDINATOR_FOLLOW_UP_PENDING', message: 'The coordinator must record an outcome and complete the follow-up before you can resolve this clinical signal.' } });
+      return;
+    }
     res.json({ data: result });
   } catch (error) { next(error); }
 });

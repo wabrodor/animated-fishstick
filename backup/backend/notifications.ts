@@ -1,4 +1,4 @@
-import { Notification, Patient, User } from './models.js';
+import { Notification, Patient, PatientPortalIdentity, User } from './models.js';
 import { emitNotification, emitNotificationRead, emitAllNotificationsRead } from './socket.js';
 
 type NotificationEvent = {
@@ -10,7 +10,7 @@ type NotificationEvent = {
   payload: Record<string, unknown>;
 };
 
-type NotificationTemplate = { title: string; body: string; href?: string; priority?: 'HIGH'|'MEDIUM'|'LOW'; roles?: string[]; recipientUserIds?: string[] };
+type NotificationTemplate = { title: string; body: string; href?: string; priority?: 'HIGH'|'MEDIUM'|'LOW'; roles?: string[]; recipientUserIds?: string[]; notificationPayload?: Record<string, unknown>; notificationEventType?: string; notificationKey?: string; aggregateType?: string; aggregateId?: string };
 
 function patientLabel(payload: Record<string, unknown>): string {
   return String(payload.patientName ?? 'Patient');
@@ -66,6 +66,21 @@ async function resolveRecipients(event: NotificationEvent): Promise<{ userId: st
         href: '/apex/dietitian',
         priority: 'MEDIUM',
       } }] : [];
+
+    case 'LAB_DOCUMENT_UPLOADED': {
+      const patient = await Patient.findOne({ _id: String(p.patientId), organizationId: event.organizationId })
+        .select('assignedClinicianId name')
+        .lean();
+      if (!patient?.assignedClinicianId) return [];
+      const name = `${patient.name?.first ?? ''} ${patient.name?.last ?? ''}`.trim() || patientName;
+      return [{ userId: String(patient.assignedClinicianId), template: {
+        title: 'Lab report uploaded',
+        body: `${name}'s lab report has been uploaded and is being processed. Open Patient 360 to review the report and extracted results.`,
+        href: `/patients/${String(p.patientId)}`,
+        priority: 'HIGH',
+      } }];
+
+    }
     case 'PRESCRIPTION_UPLOADED':
       return p.clinicianId ? [{ userId: String(p.clinicianId), template: { title: 'Prescription uploaded', body: `${patientName}'s prescription is ready for OCR review and clinical verification.`, href: `/patients/${String(p.patientId)}`, priority: 'HIGH' } }] : [];
     case 'PRESCRIPTION_OCR_COMPLETED':
@@ -78,10 +93,31 @@ async function resolveRecipients(event: NotificationEvent): Promise<{ userId: st
     case 'PATIENT_REVIEW_READY':
       return (await User.find({ organizationId: event.organizationId, status: 'ACTIVE', roles: 'CLINIC_COORDINATOR' }).select('_id').lean())
         .map((u) => ({ userId: String(u._id), template: { title: 'Patient review due', body: `${patientName} has a care-plan review ready for coordinator follow-up.`, href: '/reviews', priority: 'HIGH' } }));
-    case 'CLINICAL_SIGNAL_ACTION_REQUIRED': {
+    case 'PATIENT_REVIEW_WHATSAPP_NO_REPLY':
       return (await User.find({ organizationId: event.organizationId, status: 'ACTIVE', roles: 'CLINIC_COORDINATOR' }).select('_id').lean())
-        .map((user) => ({ userId: String(user._id), template: { title: 'Patient follow-up requested', body: `Please contact ${patientName} about a clinician-referred clinical signal.`, href: '/care-queue?filter=CARE_TASKS', priority: 'HIGH' as const } }));
+        .map((u) => ({ userId: String(u._id), template: { title: 'Patient has not replied', body: `${patientName} has not replied to the WhatsApp follow-up. Please call and record the outcome.`, href: `/reviews?reviewId=${String(p.reviewId)}`, priority: 'HIGH' } }));
+    case 'CLINICAL_SIGNAL_ACTION_REQUIRED': {
+      // Coordinators receive only the operational request. Clinical signal kind,
+      // summary, evidence and signal identifiers remain clinician-only.
+      const body = `Please contact ${patientName} and complete the follow-up requested by the clinician.`.slice(0, 500);
+      return (await User.find({ organizationId: event.organizationId, status: 'ACTIVE', roles: 'CLINIC_COORDINATOR' }).select('_id').lean())
+        .map((user) => ({ userId: String(user._id), template: {
+          title: 'Patient follow-up requested',
+          body,
+          href: '/care-queue?filter=CARE_TASKS',
+          priority: 'HIGH' as const,
+          notificationEventType: 'COORDINATOR_FOLLOW_UP_REQUESTED',
+          notificationKey: `coordinator-follow-up:${String(p.taskId ?? event.aggregateId)}:user:${String(user._id)}`,
+          aggregateType: 'CareTask',
+          aggregateId: String(p.taskId ?? event.aggregateId),
+          notificationPayload: { patientId: String(p.patientId), taskId: String(p.taskId ?? '') },
+        } }));
     }
+    case 'CLINICAL_SIGNAL_COORDINATOR_OUTCOME_RECORDED':
+      // Keep the notification itself operational and non-sensitive. Clinicians
+      // can review the related clinical record from Patient 360; the notification
+      // must not expose a signal-specific deep link to a multi-role coordinator.
+      return p.recipientUserId ? [{ userId: String(p.recipientUserId), template: { title: 'Coordinator follow-up updated', body: `${patientName}'s coordinator has recorded the follow-up outcome. Please review the patient's clinical signals in Patient 360.`, href: `/patients/${String(p.patientId)}?section=signals`, priority: 'HIGH' } }] : [];
     case 'OPD_TRIAGE_ACTION_REQUIRED': {
       const patient = await Patient.findOne({ _id: String(p.patientId), organizationId: event.organizationId }).select('assignedClinicianId').lean();
       return patient?.assignedClinicianId ? [{ userId: String(patient.assignedClinicianId), template: { title: `Urgent OPD triage: ${String(p.triageLevel ?? 'review')}`, body: `${patientName} has an OPD triage result requiring prompt clinician acknowledgement.`, href: `/patients/${String(p.patientId)}?section=opd`, priority: 'HIGH' } }] : [];
@@ -107,7 +143,19 @@ export async function createNotificationsForEvent(event: NotificationEvent): Pro
     try {
       const notification = await Notification.findOneAndUpdate(
         { notificationKey },
-        { $setOnInsert: { notificationKey, organizationId: event.organizationId, recipientUserId: recipient.userId, eventType: event.eventType, title: t.title, body: t.body, href: t.href, priority: t.priority ?? 'MEDIUM', aggregateType: event.aggregateType, aggregateId: event.aggregateId, payload: event.payload } },
+        { $setOnInsert: {
+          notificationKey: t.notificationKey ?? notificationKey,
+          organizationId: event.organizationId,
+          recipientUserId: recipient.userId,
+          eventType: t.notificationEventType ?? event.eventType,
+          title: t.title,
+          body: t.body,
+          href: t.href,
+          priority: t.priority ?? 'MEDIUM',
+          aggregateType: t.aggregateType ?? event.aggregateType,
+          aggregateId: t.aggregateId ?? event.aggregateId,
+          payload: t.notificationPayload ?? event.payload,
+        } },
         { upsert: true, new: true, setDefaultsOnInsert: true },
       ).lean();
       if (notification) emitNotification(recipient.userId, notification as unknown as Record<string, unknown>);
@@ -117,24 +165,78 @@ export async function createNotificationsForEvent(event: NotificationEvent): Pro
   }
 }
 
-export async function listNotifications(input: { organizationId: string; recipientUserId: string; unreadOnly?: boolean; limit?: number }) {
-  const filter = { organizationId: input.organizationId, recipientUserId: input.recipientUserId, ...(input.unreadOnly ? { readAt: null } : {}) };
+export async function createPatientAppNotification(input: {
+  organizationId: string;
+  patientId: string;
+  communicationId: string;
+  eventType: string;
+  title: string;
+  body: string;
+  href: string;
+}): Promise<boolean> {
+  const [identities, legacyAccounts] = await Promise.all([
+    PatientPortalIdentity.find({ organizationId: input.organizationId, patientId: input.patientId, status: 'ACTIVE', phoneVerifiedAt: { $exists: true } }).select('_id').lean(),
+    User.find({ organizationId: input.organizationId, patientId: input.patientId, status: 'ACTIVE', roles: 'PATIENT' }).select('_id').lean(),
+  ]);
+  const recipients = [
+    ...identities.map((identity) => ({ id: String(identity._id), field: 'recipientPatientIdentityId' as const })),
+    ...legacyAccounts.map((account) => ({ id: String(account._id), field: 'recipientUserId' as const })),
+  ];
+  if (!recipients.length) return false;
+
+  for (const recipient of recipients) {
+    const notificationKey = `patient-communication:${input.communicationId}:${recipient.field}:${recipient.id}`;
+    const recipientFields = recipient.field === 'recipientUserId'
+      ? { recipientUserId: recipient.id }
+      : { recipientPatientIdentityId: recipient.id };
+    const notification = await Notification.findOneAndUpdate(
+      { notificationKey },
+      { $setOnInsert: {
+        notificationKey,
+        organizationId: input.organizationId,
+        ...recipientFields,
+        eventType: input.eventType,
+        title: input.title,
+        body: input.body.slice(0, 500),
+        href: input.href,
+        priority: 'MEDIUM',
+        aggregateType: 'PatientCommunication',
+        aggregateId: input.communicationId,
+        payload: { patientId: input.patientId, communicationId: input.communicationId },
+      } },
+      { upsert: true, new: true, setDefaultsOnInsert: true },
+    ).lean();
+    if (notification) emitNotification(recipient.id, notification as unknown as Record<string, unknown>);
+  }
+  return true;
+}
+
+type NotificationRecipient = { recipientUserId: string } | { recipientPatientIdentityId: string };
+function recipientFilter(recipient: NotificationRecipient) {
+  return 'recipientUserId' in recipient ? { recipientUserId: recipient.recipientUserId } : { recipientPatientIdentityId: recipient.recipientPatientIdentityId };
+}
+function recipientRoom(recipient: NotificationRecipient) {
+  return 'recipientUserId' in recipient ? recipient.recipientUserId : recipient.recipientPatientIdentityId;
+}
+
+export async function listNotifications(input: { organizationId: string; unreadOnly?: boolean; limit?: number } & NotificationRecipient) {
+  const filter = { organizationId: input.organizationId, ...recipientFilter(input), ...(input.unreadOnly ? { readAt: null } : {}) };
   const limit = Math.min(Math.max(input.limit ?? 30, 1), 100);
   const [items, unreadCount] = await Promise.all([
     Notification.find(filter).sort({ createdAt: -1 }).limit(limit).lean(),
-    Notification.countDocuments({ organizationId: input.organizationId, recipientUserId: input.recipientUserId, readAt: null }),
+    Notification.countDocuments({ organizationId: input.organizationId, ...recipientFilter(input), readAt: null }),
   ]);
   return { items, unreadCount };
 }
 
-export async function markNotificationRead(input: { organizationId: string; recipientUserId: string; notificationId: string }) {
-  const notification = await Notification.findOneAndUpdate({ _id: input.notificationId, organizationId: input.organizationId, recipientUserId: input.recipientUserId, readAt: null }, { $set: { readAt: new Date() } }, { new: true }).lean();
-  if (notification) emitNotificationRead(input.recipientUserId, String(notification._id));
+export async function markNotificationRead(input: { organizationId: string; notificationId: string } & NotificationRecipient) {
+  const notification = await Notification.findOneAndUpdate({ _id: input.notificationId, organizationId: input.organizationId, ...recipientFilter(input), readAt: null }, { $set: { readAt: new Date() } }, { new: true }).lean();
+  if (notification) emitNotificationRead(recipientRoom(input), String(notification._id));
   return notification;
 }
 
-export async function markAllNotificationsRead(input: { organizationId: string; recipientUserId: string }) {
-  const result = await Notification.updateMany({ organizationId: input.organizationId, recipientUserId: input.recipientUserId, readAt: null }, { $set: { readAt: new Date() } });
-  if (result.modifiedCount > 0) emitAllNotificationsRead(input.recipientUserId);
+export async function markAllNotificationsRead(input: { organizationId: string } & NotificationRecipient) {
+  const result = await Notification.updateMany({ organizationId: input.organizationId, ...recipientFilter(input), readAt: null }, { $set: { readAt: new Date() } });
+  if (result.modifiedCount > 0) emitAllNotificationsRead(recipientRoom(input));
   return result.modifiedCount;
 }

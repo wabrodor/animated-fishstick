@@ -6,6 +6,7 @@ import type {
   Me,
   OpdVisit,
   Patient,
+  Role,
   ServiceCase,
   VitalRecord,
   VisitAssist,
@@ -134,7 +135,8 @@ function isPublicAuthPath(path: string) {
     path.startsWith('/auth/login') ||
     path.startsWith('/auth/register-organization') ||
     path.startsWith('/auth/forgot-password') ||
-    path.startsWith('/auth/reset-password')
+    path.startsWith('/auth/reset-password') ||
+    path.startsWith('/patient-auth/')
   )};
 function canReplay(init?: RequestInit) {
   if (!init?.body) return true;
@@ -273,7 +275,6 @@ export async function updateEnrollmentProfile(
     dateOfBirth: string;
     whatsapp?: string;
     preferredLanguage?: string;
-    preferredContactChannel?: "PHONE" | "SMS" | "WHATSAPP" | "APP";
   },
 ) {
   return request<
@@ -284,7 +285,7 @@ export async function updateEnrollmentProfile(
       | "phone"
       | "whatsapp"
       | "preferredLanguage"
-      | "preferredContactChannel"
+      | "communicationPreferences"
       | "enrollmentStatus"
     >
   >(`/patients/${encodeURIComponent(patientId)}/enrollment-profile`, {
@@ -299,19 +300,65 @@ export async function enrolPatient(
     communicationConsent: true;
     consentMethod: "VERBAL" | "WRITTEN" | "DIGITAL";
     consentVersion: string;
+    whatsappConsentGiven: boolean;
   },
 ) {
   return request<{
     patientId: string;
     enrollmentStatus: "CARE_PLAN_REVIEW" | "ENROLLED";
     assignedClinicianId?: string;
+    whatsappConsentStatus?: 'GRANTED' | 'DECLINED' | 'OPTED_OUT';
   }>(`/patients/${encodeURIComponent(patientId)}/enrol`, {
     method: "POST",
     body: JSON.stringify(input),
   });
 }
 
+export type PatientAuthOtpResponse = { challengeId?: string; maskedPhone?: string; expiresInSeconds?: number; resendAfterSeconds?: number; accepted?: boolean };
+export type PatientAuthSessionResponse = { accessToken: string; patient: { activationId: string; patientId: string } };
+
+export async function getPatientAppActivationStatus(patientId: string) {
+  return request<{ hasIdentity: boolean; activationId?: string; status: 'NOT_CREATED' | 'INVITED' | 'ACTIVE' | 'SUSPENDED' | 'REVOKED'; activatedAt?: string; activationCodeExpiresAt?: string }>(`/patients/${encodeURIComponent(patientId)}/patient-app`);
+}
+export async function createPatientAppActivation(patientId: string) {
+  return request<{ patientId: string; activationId: string; activationCode: string; expiresAt: string; phoneForOtp: string; displayOnce: true; instructions: string }>(`/patients/${encodeURIComponent(patientId)}/patient-app/activation`, { method: 'POST', body: JSON.stringify({}) });
+}
+export async function revokePatientAppAccess(patientId: string) {
+  return request<{ revoked: boolean; patientId: string }>(`/patients/${encodeURIComponent(patientId)}/patient-app/revoke`, { method: 'POST', body: JSON.stringify({}) });
+}
+export async function requestPatientActivationOtp(activationId: string, activationCode: string) {
+  return request<PatientAuthOtpResponse>('/patient-auth/activation/request-otp', { method: 'POST', body: JSON.stringify({ activationId, activationCode }) });
+}
+export async function verifyPatientActivationOtp(input: { challengeId: string; otp: string; pin: string; confirmPin: string }) {
+  return request<PatientAuthSessionResponse>('/patient-auth/activation/verify-otp', { method: 'POST', body: JSON.stringify(input) });
+}
+export async function requestPatientLoginOtp(activationId: string, pin: string) {
+  return request<PatientAuthOtpResponse>('/patient-auth/login/request-otp', { method: 'POST', body: JSON.stringify({ activationId, pin }) });
+}
+export async function verifyPatientLoginOtp(challengeId: string, otp: string) {
+  return request<PatientAuthSessionResponse>('/patient-auth/login/verify-otp', { method: 'POST', body: JSON.stringify({ challengeId, otp }) });
+}
+export async function requestPatientPinResetOtp(activationId: string) {
+  return request<PatientAuthOtpResponse & { accepted: boolean }>('/patient-auth/pin-reset/request-otp', { method: 'POST', body: JSON.stringify({ activationId }) });
+}
+export async function verifyPatientPinResetOtp(input: { challengeId: string; otp: string; newPin: string; confirmPin: string }) {
+  return request<{ reset: boolean; message: string }>('/patient-auth/pin-reset/verify-otp', { method: 'POST', body: JSON.stringify(input) });
+}
+export function savePatientAuthSession(result: PatientAuthSessionResponse) {
+  setAccessToken(result.accessToken);
+  if (typeof window !== 'undefined') localStorage.setItem('apexcare_user', JSON.stringify({ id: result.patient.patientId, name: 'Patient', email: '', roles: ['PATIENT'], mustChangePassword: false, patientLoginId: result.patient.activationId }));
+}
+
 export async function me() {
+  if (typeof window !== 'undefined') {
+    try {
+      const cached = JSON.parse(localStorage.getItem('apexcare_user') || '{}') as { roles?: string[] };
+      if (cached.roles?.includes('PATIENT')) {
+        const result = await patientMe();
+        return { id: result.account.id, name: result.account.name, email: result.account.email || '', roles: ['PATIENT'] as Role[], organizationId: result.patient.organizationId || '', mustChangePassword: false };
+      }
+    } catch { /* Fall through to normal session endpoint so callers receive the auth error. */ }
+  }
   if (MOCK)
     return wait<Me>({
       id: "demo-clinician",
@@ -327,8 +374,21 @@ export async function me() {
 export async function patientMe() {
   return request<{
     patient: import("@/types/api").Patient;
-    account: { id: string; name: string; email: string };
+    account: { id: string; name: string; email: string; loginId?: string };
   }>("/patient/me");
+}
+
+export async function updatePatientCommunicationPreferences(
+  input: Pick<import("@/types/api").PatientCommunicationPreferences, 'phoneCalls' | 'whatsappMessages' | 'appNotifications'>,
+) {
+  return request<{
+    patientId: string;
+    communicationPreferences: import("@/types/api").PatientCommunicationPreferences;
+    whatsappConsentStatus: 'GRANTED' | 'OPTED_OUT';
+  }>("/patient/communication-preferences", {
+    method: "PATCH",
+    body: JSON.stringify(input),
+  });
 }
 
 export async function patientCare() {
@@ -586,6 +646,31 @@ export async function apexCareEnrollmentCoordinationSummary(
   return request<import("@/types/api").ApexCareEnrollmentCoordinationSummary>(
     `/apexcare/enrollments/${encodeURIComponent(enrollmentId)}/coordination-summary`,
   );
+}
+
+export async function careCoordinationSummary(patientId: string) {
+  return request<{
+    generatedAt?: string;
+    counts: {
+      overdueTasks: number;
+      skippedTasks: number;
+      dueSoonTasks: number;
+      unclaimedFollowUps: number;
+      openEscalations: number;
+    };
+    ai: {
+      narrative?: string | null;
+    };
+    recommendations: string[];
+    attentionItems: Array<{
+      source: string;
+      sourceId: string;
+      operationalPriority: "HIGH" | "MEDIUM" | "LOW";
+      title: string;
+      reason: string;
+      suggestedNextStep: string;
+    }>;
+  }>(`/patients/${encodeURIComponent(patientId)}/ai-coordination-summary`);
 }
 
 export async function apexCoordinatorNutritionReviews(
@@ -1079,37 +1164,15 @@ export async function recordCoordinatorReviewWhatsappReply(
   );
 }
 
-export async function markCoordinatorReviewWhatsappSent(reviewId: string) {
-  if (MOCK) {
-    const current = await updateCoordinatorReviewContact(reviewId, "CONTACTED");
-    return wait<CoordinatorReview>({
-      ...current,
-      contactStatus: "MESSAGE_QUEUED",
-      whatsappReplyDeadlineAt: new Date(
-        Date.now() + 24 * 60 * 60_000,
-      ).toISOString(),
-      lastContactedAt: new Date().toISOString(),
-    });
-  }
-  return request<CoordinatorReview>(
-    `/coordinator/reviews/${encodeURIComponent(reviewId)}/message-sent`,
-    { method: "POST", body: "{}" },
+export async function coordinatorReviewWhatsAppMessages(reviewId: string) {
+  if (MOCK) return wait({ messages: [], communication: null });
+  return request<{ messages: Array<{ text?: string; receivedAt: string; matchStatus: string; isOptOut: boolean }>; communication: { status: string; templateName?: string; sentAt?: string; deliveredAt?: string; readAt?: string; failureReason?: string } | null }>(
+    `/coordinator/reviews/${encodeURIComponent(reviewId)}/whatsapp-messages`,
   );
 }
 
-export async function sendCoordinatorReviewMessage(reviewId: string) {
-  if (MOCK)
-    return wait({
-      _id: `msg-${reviewId}`,
-      status: "READY",
-      purpose: "PATIENT_REVIEW_REMINDER",
-      message:
-        "Hello, this is a reminder from your clinic. Please reply with a date and time that works for your follow-up appointment.",
-    });
-  return request<Record<string, unknown>>(
-    `/coordinator/reviews/${encodeURIComponent(reviewId)}/message`,
-    { method: "POST", body: "{}" },
-  );
+export async function recordPatientWhatsAppConsent(patientId: string, source: 'VERBAL' | 'WRITTEN' | 'DIGITAL') {
+  return request<{ patientId: string; whatsappConsentStatus: 'GRANTED' }>(`/patients/${encodeURIComponent(patientId)}/whatsapp-consent`, { method: 'PATCH', body: JSON.stringify({ consentGiven: true, source }) });
 }
 
 export async function recordCoordinatorVitals(
@@ -1775,7 +1838,7 @@ export async function updatePatientAppointment(
   appointmentId: string,
   input: {
     startsAt?: string;
-    status?: "CANCELLED" | "NO_SHOW";
+    status?: "SCHEDULED" | "CANCELLED" | "NO_SHOW";
     rescheduleNote?: string;
   },
 ) {
@@ -1807,7 +1870,7 @@ export async function uploadLabDocument(
   }>(`/patients/${encodeURIComponent(patientId)}/lab-documents`, file, {
     "Content-Type": "application/pdf",
     "Idempotency-Key": crypto.randomUUID(),
-    "X-File-Name": file.name || "lab-report.pdf",
+    "X-File-Name": (file.name || "lab-report.pdf").replace(/[^\x20-\x7E]/g, "_"),
     ...(reviewId ? { "X-Patient-Review-Id": reviewId } : {}),
     ...(labOrderId ? { "X-Lab-Order-Id": labOrderId } : {}),
   });

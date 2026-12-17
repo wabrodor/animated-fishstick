@@ -180,7 +180,7 @@
 }
 .lab-upload-progress.is-processing,
 .lab-upload-progress.processing {
-  border-color: rgba(93, 112, 180, 0.2);
+  border-color: rgba(8, 122, 98, 0.2);
 }
 .lab-upload-progress.completed {
   border-color: rgba(36, 145, 104, 0.26);
@@ -245,7 +245,7 @@
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: linear-gradient(90deg, #8570dc, #4e9cc5);
+  background: linear-gradient(90deg, #8570dc, #087A62);
   transition: width 350ms ease;
 }
 .lab-upload-progress.completed .lab-upload-progress-track > span {

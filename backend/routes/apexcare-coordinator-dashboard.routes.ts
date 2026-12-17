@@ -94,7 +94,7 @@ protectedRouter.get('/apexcare/clinics/overview', requireOrganizationType('APEXC
     }
 
     const [clinicOrganizations] = await Promise.all([
-      Organization.find({ _id: { $in: clinicIds }, type: 'CLINIC' }).select('name status').sort({ name: 1 }).lean(),
+      Organization.find({ _id: { $in: clinicIds }, type: 'CLINIC' }).select('name status addressLine1 addressLine2 city district state postalCode phone').sort({ name: 1 }).lean(),
     ]);
     const byClinic = new Map<string, Record<string, number>>();
     const mergeStats = (rows: Array<Record<string, unknown>>) => {
@@ -119,6 +119,13 @@ protectedRouter.get('/apexcare/clinics/overview', requireOrganizationType('APEXC
         _id: String(clinic._id),
         name: clinic.name,
         status: clinic.status,
+        addressLine1: clinic.addressLine1,
+        addressLine2: clinic.addressLine2,
+        city: clinic.city,
+        district: clinic.district,
+        state: clinic.state,
+        postalCode: clinic.postalCode,
+        phone: clinic.phone,
         activeEnrollments: metrics.activeEnrollments || 0,
         pendingReferrals: metrics.pendingReferrals || 0,
         contactPending: metrics.contactPending || 0,
@@ -301,7 +308,7 @@ protectedRouter.get('/apexcare/patients', requireOrganizationType('APEXCARE'), r
 
     const [patients, clinics, plans] = enrollments.length ? await Promise.all([
       Patient.find({ $or: enrollments.map((item) => ({ _id: item.patientId, organizationId: item.clinicOrganizationId })) })
-        .select('name medicalRecordNumber phone whatsapp preferredLanguage preferredContactChannel enrollmentStatus conditions status').lean(),
+        .select('name medicalRecordNumber phone whatsapp preferredLanguage communicationPreferences enrollmentStatus conditions status').lean(),
       Organization.find({ _id: { $in: enrollments.map((item) => item.clinicOrganizationId) }, type: 'CLINIC' }).select('name status').lean(),
       NutritionPlan.find({
         apexcareOrganizationId,
@@ -335,7 +342,7 @@ protectedRouter.get('/apexcare/patients', requireOrganizationType('APEXCARE'), r
           phone: patient.phone,
           whatsapp: patient.whatsapp,
           preferredLanguage: patient.preferredLanguage,
-          preferredContactChannel: patient.preferredContactChannel,
+          communicationPreferences: patient.communicationPreferences ?? { phoneCalls: false, whatsappMessages: false, appNotifications: false, updatedSource: 'SYSTEM' },
           enrollmentStatus: patient.enrollmentStatus,
           conditions: patient.conditions,
           status: patient.status,
@@ -384,7 +391,7 @@ protectedRouter.get('/apexcare/enrollments/:enrollmentId/coordination-summary', 
 
     const [patient, clinic, nutritionPlan, serviceCases, expertOpinions, returnedDraft] = await Promise.all([
       Patient.findOne({ _id: enrollment.patientId, organizationId: enrollment.clinicOrganizationId })
-        .select('name medicalRecordNumber phone whatsapp preferredLanguage preferredContactChannel enrollmentStatus conditions status').lean(),
+        .select('name medicalRecordNumber phone whatsapp preferredLanguage communicationPreferences enrollmentStatus conditions status').lean(),
       Organization.findOne({ _id: enrollment.clinicOrganizationId, type: 'CLINIC' }).select('name status').lean(),
       NutritionPlan.findOne({ apexcareOrganizationId: auth.organizationId, enrollmentId: enrollment._id, status: { $in: ['READY', 'ACTIVE'] } }).sort({ version: -1 }).lean(),
       ServiceCase.find({ apexcareOrganizationId: auth.organizationId, clinicOrganizationId: enrollment.clinicOrganizationId, patientId: enrollment.patientId, status: { $nin: ['COMPLETED', 'CANCELLED'] } })
@@ -428,7 +435,7 @@ protectedRouter.get('/apexcare/enrollments/:enrollmentId/coordination-summary', 
         phone: patient.phone,
         whatsapp: patient.whatsapp,
         preferredLanguage: patient.preferredLanguage,
-        preferredContactChannel: patient.preferredContactChannel,
+        communicationPreferences: patient.communicationPreferences ?? { phoneCalls: false, whatsappMessages: false, appNotifications: false, updatedSource: 'SYSTEM' },
         enrollmentStatus: patient.enrollmentStatus,
         conditions: patient.conditions,
         status: patient.status,

@@ -198,13 +198,13 @@ The upload stores the original image, creates a `MedicationDraft`, and queues th
 
 Version 1 intentionally excludes pharmacy integration and direct EMR API integration. EMR screenshots can be uploaded as images through the same workflow.
 
-For development, use the local filesystem. For production, point `PRESCRIPTION_STORAGE_DIR` at a persistent mounted volume or replace the storage adapter with an encrypted object-storage implementation. Do not expose this directory through Express static middleware.
+For local development, use the local filesystem. For the pilot deployment, select the S3 provider and configure `PRESCRIPTION_S3_ENDPOINT`, `PRESCRIPTION_S3_REGION`, `PRESCRIPTION_S3_BUCKET`, and scoped access-key credentials in the backend environment. The bucket must remain private; documents are retrieved only through authenticated backend routes. Existing records marked `storageProvider: local` continue to use the local adapter when the global provider is S3. Do not expose the local storage directory or bucket through public/static URLs.
 
 ## Phase 2C
 - Verified medication drafts can be finalized into active MedicationRecord entries.
 - Every medication record receives an immutable MedicationHistory version 1 snapshot.
 - Medication history is append-only; no route overwrites historical snapshots.
-- Prescription storage uses an adapter interface; local storage is development-only and can be replaced by private object storage later.
+- Prescription and lab document storage use provider-aware local/S3 adapters; new uploads use the configured provider and existing records retain their provider metadata.
 - Pharmacy integration and direct EMR API integration are deferred from v1.
 
 ## Phase 2C implementation notes

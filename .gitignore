@@ -8,6 +8,7 @@ build/
 .next/
 .nuxt/
 
+
 # Logs
 logs
 *.log
@@ -27,6 +28,7 @@ yarn-error.log*
 # Patient uploads and generated test documents must stay outside Git.
 /backend/storage/
 /backend/test-prescriptions/
+/backup
 
 # IDE / Editor folders
 .vscode/

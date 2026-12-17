@@ -56,7 +56,6 @@ const config: Record<
       "APEXCARE_COORDINATOR",
       "APEXCARE_DIETITIAN",
       "APEXCARE_SPECIALIST",
-      "PLATFORM_ADMIN",
     ],
     successPath: "/apex",
     placeholder: "team@apexcare.in",

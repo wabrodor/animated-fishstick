@@ -11,7 +11,9 @@ import {
   HeartPulse,
 } from 'lucide-react';
 
-import { enrolPatient, recordCoordinatorVitals, updateEnrollmentProfile, uploadPrescription } from '@/lib/api';
+import { createPatientAppActivation, enrolPatient, recordCoordinatorVitals, updateEnrollmentProfile, uploadPrescription } from '@/lib/api';
+import { CountryPhoneInput, normalizePhoneInput } from '@/components/CountryPhoneInput';
+import { PatientActivationCredentialDisplay } from '@/components/PatientActivationCredentialDisplay';
 
 type PatientForEnrollment = {
   _id: string;
@@ -24,6 +26,7 @@ type PatientForEnrollment = {
   };
 
   phone?: string;
+  whatsapp?: string;
   dateOfBirth?: string;
 
   enrollmentStatus?: string;
@@ -52,13 +55,13 @@ export function CoordinatorEnrollment({
 }) {
   const [consentGiven, setConsentGiven] =
     useState(false);
-  const [phone, setPhone] = useState(patient.phone || '');
+  const [phone, setPhone] = useState(() => normalizePhoneInput(patient.phone || ''));
   const [dateOfBirth, setDateOfBirth] = useState(patient.dateOfBirth?.slice(0, 10) || '');
-  const [whatsapp, setWhatsapp] = useState('');
+  const [whatsapp, setWhatsapp] = useState(() => normalizePhoneInput(patient.whatsapp || patient.phone || ''));
+  const [whatsappNumberCustomized, setWhatsappNumberCustomized] = useState(Boolean(patient.whatsapp));
   const [preferredLanguage, setPreferredLanguage] = useState('en');
-  const [preferredContactChannel, setPreferredContactChannel] = useState<'PHONE' | 'SMS' | 'WHATSAPP' | 'APP'>('PHONE');
   const [savingProfile, setSavingProfile] = useState(false);
-  const [profileSaved, setProfileSaved] = useState(Boolean(patient.phone && patient.dateOfBirth));
+  const [profileSaved, setProfileSaved] = useState(Boolean(patient.phone && /^\+[1-9]\d{7,14}$/.test(patient.phone) && patient.dateOfBirth));
 
   const [consentMethod, setConsentMethod] =
     useState<
@@ -75,6 +78,9 @@ export function CoordinatorEnrollment({
 
   const [completed, setCompleted] =
     useState(false);
+  const [createAppAccess, setCreateAppAccess] = useState(false);
+  const [whatsappConsentGiven, setWhatsappConsentGiven] = useState(false);
+  const [activationCredentials, setActivationCredentials] = useState<{ activationId: string; activationCode: string; expiresAt: string; phoneForOtp: string } | null>(null);
 
   const [prescriptionUploaded, setPrescriptionUploaded] =
     useState(false);
@@ -90,10 +96,12 @@ export function CoordinatorEnrollment({
   const [vitalsCaptured, setVitalsCaptured] = useState(false);
 
   async function saveProfile() {
-    if (!phone.trim() || !dateOfBirth) { setMessage('Phone number and date of birth are required before enrolment.'); return; }
+    if (!/^\+[1-9]\d{7,14}$/.test(phone.trim())) { setMessage('Enter a valid phone number with its country code.'); return; }
+    if (!dateOfBirth) { setMessage('Date of birth is required before enrolment.'); return; }
+    if (whatsapp.trim() && !/^\+[1-9]\d{7,14}$/.test(whatsapp.trim())) { setMessage('Enter a valid WhatsApp number with its country code.'); return; }
     setSavingProfile(true); setMessage('');
     try {
-      await updateEnrollmentProfile(patient._id, { phone: phone.trim(), dateOfBirth, ...(whatsapp.trim() ? { whatsapp: whatsapp.trim() } : {}), preferredLanguage: preferredLanguage.trim() || 'en', preferredContactChannel });
+      await updateEnrollmentProfile(patient._id, { phone: phone.trim(), dateOfBirth, ...(whatsapp.trim() ? { whatsapp: whatsapp.trim() } : {}), preferredLanguage: preferredLanguage.trim() || 'en' });
       setProfileSaved(true);
       setMessage('Patient contact details saved.');
     } catch (error) { setMessage(error instanceof Error ? error.message : 'Unable to save patient contact details.'); }
@@ -155,7 +163,7 @@ export function CoordinatorEnrollment({
   }
 
   async function submit() {
-    if (!profileSaved || !phone.trim() || !dateOfBirth) {
+    if (!profileSaved || !/^\+[1-9]\d{7,14}$/.test(phone.trim()) || !dateOfBirth) {
       setMessage('Save the patient’s phone number and date of birth before enrolment.');
       return;
     }
@@ -185,21 +193,27 @@ export function CoordinatorEnrollment({
           patient._id,
           {
             communicationConsent: true,
-
             consentMethod,
 
             // Keep this version explicit and auditable.
             consentVersion: '1.0',
+            whatsappConsentGiven,
           },
         );
 
+      if (createAppAccess) {
+        try {
+          const credentials = await createPatientAppActivation(patient._id);
+          setActivationCredentials(credentials);
+          setMessage('Patient successfully enrolled. Give the activation ID and one-time activation code directly to the patient.');
+        } catch (activationError) {
+          setMessage(`Patient successfully enrolled, but app activation could not be created: ${activationError instanceof Error ? activationError.message : 'Try again from Patient 360.'}`);
+        }
+      } else {
+        setMessage('Patient successfully enrolled. App access was not requested.');
+      }
       setCompleted(true);
-
       onCompleted?.(result);
-
-      setMessage(
-        'Patient successfully enrolled.',
-      );
     } catch (error) {
       setMessage(
         error instanceof Error
@@ -257,15 +271,15 @@ export function CoordinatorEnrollment({
 
         </div>
 
-        {message && (
-          <div
-            className="alert"
-            style={{
-              marginTop: 14,
-            }}
-          >
-            {message}
+        {activationCredentials && (
+          <div className="enrol-next-state" style={{ marginTop: 16, display: 'block' }}>
+            <b>Patient app activation card</b>
+            <p className="muted">Scan the QR in ApexCare Patient, or enter the numeric credentials manually. The activation code is shown only once.</p>
+            <PatientActivationCredentialDisplay activationId={activationCredentials.activationId} activationCode={activationCredentials.activationCode} expiresAt={activationCredentials.expiresAt} phoneForOtp={activationCredentials.phoneForOtp} compact />
           </div>
+        )}
+        {message && (
+          <div className="alert" style={{ marginTop: 14 }}>{message}</div>
         )}
 
       </section>
@@ -320,9 +334,8 @@ export function CoordinatorEnrollment({
             {patient.name.last}
           </b>
 
-          <span>
-            {patient.medicalRecordNumber ||
-              'No MRN'}
+          <span className="enrol-patient-mrn">
+            MRN: {patient.medicalRecordNumber || 'Unavailable'}
           </span>
 
           <span>
@@ -354,13 +367,13 @@ export function CoordinatorEnrollment({
           <div>
             <div className="eyebrow">Step 0 · Contact details</div>
             <h3>Confirm patient contact details</h3>
-            <p className="muted">Record the patient’s date of birth and preferred contact details for enrollment.</p>
+            <p className="muted">A phone number with country code is mandatory. Patients choose their routine communication preferences later in their ApexCare profile.</p>
           </div>
         </div>
         <div className="enrolment-form-grid">
-          <label>Phone number<input value={phone} onChange={(e) => { setPhone(e.target.value); setProfileSaved(false); }} placeholder="+91…" /></label>
-          <label>Date of birth<input type="date" required value={dateOfBirth} onChange={(e) => { setDateOfBirth(e.target.value); setProfileSaved(false); }} /></label>
-          <label>WhatsApp (optional)<input value={whatsapp} onChange={(e) => setWhatsapp(e.target.value)} placeholder="+91…" /></label>
+          <CountryPhoneInput label="Patient phone number" value={phone} required onChange={(value) => { setPhone(value); if (!whatsappNumberCustomized) setWhatsapp(value); setProfileSaved(false); }} placeholder="98765 43210" />
+          <label className="field"><span>Date of birth *</span><input type="date" required value={dateOfBirth} onChange={(e) => { setDateOfBirth(e.target.value); setProfileSaved(false); }} /></label>
+          <CountryPhoneInput label="WhatsApp number (optional)" value={whatsapp} onChange={(value) => { setWhatsapp(value); setWhatsappNumberCustomized(true); }} placeholder="Same as patient phone" />
           
             <label className="field">
   <span>Preferred language</span>
@@ -375,9 +388,8 @@ export function CoordinatorEnrollment({
     <option value="ml">Malayalam</option>
   </select>
 </label>
-          <label>Preferred channel<select value={preferredContactChannel} onChange={(e) => setPreferredContactChannel(e.target.value as typeof preferredContactChannel)}><option value="PHONE">Phone</option><option value="SMS">SMS</option><option value="WHATSAPP">WhatsApp</option><option value="APP">Patient app</option></select></label>
         </div>
-        <button type="button" className="secondary full-action" onClick={() => void saveProfile()} disabled={savingProfile || !phone.trim() || !dateOfBirth}>{savingProfile ? 'Saving…' : profileSaved ? 'Contact details saved' : 'Save contact details'}</button>
+        <button type="button" className="secondary full-action" onClick={() => void saveProfile()} disabled={savingProfile || !/^\+[1-9]\d{7,14}$/.test(phone.trim()) || !dateOfBirth}>{savingProfile ? 'Saving…' : profileSaved ? 'Contact details saved' : 'Save contact details'}</button>
       </div>
 
       {/* ======================================================
@@ -410,6 +422,7 @@ export function CoordinatorEnrollment({
             <small>Use the camera on mobile or choose a JPG, PNG or WebP image.</small>
           </span>
         </label>
+
         {prescriptionUploaded && <div className="inline-feedback page-enter"><FileCheck2 size={15} /> Prescription captured successfully.</div>}
       </div>
 
@@ -468,6 +481,22 @@ export function CoordinatorEnrollment({
 
         </label>
 
+      </div>
+
+      <div className="enrol-section">
+        <div className="eyebrow">WhatsApp consent</div>
+        <label className="consent-option">
+          <input type="checkbox" checked={whatsappConsentGiven} onChange={(event) => setWhatsappConsentGiven(event.target.checked)} />
+          <span><b>The patient explicitly agrees to receive ApexCare WhatsApp reminders.</b><br />Use the WhatsApp number saved above (defaults to the patient phone). Leave unchecked if the patient declines. A previous WhatsApp STOP opt-out always takes priority.</span>
+        </label>
+      </div>
+
+      <div className="enrol-section">
+        <div className="eyebrow">Optional patient app access</div>
+        <label className="consent-option">
+          <input type="checkbox" checked={createAppAccess} onChange={(event) => setCreateAppAccess(event.target.checked)} />
+          <span><b>Patient wants to use the ApexCare app.</b><br />Generate a unique Activation ID and one-time activation code after enrolment. The patient will verify their phone by OTP and create their own PIN.</span>
+        </label>
       </div>
 
       {/* ======================================================

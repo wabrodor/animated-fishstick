@@ -100,6 +100,8 @@ export function Shell({
     roleLabel[user?.roles?.[0] || ''] || 'Clinic workspace';
 
   const isAdmin = user?.roles.includes('CLINIC_ADMIN') ?? false;
+  const isClinicWorkspace = (user?.roles || []).some((item) => ['CLINIC_ADMIN', 'CLINICIAN', 'CLINIC_COORDINATOR'].includes(item));
+  const clinicAddress = [user?.organization?.addressLine1, user?.organization?.addressLine2, user?.organization?.city, user?.organization?.district, user?.organization?.state, user?.organization?.postalCode].filter(Boolean).join(', ');
   const isClinician = user?.roles.includes('CLINICIAN') ?? false;
   const isCoordinator =
     user?.roles.includes('CLINIC_COORDINATOR') ?? false;
@@ -193,10 +195,10 @@ export function Shell({
       <main className="main">
         <header className="top">
           <div>
-            <div className="eyebrow">{isAdmin ? user?.organizationName || 'Clinic name unavailable' : 'ApexCare Clinic'}</div>
+            <div className="eyebrow">{isClinicWorkspace ? user?.organization?.name || user?.organizationName || 'Clinic name unavailable' : 'ApexCare Clinic'}</div>
             <h1>{title}</h1>
             {subtitle && <p>{subtitle}</p>}
-            {isAdmin && <p className="clinic-context-line"><b>Signed in as {user?.name || 'admin'}</b><span>Clinic admin username: {user?.clinicAdminUser?.username || user?.email || 'Not configured'}</span></p>}
+            {isClinicWorkspace && <p className="clinic-context-line">{isAdmin && <b>Signed in as {user?.name || 'admin'}</b>}{clinicAddress && <span>Clinic address: {clinicAddress}</span>}{isAdmin && <span>Clinic admin username: {user?.clinicAdminUser?.username || user?.email || 'Not configured'}</span>}</p>}
           </div>
           <NotificationCenter />
         </header>
@@ -222,6 +224,7 @@ export function Gate({ children, fallbackPath = '/clinic/login' }: { children: R
           'apexcare_user',
           JSON.stringify(user),
         );
+        window.dispatchEvent(new Event('apexcare:auth-ready'));
 
         if (user.mustChangePassword) {
           router.replace('/account/password');

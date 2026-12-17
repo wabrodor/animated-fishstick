@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto';
+import { Types } from 'mongoose';
 import { LabDocument, LabResult, Patient } from './models.js';
 import { env, medicalDocumentStructuring } from './config.js';
 import { buildLabExtractionBuffer, extractLabCandidatesWithProviderDetailed, type LabExtractionCandidate } from './lab-ai-extraction.js';
+import type { MedicalOcrLine } from './medical-document-ocr.js';
 import { enqueueOutboxEvent } from './outbox.js';
 
 export const LAB_RESULT_PARSER_VERSION = 4;
@@ -9,7 +11,9 @@ const LAB_EXTRACTION_PROMPT_VERSION = 'lab-extraction-v3';
 const LAB_EXTRACTION_SCHEMA_VERSION = 'lab-candidate-v2';
 const PROCESSING_LEASE_MS = 10 * 60 * 1000;
 
-async function enqueueStructuredResults(document: { _id: unknown; clinicOrganizationId: unknown; patientId: unknown; apexcareOrganizationId: unknown }, processingVersion: number) {
+type LabDocumentReference = { _id: Types.ObjectId; clinicOrganizationId: Types.ObjectId; patientId: Types.ObjectId; apexcareOrganizationId: Types.ObjectId };
+
+async function enqueueStructuredResults(document: LabDocumentReference, processingVersion: number) {
   await enqueueOutboxEvent({
     organizationId: String(document.clinicOrganizationId),
     eventKey: `LAB_RESULTS_STRUCTURED:${String(document._id)}:v${LAB_RESULT_PARSER_VERSION}:p${processingVersion}`,
@@ -233,7 +237,7 @@ function resultKeyFor(documentId: unknown, candidate: PersistableLabCandidate, p
 }
 
 async function persistLabCandidates(
-  document: { _id: unknown; clinicOrganizationId: unknown; patientId: unknown; apexcareOrganizationId: unknown },
+  document: LabDocumentReference,
   candidates: PersistableLabCandidate[],
   processingVersion: number,
 ): Promise<number> {
@@ -292,11 +296,11 @@ export async function processLabResultStructuring(documentId: string, now = new 
   let persistedResultCount = 0;
   try {
     const extractedText = document.extractedText ?? '';
-    const ocrLines = (document.ocrLines ?? []).map((line: { text: string; confidence?: number; page?: number; boundingBox?: number[][] }) => ({
+    const ocrLines: MedicalOcrLine[] = (document.ocrLines ?? []).map((line) => ({
       text: line.text,
       ...(line.confidence != null ? { confidence: line.confidence } : {}),
       page: line.page ?? 1,
-      ...(Array.isArray(line.boundingBox) ? { boundingBox: line.boundingBox } : {}),
+      ...(Array.isArray(line.boundingBox) ? { boundingBox: line.boundingBox as unknown as number[][] } : {}),
     }));
 
     // Step 2: Keep only the laboratory table. Patient details above the table are excluded.

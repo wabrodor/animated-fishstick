@@ -9,6 +9,27 @@ export const redisConnection = new Redis(env.REDIS_URL, {
 
 export const reminderQueue = new Queue('apexcare-reminders', { connection: redisConnection });
 
+export async function scheduleWhatsAppSend(communicationId: string): Promise<void> {
+  await reminderQueue.add('whatsapp-send', { communicationId }, {
+    jobId: `whatsapp-send-${communicationId}`, removeOnComplete: 1000, removeOnFail: 5000,
+    attempts: 4, backoff: { type: 'exponential', delay: 5000 },
+  });
+}
+
+export async function scheduleWhatsAppWebhookEvent(eventId: string): Promise<void> {
+  await reminderQueue.add('whatsapp-webhook-event', { eventId }, {
+    jobId: `whatsapp-webhook-${eventId}`, removeOnComplete: 1000, removeOnFail: 5000,
+    attempts: 5, backoff: { type: 'exponential', delay: 2000 },
+  });
+}
+
+export async function scheduleWhatsAppNoReplyCheck(reviewId: string, dueAt: Date): Promise<void> {
+  await reminderQueue.add('whatsapp-no-reply-check', { reviewId }, {
+    jobId: `whatsapp-no-reply-${reviewId}`, delay: Math.max(0, dueAt.getTime() - Date.now()),
+    removeOnComplete: 1000, removeOnFail: 5000, attempts: 4, backoff: { type: 'exponential', delay: 5000 },
+  });
+}
+
 export const aiCarePlanQueue = new Queue('apexcare-ai-care-plans', { connection: redisConnection });
 export const prescriptionAnalysisQueue = new Queue('apexcare-prescription-analysis', { connection: redisConnection });
 export const apexcareOperationalQueue = new Queue('apexcare-operational', { connection: redisConnection });
@@ -31,6 +52,26 @@ export async function scheduleCareTaskReminder(taskId: string, dueAt: Date, cont
       backoff: { type: 'exponential', delay: 2000 },
     },
   );
+
+  if (context?.organizationId && context.patientId) {
+    const overdueAt = new Date(dueAt.getTime() + 5 * 60 * 1000);
+    try {
+      await apexcareOperationalQueue.add(
+        'patient-engagement-task-due',
+        { taskId, organizationId: context.organizationId, patientId: context.patientId, dueAt: dueAt.toISOString() },
+        {
+          delay: Math.max(0, overdueAt.getTime() - Date.now()),
+          jobId: `patient-engagement-task-due-${taskId}-${dueAt.getTime()}`,
+          removeOnComplete: 1000,
+          removeOnFail: 5000,
+          attempts: 3,
+          backoff: { type: 'exponential', delay: 5000 },
+        },
+      );
+    } catch (error) {
+      console.warn(JSON.stringify({ type: 'PATIENT_ENGAGEMENT_OVERDUE_JOB_ENQUEUE_FAILED', taskId, reason: error instanceof Error ? error.message : 'QUEUE_ERROR' }));
+    }
+  }
 }
 
 export async function scheduleHypertensionDraftGeneration(input: {
@@ -276,4 +317,40 @@ export async function scheduleLabInterpretation(input: { documentId: string; org
     },
   );
   return String(job.id);
+}
+
+
+/**
+ * Coalesces repeated patient record updates into one patient-engagement refresh.
+ * Events for the same patient within a five-minute bucket share a BullMQ job.
+ */
+export async function schedulePatientEngagementRefresh(input: {
+  organizationId: string;
+  patientId: string;
+  event: 'VITALS_RECORDED' | 'CARE_TASK_UPDATED' | 'CARE_TASK_BECAME_OVERDUE' | 'LAB_RESULT_APPROVED' | 'APPOINTMENT_UPDATED' | 'CARE_PLAN_UPDATED';
+}): Promise<void> {
+  const bucket = Math.floor(Date.now() / (5 * 60 * 1000));
+  const jobId = `patient-engagement-${input.patientId}-${bucket}`;
+  try {
+    await apexcareOperationalQueue.add(
+      'patient-engagement-refresh',
+      { ...input, bucket },
+      {
+        jobId,
+        delay: 30_000,
+        removeOnComplete: 1000,
+        removeOnFail: 5000,
+        attempts: 3,
+        backoff: { type: 'exponential', delay: 5000 },
+      },
+    );
+  } catch (error) {
+    // An AI refresh must never roll back or fail the underlying clinical workflow.
+    console.warn(JSON.stringify({
+      type: 'PATIENT_ENGAGEMENT_REFRESH_ENQUEUE_FAILED',
+      patientId: input.patientId,
+      event: input.event,
+      reason: error instanceof Error ? error.message : 'QUEUE_ERROR',
+    }));
+  }
 }

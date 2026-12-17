@@ -126,7 +126,7 @@ async function seed() {
 
         phone: '+919876543210',
         preferredLanguage: 'en',
-        preferredContactChannel: 'APP',
+        communicationPreferences: { phoneCalls: true, whatsappMessages: false, appNotifications: true },
 
         assignedClinicianId: clinician._id,
         enrolledByUserId: coordinator._id,

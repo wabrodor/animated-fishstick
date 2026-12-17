@@ -1,24 +1,26 @@
 /* ApexCare global color system. Role-specific states use shared semantic tokens. */
 :root {
   color-scheme: light;
-  --color-primary: #1677ff;
-  --color-primary-hover: #0754c2;
-  --color-primary-soft: #eaf3ff;
-  --color-teal: #087a62;
-  --color-teal-soft: #e5f7ef;
-  --color-page: #f4f8fc;
+  --color-primary: #087A62;
+  --color-primary-hover: #06624F;
+  --color-primary-soft: #E5F7EF;
+  --color-teal: #087A62;
+  --color-teal-soft: #E5F7EF;
+  --color-page: #F3F8F6;
   --color-surface: #ffffff;
   --color-surface-raised: rgba(255, 255, 255, .92);
   --color-ink: #0b1220;
   --color-muted: #64748b;
   --color-line: rgba(15, 23, 42, .09);
-  --color-success: #087a62;
-  --color-success-soft: #e5f7ef;
+  --color-info: #206E77;
+  --color-info-soft: #E8F4F2;
+  --color-success: #087A62;
+  --color-success-soft: #E5F7EF;
   --color-warning: #a56a0a;
   --color-warning-soft: #fff5df;
   --color-danger: #a93245;
   --color-danger-soft: #fff0f1;
-  --color-focus: rgba(22, 119, 255, .22);
+  --color-focus: rgba(8, 122, 98, .22);
   --color-shadow: 0 20px 60px rgba(15, 23, 42, .1);
 }
 ::selection { color: var(--color-ink); background: var(--color-primary-soft); }
@@ -27,8 +29,8 @@
 /* Shared login shell and brand accents across clinic, network, and platform access. */
 .login-experience--apex {
   color: var(--color-ink);
-  background: radial-gradient(ellipse at 82% 18%, rgba(22, 119, 255, .12), transparent 40%),
-    linear-gradient(145deg, #edf5ff 0%, #f7faff 52%, #eaf2fc 100%);
+  background: radial-gradient(ellipse at 82% 18%, rgba(8, 122, 98, .12), transparent 40%),
+    linear-gradient(145deg, #EAF7F3 0%, #F7FBF9 52%, #E5F4EF 100%);
 }
 .login-experience--apex .login-card {
   color: var(--color-ink);

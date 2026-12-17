@@ -99,12 +99,15 @@ export async function processCarePlanMilestone(input: ProcessMilestoneInput): Pr
   // Approved drafts remain immutable historical task-definition snapshots. Reuse
   // them as the source of truth so the orchestrator can materialise only the tasks
   // that belong to this milestone when they become due.
-  const approvedDraft = await CarePlanDraft.findOne({
-    organizationId: input.organizationId,
-    patientId: input.patientId,
-    condition: plan.condition,
-    status: 'APPROVED',
-  }).sort({ approvedAt: -1, createdAt: -1 }).lean();
+  const approvedDraft = plan.sourceDraftId
+    ? await CarePlanDraft.findOne({
+        _id: plan.sourceDraftId,
+        organizationId: input.organizationId,
+        patientId: input.patientId,
+        condition: plan.condition,
+        status: 'APPROVED',
+      }).lean()
+    : null;
 
   const definitions = approvedDraft?.plan?.tasks?.filter((task) => {
     const dueDay = Number(task.dueDay);

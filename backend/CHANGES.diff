@@ -592,7 +592,7 @@
 +    const task = await CareTask.findById(job.data.taskId).lean();
 +    if (!task || !['PENDING', 'OVERDUE'].includes(task.status)) return;
 +
-+    // Channel delivery (WhatsApp/SMS/push) belongs in the notification adapter.
++    // Channel delivery belongs in the notification adapter.
 +    // For this first workflow, the worker makes the reminder event reliable and
 +    // observable without coupling the core API to a messaging provider.
 +    console.log(JSON.stringify({

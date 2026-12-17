@@ -1,4 +1,4 @@
-import { CarePlan, CareTask, OpdVisit, Patient, VitalRecord } from './models.js';
+import { CarePlan, CareTask, ClinicalSignal, LabInterpretation, OpdVisit, Patient, VitalRecord } from './models.js';
 import { env } from './config.js';
 
 export type HypertensionProgressSummary = {
@@ -15,6 +15,11 @@ export type HypertensionProgressSummary = {
   careTasks: { total: number; completed: number; overdue: number; completionRate: number };
   opdVisits: number;
   observations: string[];
+  clinicalContext: {
+    laboratory: { totalInterpretations: number; awaitingClinicianReview: number; reviewed: Array<{ id: string; status: 'APPROVED' | 'MODIFIED'; summary: string; reviewedAt: string | null }> };
+    signals: { open: number; actionRequired: number; items: Array<{ id: string; kind: string; priority: string; status: string; summary: string; createdAt: string }> };
+  };
+  reviewPriorities: Array<{ category: 'LAB_REVIEW' | 'CLINICAL_SIGNAL' | 'CARE_PLAN' | 'CARE_TASK'; priority: 'HIGH' | 'MEDIUM' | 'LOW'; title: string; reason: string }>;
   clinicianReviewRequired: boolean;
   ai: { enabled: boolean; provider: string | null; generatedText: string | null };
 };
@@ -23,11 +28,13 @@ export async function buildHypertensionProgressSummary(organizationId: string, p
   const patient = await Patient.findOne({ _id: patientId, organizationId, status: 'ACTIVE' }).lean();
   if (!patient) return null;
 
-  const [vitals, tasks, visits, activePlan] = await Promise.all([
+  const [vitals, tasks, visits, activePlan, labInterpretations, clinicalSignals] = await Promise.all([
     VitalRecord.find({ organizationId, patientId }).sort({ recordedAt: -1 }).limit(30).lean(),
     CareTask.find({ organizationId, patientId }).lean(),
     OpdVisit.find({ organizationId, patientId }).sort({ visitAt: -1 }).limit(20).lean(),
     CarePlan.findOne({ organizationId, patientId, condition: 'HYPERTENSION', status: { $in: ['DRAFT', 'ACTIVE', 'PAUSED'] } }).sort({ startDate: -1 }).lean(),
+    LabInterpretation.find({ organizationId, patientId, status: 'READY' }).sort({ createdAt: -1 }).limit(12).select('_id clinicianSummary clinicianApprovedSummary clinicianReviewStatus clinicianReviewedAt createdAt').lean(),
+    ClinicalSignal.find({ organizationId, patientId, status: { $in: ['OPEN', 'ACTION_REQUIRED'] } }).sort({ priority: -1, createdAt: -1 }).limit(20).select('_id sourceType kind priority status summary createdAt').lean(),
   ]);
 
   const bp = vitals.filter((v) => v.bloodPressure).map((v) => ({
@@ -56,8 +63,39 @@ export async function buildHypertensionProgressSummary(organizationId: string, p
   if (overdue > 0) observations.push(`${overdue} care task${overdue === 1 ? '' : 's'} ${overdue === 1 ? 'is' : 'are'} overdue or still pending after the due time.`);
   if (!activePlan) observations.push('No active hypertension care plan was found.');
 
+  const reviewedInterpretations = labInterpretations
+    .filter((item) => item.clinicianReviewStatus === 'APPROVED' || item.clinicianReviewStatus === 'MODIFIED')
+    .map((item) => ({
+      id: String(item._id),
+      status: item.clinicianReviewStatus as 'APPROVED' | 'MODIFIED',
+      summary: item.clinicianApprovedSummary || item.clinicianSummary,
+      reviewedAt: item.clinicianReviewedAt?.toISOString() ?? null,
+    }));
+  const awaitingLabReview = labInterpretations.filter((item) => item.clinicianReviewStatus === 'PENDING').length;
+  const signalItems = clinicalSignals.map((signal) => ({
+    id: String(signal._id), sourceType: signal.sourceType, kind: signal.kind, priority: signal.priority, status: signal.status,
+    summary: signal.summary, createdAt: signal.createdAt.toISOString(),
+  }));
+  const reviewPriorities: HypertensionProgressSummary['reviewPriorities'] = [];
+  if (awaitingLabReview > 0) reviewPriorities.push({ category: 'LAB_REVIEW', priority: 'MEDIUM', title: 'Laboratory interpretations awaiting review', reason: `${awaitingLabReview} interpretation(s) have not yet been reviewed by a clinician.` });
+  for (const signal of signalItems) reviewPriorities.push({ category: 'CLINICAL_SIGNAL', priority: signal.priority as 'HIGH' | 'MEDIUM' | 'LOW', title: signal.kind.replaceAll('_', ' '), reason: signal.summary });
+  if (!activePlan) reviewPriorities.push({ category: 'CARE_PLAN', priority: 'MEDIUM', title: 'Review care-plan status', reason: 'No active hypertension care plan was found.' });
+  if (overdue > 0) reviewPriorities.push({ category: 'CARE_TASK', priority: 'LOW', title: 'Review overdue care tasks', reason: `${overdue} care task(s) are overdue or still pending after the due time.` });
+  if (awaitingLabReview > 0) observations.push(`${awaitingLabReview} laboratory interpretation(s) are awaiting clinician review.`);
+  if (signalItems.length > 0) observations.push(`${signalItems.length} open clinical signal(s) require clinician attention.`);
+
+  const clinicalContext = {
+    laboratory: { totalInterpretations: labInterpretations.length, awaitingClinicianReview: awaitingLabReview, reviewed: reviewedInterpretations },
+    signals: { open: signalItems.filter((item) => item.status === 'OPEN').length, actionRequired: signalItems.filter((item) => item.status === 'ACTION_REQUIRED').length, items: signalItems },
+  };
+  // Lab-derived content is sent to an external model only when the patient's
+  // explicit lab-AI processing consent is GRANTED. It remains visible to the
+  // assigned clinician in the application regardless of external AI consent.
+  const hasLabAiConsent = patient.labAiProcessingConsent?.status === 'GRANTED';
+  const narrativeSignals = hasLabAiConsent ? signalItems : signalItems.filter((item) => item.sourceType !== 'LAB_INTERPRETATION');
+  const narrativePriorities = reviewPriorities.filter((item) => item.category !== 'LAB_REVIEW' && (item.category !== 'CLINICAL_SIGNAL' || narrativeSignals.some((signal) => signal.summary === item.reason)));
   const generatedText = env.AI_ENABLED
-    ? await generateAiNarrative({ condition: 'HYPERTENSION', latest, average, latestWeightKg, weightChangeKg, completionRate, overdue, visits: visits.length, observations })
+    ? await generateAiNarrative({ condition: 'HYPERTENSION', latest, average, latestWeightKg, weightChangeKg, completionRate, overdue, visits: visits.length, observations: hasLabAiConsent ? observations : observations.filter((item) => !item.toLowerCase().includes('laboratory interpretation') && !item.toLowerCase().includes('clinical signal')), clinicalContext: hasLabAiConsent ? clinicalContext : { signals: { open: narrativeSignals.filter((item) => item.status === 'OPEN').length, actionRequired: narrativeSignals.filter((item) => item.status === 'ACTION_REQUIRED').length, items: narrativeSignals } }, reviewPriorities: narrativePriorities })
     : null;
 
   return {
@@ -71,9 +109,11 @@ export async function buildHypertensionProgressSummary(organizationId: string, p
     careTasks: { total: tasks.length, completed, overdue, completionRate },
     opdVisits: visits.length,
     observations,
+    clinicalContext,
+    reviewPriorities,
     // Blood-pressure and weight values are displayed as measured facts. This
     // summary must not apply unconfigured clinical thresholds or escalation rules.
-    clinicianReviewRequired: overdue > 0 || !activePlan,
+    clinicianReviewRequired: overdue > 0 || !activePlan || awaitingLabReview > 0 || signalItems.length > 0,
     ai: { enabled: Boolean(generatedText), provider: generatedText ? env.AI_PROVIDER : null, generatedText },
   };
 }
@@ -87,7 +127,7 @@ async function generateAiNarrative(input: Record<string, unknown>): Promise<stri
       model: env.AI_MODEL,
       temperature: 0.1,
       messages: [
-        { role: 'system', content: 'You are a clinical documentation assistant. Summarize structured hypertension follow-up data for a licensed clinician using only supplied facts. Report blood-pressure and weight values descriptively; do not compare them with thresholds, label them normal or abnormal, infer urgency, or create escalation rules. No clinic-approved threshold is supplied. Do not diagnose, prescribe, change medication, infer a cause, or invent missing facts. Keep the summary concise.' },
+        { role: 'system', content: 'You are ApexCare Clinical Intelligence, a clinician-facing clinical documentation assistant. Produce a concise review brief using only supplied facts. Separate measured facts, existing clinician-reviewed interpretations, existing clinical signals, and operational care gaps. Never treat an unreviewed lab interpretation as established clinical fact. Do not invent trends, diagnoses, thresholds, urgency, causality, or missing facts. Do not prescribe, change medicines, or make decisions. Existing signal priority is supplied by deterministic clinical workflows; do not change it. If data is incomplete, say so. State what the clinician may want to review, without issuing orders.' },
         { role: 'user', content: JSON.stringify(input) },
       ],
     }),
@@ -96,4 +136,70 @@ async function generateAiNarrative(input: Record<string, unknown>): Promise<stri
   if (!response.ok) return null;
   const body = await response.json() as { choices?: Array<{ message?: { content?: string } }> };
   return body.choices?.[0]?.message?.content?.trim() || null;
+}
+
+/**
+ * Optional coordinator-facing explanation of already-computed operational facts.
+ * The model may summarise, but must not change deterministic priorities or create
+ * clinical urgency assessments. Patient identifiers are not included in input.
+ */
+export async function buildCareCoordinationNarrative(input: Record<string, unknown>): Promise<string | null> {
+  if (!env.AI_ENABLED || !env.EXTERNAL_AI_PROCESSING_ENABLED || !env.AI_API_KEY || !env.AI_BASE_URL || !env.AI_MODEL) return null;
+  try {
+    const response = await fetch(`${env.AI_BASE_URL.replace(/\/$/, '')}/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${env.AI_API_KEY}` },
+      body: JSON.stringify({
+        model: env.AI_MODEL,
+        temperature: 0.1,
+        messages: [
+          {
+            role: 'system',
+            content: 'You are an operational care-coordination assistant for a hypertension clinic. Summarise only the supplied task counts and operational follow-up items for a coordinator. Do not diagnose, interpret clinical signals, assess clinical urgency, change priority, invent facts, create tasks, or recommend medication changes. Do not reveal hidden clinical signal details. Keep the explanation concise and practical.',
+          },
+          { role: 'user', content: JSON.stringify(input) },
+        ],
+      }),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!response.ok) return null;
+    const body = await response.json() as { choices?: Array<{ message?: { content?: string } }> };
+    return body.choices?.[0]?.message?.content?.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+
+/**
+ * Patient-facing engagement narrative. Input must contain only validated,
+ * patient-visible facts and deterministic task counts. The model explains and
+ * encourages; it must not diagnose, assess BP control, infer medication-taking,
+ * or change treatment.
+ */
+export async function buildPatientEngagementNarrative(input: Record<string, unknown>): Promise<string | null> {
+  if (!env.AI_ENABLED || !env.EXTERNAL_AI_PROCESSING_ENABLED || !env.AI_API_KEY || !env.AI_BASE_URL || !env.AI_MODEL) return null;
+  try {
+    const response = await fetch(`${env.AI_BASE_URL.replace(/\/$/, '')}/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${env.AI_API_KEY}` },
+      body: JSON.stringify({
+        model: env.AI_MODEL,
+        temperature: 0.2,
+        messages: [
+          {
+            role: 'system',
+            content: 'You are ApexCare’s patient engagement assistant. Explain only the supplied patient-visible care facts in plain, warm, concise language. Encourage the patient to follow their existing clinician-approved care plan and complete the listed tasks. Do not diagnose, label blood pressure as controlled/uncontrolled or normal/abnormal, recommend or change medicines or doses, infer that a patient is taking or missing medicines, invent facts, or give emergency triage. If the data is incomplete, say so plainly. Tell the patient to contact their clinic for medical questions or changes to treatment. Return one short paragraph, without markdown tables or headings.',
+          },
+          { role: 'user', content: JSON.stringify(input) },
+        ],
+      }),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!response.ok) return null;
+    const body = await response.json() as { choices?: Array<{ message?: { content?: string } }> };
+    return body.choices?.[0]?.message?.content?.trim() || null;
+  } catch {
+    return null;
+  }
 }

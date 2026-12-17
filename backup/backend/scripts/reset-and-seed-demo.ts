@@ -147,7 +147,7 @@ async function seedDemo(clinic: InstanceType<typeof Organization>, apexcare: Ins
       sexAtBirth: 'NOT_RECORDED',
       phone: `+91 00000 ${String(number).padStart(5, '0')}`,
       preferredLanguage: index % 2 ? 'ml' : 'en',
-      preferredContactChannel: 'APP',
+      communicationPreferences: { phoneCalls: true, whatsappMessages: false, appNotifications: true },
       assignedClinicianId: clinician._id,
       enrolledByUserId: enrolled ? coordinator._id : undefined,
       enrollmentStatus: referralStage ? 'NOT_ENROLLED' : intakeStage ? 'ENROLLED' : draftStage ? 'CARE_PLAN_REVIEW' : 'ACTIVE_CARE',

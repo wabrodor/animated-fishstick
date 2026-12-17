@@ -4,6 +4,7 @@ import React from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { logoutSession } from '@/lib/auth-session';
+import { NotificationCenter } from '@/components/NotificationCenter';
 import { Activity, CalendarDays, CheckCircle2, Home, LogOut, Pill, UserRound } from 'lucide-react';
 
 const links = [
@@ -29,7 +30,7 @@ export function PatientShell({ children, title, subtitle }: { children: React.Re
       <button className="nav logout" onClick={logout}><LogOut size={17}/>Sign out</button>
     </aside>
     <nav className="mobile glass">{links.slice(0,4).map(([href,label,Icon]) => <Link key={href} href={href} className={pathname === href ? 'active' : ''} aria-label={label}><Icon size={19}/></Link>)}</nav>
-    <main className="main"><header className="top"><div><div className="eyebrow">ApexCare Patient</div><h1>{title}</h1>{subtitle && <p>{subtitle}</p>}</div></header>{children}</main>
+    <main className="main"><header className="top"><div><div className="eyebrow">ApexCare Patient</div><h1>{title}</h1>{subtitle && <p>{subtitle}</p>}</div><NotificationCenter /></header>{children}</main>
   </>;
 }
 function HeartIcon(){ return <CalendarDays size={15}/>; }

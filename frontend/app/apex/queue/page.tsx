@@ -1,4 +1,5 @@
 'use client';
+import { patientCommunicationPreferenceSummary } from '@/lib/communication-preferences';
 
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
@@ -277,7 +278,7 @@ function QueueContent() {
                 <div className="apex-history-queue-icon"><PhoneCall size={17} /></div>
                 <div className="apex-history-queue-copy">
                   <b>{item.patient ? `${item.patient.name.first} ${item.patient.name.last || ''}`.trim() : 'Patient'}</b>
-                  <span>{item.patient?.phone || 'Phone not recorded'} · {item.clinic?.name || 'Partner clinic'} · {String(item.patient?.preferredContactChannel || 'PHONE').replaceAll('_', ' ')}</span>
+                  <span>MRN: {item.patient?.medicalRecordNumber || 'Not recorded'} · {item.patient?.phone || 'Phone not recorded'} · {item.clinic?.name || 'Partner clinic'} · {patientCommunicationPreferenceSummary(item.patient?.communicationPreferences)}</span>
                   <span>Call: {String(item.coordinatorCallStatus || 'PENDING').replaceAll('_', ' ')}</span>
                   <span>General history: {historyLabel(historyStatus)}</span>
                   {historyLocked && item.carePlanGenerationStatus && item.carePlanGenerationStatus !== 'NOT_STARTED' && <span>Care-plan draft: {item.carePlanGenerationStatus.replaceAll('_', ' ')}</span>}

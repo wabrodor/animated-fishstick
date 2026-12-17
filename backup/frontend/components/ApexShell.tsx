@@ -3,15 +3,20 @@
 import React from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { Activity, ClipboardList, HeartPulse, LogOut, Users, Utensils, ShieldCheck } from 'lucide-react';
+import { Activity, Building2, CalendarClock, ClipboardList, ListTodo, HeartPulse, LogOut, Users, Utensils, ShieldCheck } from 'lucide-react';
 import { me } from '@/lib/api';
 import { logoutSession } from '@/lib/auth-session';
 import type { Me, Role } from '@/types/api';
 
 const links: Array<readonly [string, string, React.ComponentType<{ size?: number }>, Role[]]> = [
-  ['/apex', 'Overview', HeartPulse, ['APEXCARE_COORDINATOR', 'APEXCARE_DIETITIAN', 'APEXCARE_SPECIALIST', 'APEXCARE_DOCTOR']],
-  ['/apex/queue', 'Work queue', ClipboardList, ['APEXCARE_COORDINATOR']],
-  ['/apex/services', 'Service cases', Users, ['APEXCARE_COORDINATOR', 'APEXCARE_DIETITIAN', 'APEXCARE_SPECIALIST']],
+  ['/apex/clinics', 'Clinics', Building2, ['APEXCARE_COORDINATOR']],
+  ['/apex/tasks', 'All tasks', ListTodo, ['APEXCARE_COORDINATOR']],
+  ['/apex/queue', 'Enrollment & requests', ClipboardList, ['APEXCARE_COORDINATOR']],
+  ['/apex/patients', 'Patients', Users, ['APEXCARE_COORDINATOR']],
+  ['/apex/nutrition-reviews', 'Nutrition reviews', CalendarClock, ['APEXCARE_COORDINATOR']],
+  ['/apex/services', 'Services', Users, ['APEXCARE_COORDINATOR']],
+  ['/apex', 'Overview', HeartPulse, ['APEXCARE_COORDINATOR', 'APEXCARE_DIETITIAN', 'APEXCARE_SPECIALIST']],
+  ['/apex/services', 'Service cases', Users, ['APEXCARE_DIETITIAN', 'APEXCARE_SPECIALIST']],
   ['/apex/dietitian', 'Dietitian', Utensils, ['APEXCARE_DIETITIAN']],
 ];
 
@@ -19,7 +24,6 @@ const roleLabels: Record<string, string> = {
   APEXCARE_COORDINATOR: 'ApexCare coordinator',
   APEXCARE_DIETITIAN: 'ApexCare dietitian',
   APEXCARE_SPECIALIST: 'ApexCare specialist',
-  APEXCARE_DOCTOR: 'ApexCare doctor',
 };
 
 export function ApexShell({ children, title, subtitle }: { children: React.ReactNode; title: string; subtitle?: string }) {
@@ -30,15 +34,15 @@ export function ApexShell({ children, title, subtitle }: { children: React.React
     const cached = localStorage.getItem('apexcare_user');
     if (cached) { try { setUser(JSON.parse(cached) as Me); } catch {} }
   }, []);
-  const role = roleLabels[user?.roles?.[0] || ''] || 'ApexCare workspace';
+  const role = roleLabels[user?.roles?.includes('APEXCARE_COORDINATOR') ? 'APEXCARE_COORDINATOR' : user?.roles?.[0] || ''] || 'ApexCare workspace';
   const visible = links.filter(([, , , allowed]) => user?.roles.some((r) => allowed.includes(r)));
   async function logout() { await logoutSession(); router.replace('/apex/login'); }
   return <>
     <aside className="sidebar glass">
       <div className="brand"><div className="mark"><Activity size={20} /></div><div><b>ApexCare</b><small>Care operations</small></div></div>
-      <div className="workspace-role glass-subtle"><div className="workspace-icon"><ShieldCheck size={15} /></div><div><b>{role}</b><small>Patient handoff workspace</small></div></div>
+      <div className="workspace-role glass-subtle"><div className="workspace-icon"><ShieldCheck size={15} /></div><div><b>{role}</b><small>{user?.roles?.includes('APEXCARE_COORDINATOR') ? 'Multi-clinic operations' : 'Patient handoff workspace'}</small></div></div>
       <nav>{visible.map(([href, label, Icon]) => <Link className={pathname === href || pathname.startsWith(`${href}/`) ? 'nav active' : 'nav'} href={href} key={`${href}-${label}`}><Icon size={17} />{label}</Link>)}</nav>
-      <div className="sidebar-profile"><b>{role}</b><small>ApexCare team</small></div>
+      <div className="sidebar-profile"><b>{role}</b><small>{user?.roles?.includes('APEXCARE_COORDINATOR') ? 'Central operations · all clinics' : 'ApexCare team'}</small></div>
       <button className="nav logout" onClick={logout}><LogOut size={17} />Sign out</button>
     </aside>
     <nav className="mobile glass">{visible.map(([href, label, Icon]) => <Link href={href} key={`${href}-${label}`} className={pathname === href ? 'active' : ''} aria-label={label} title={label}><Icon size={19} /></Link>)}</nav>
@@ -56,6 +60,7 @@ export function ApexRoleGate({ children, allowed }: { children: React.ReactNode;
       if (user.mustChangePassword) { router.replace('/account/password'); return; }
       if (!user.roles.some((role) => allowed.includes(role))) { router.replace('/apex'); return; }
       localStorage.setItem('apexcare_user', JSON.stringify(user));
+      window.dispatchEvent(new Event('apexcare:auth-ready'));
       setReady(true);
     }).catch(() => { localStorage.removeItem('apexcare_user'); router.replace('/apex/login'); });
     const expired = () => router.replace('/apex/login');

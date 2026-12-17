@@ -1,0 +1,75 @@
+/* Add to the existing coordinator follow-up stylesheet. */
+.coordination-insights-summary-text {
+  margin: 8px 0 12px;
+  color: var(--text-secondary, #52616b);
+  line-height: 1.55;
+}
+.coordination-insights-subheading {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 12px 0 8px;
+  color: var(--text-primary, #183b36);
+  font-size: 0.88rem;
+  font-weight: 700;
+}
+.coordination-insights-narrative-list {
+  display: grid;
+  gap: 8px;
+}
+.coordination-insights-narrative-row {
+  display: grid;
+  grid-template-columns: minmax(115px, 0.8fr) minmax(90px, 0.5fr) minmax(180px, 1.8fr);
+  align-items: center;
+  gap: 12px;
+  padding: 11px 12px;
+  border: 1px solid var(--border, #e2e9e7);
+  border-radius: 12px;
+  background: rgba(255,255,255,0.72);
+}
+.coordination-insights-narrative-row > div {
+  display: grid;
+  gap: 3px;
+}
+.coordination-insights-narrative-row small {
+  color: var(--text-muted, #71817e);
+  font-size: 0.72rem;
+}
+.coordination-insights-narrative-row b {
+  color: var(--text-primary, #183b36);
+  font-size: 0.86rem;
+}
+.coordination-insights-narrative-row p {
+  margin: 0;
+  color: var(--text-secondary, #52616b);
+  font-size: 0.82rem;
+  line-height: 1.45;
+}
+.coordination-insights-ai-recommendation {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border: 1px solid rgba(13, 144, 118, 0.2);
+  border-radius: 12px;
+  background: rgba(13, 144, 118, 0.07);
+}
+.coordination-insights-ai-recommendation > div {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: #087a62;
+  font-size: 0.84rem;
+  font-weight: 750;
+}
+.coordination-insights-ai-recommendation p {
+  margin: 6px 0 0;
+  color: var(--text-primary, #24413c);
+  line-height: 1.5;
+}
+@media (max-width: 680px) {
+  .coordination-insights-narrative-row {
+    grid-template-columns: 1fr 1fr;
+  }
+  .coordination-insights-narrative-row p {
+    grid-column: 1 / -1;
+  }
+}

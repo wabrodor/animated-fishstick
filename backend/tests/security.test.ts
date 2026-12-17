@@ -102,6 +102,10 @@ beforeAll(async () => {
   process.env.AI_ENABLED = 'false';
   process.env.PORT = '5001';
   process.env.PRESCRIPTION_STORAGE_DIR = './test-prescriptions';
+  // API workflow tests exercise route behavior; use isolated local test storage
+  // instead of inheriting the developer's real S3 selection from backend/.env.
+  process.env.DOCUMENT_STORAGE_PROVIDER = 'local';
+  process.env.PRESCRIPTION_STORAGE_PROVIDER = 'local';
 
   ({ app } = await import('../app.js'));
   ({ connectDatabase, disconnectDatabase } = await import('../db.js'));

@@ -38,9 +38,7 @@ beforeEach(async () => {
   userId = user._id;
   const patient = await Patient.create({ organizationId, medicalRecordNumber: `MRN-${Date.now()}`, name: { first: 'Test', last: 'Patient' }, assignedClinicianId: userId });
   patientId = patient._id;
-  const plan = await CarePlan.create({ organizationId, patientId, condition: 'HYPERTENSION', status: 'ACTIVE', startDate: new Date('2026-09-21T00:00:00.000Z'), endDate: new Date('2026-12-20T00:00:00.000Z'), goals: [], createdByUserId: userId });
-  carePlanId = plan._id;
-  await CarePlanDraft.create({
+  const sourceDraft = await CarePlanDraft.create({
     organizationId, patientId, condition: 'HYPERTENSION', status: 'APPROVED', generatedByUserId: userId,
     approvedByUserId: userId, approvedAt: new Date('2026-09-21T00:00:00.000Z'), source: 'RULES',
     inputSnapshot: {}, plan: { summary: 'test', goals: [], clinicalInterventionNeeded: false, confidence: 1, safetyNotes: [], tasks: [
@@ -48,6 +46,8 @@ beforeEach(async () => {
       { type: 'OPD_VISIT', title: 'Day 7 review', dueDay: 7 },
     ] },
   });
+  const plan = await CarePlan.create({ organizationId, patientId, condition: 'HYPERTENSION', status: 'ACTIVE', startDate: new Date('2026-09-21T00:00:00.000Z'), endDate: new Date('2026-12-20T00:00:00.000Z'), goals: [], sourceDraftId: sourceDraft._id, createdByUserId: userId });
+  carePlanId = plan._id;
 });
 
 describe('Phase 3A.2 automatic milestone/task orchestration', () => {
@@ -65,6 +65,22 @@ describe('Phase 3A.2 automatic milestone/task orchestration', () => {
     expect(await CarePlanMilestone.findById(milestone?._id).then((doc) => doc?.status)).toBe('DUE');
     expect(await CareTask.countDocuments({ executionId: execution?._id, milestoneId: milestone?._id })).toBe(1);
     expect(await OutboxEvent.countDocuments({ eventType: 'CARE_TASK_DUE' })).toBe(1);
+  });
+
+  it('uses the active care plan source draft instead of a newer unrelated approved draft', async () => {
+    await CarePlanDraft.create({
+      organizationId, patientId, condition: 'HYPERTENSION', status: 'APPROVED', generatedByUserId: userId,
+      approvedByUserId: userId, approvedAt: new Date('2026-09-22T00:00:00.000Z'), source: 'RULES',
+      inputSnapshot: {}, plan: { summary: 'later plan', goals: [], clinicalInterventionNeeded: false, confidence: 1, safetyNotes: [], tasks: [
+        { type: 'LAB', title: 'Task from another plan', dueDay: 3 },
+      ] },
+    });
+    const execution = await ensureCarePlanExecution({ organizationId: String(organizationId), patientId: String(patientId), carePlanId: String(carePlanId) });
+    const milestone = await CarePlanMilestone.findOne({ executionId: execution?._id, offsetDays: 3 });
+    const result = await processCarePlanMilestone({ organizationId: String(organizationId), patientId: String(patientId), executionId: String(execution?._id), milestoneId: String(milestone?._id), now: new Date('2026-09-25T00:00:00.000Z') });
+
+    expect(result.processed).toBe(true);
+    expect(await CareTask.find({ executionId: execution?._id, milestoneId: milestone?._id }).select('title').lean()).toMatchObject([{ title: 'Day 3 lab' }]);
   });
 
   it('does not mutate another tenant even when the job payload is forged', async () => {

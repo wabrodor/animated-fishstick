@@ -40,9 +40,6 @@ export default function NewPatientPage() {
   // Patient fields
   // ==========================================================
 
-  const [medicalRecordNumber, setMedicalRecordNumber] =
-    useState('');
-
   const [firstName, setFirstName] =
     useState('');
 
@@ -50,27 +47,7 @@ export default function NewPatientPage() {
     useState('');
 
   const [ageAtRegistration, setAgeAtRegistration] = useState('');
-
-  const [sexAtBirth, setSexAtBirth] =
-    useState<
-      'FEMALE' |
-      'MALE' |
-      'INTERSEX' |
-      'NOT_RECORDED'
-    >('NOT_RECORDED');
-
-
-
-  const [preferredLanguage, setPreferredLanguage] =
-    useState('en');
-
-  const [preferredContactChannel, setPreferredContactChannel] =
-    useState<
-      'PHONE' |
-      'SMS' |
-      'WHATSAPP' |
-      'APP'
-    >('PHONE');
+  const [sexAtBirth, setSexAtBirth] = useState<'FEMALE' | 'MALE' | 'INTERSEX' | 'NOT_RECORDED'>('NOT_RECORDED');
 
   // ==========================================================
   // Diagnosis
@@ -146,13 +123,6 @@ export default function NewPatientPage() {
       return;
     }
 
-    if (!medicalRecordNumber.trim()) {
-      setError(
-        'Medical record number is required.',
-      );
-      return;
-    }
-
     if (!firstName.trim()) {
       setError(
         'Patient first name is required.',
@@ -160,10 +130,9 @@ export default function NewPatientPage() {
       return;
     }
 
-    if (!lastName.trim()) {
-      setError(
-        'Patient last name is required.',
-      );
+    const age = Number(ageAtRegistration);
+    if (!ageAtRegistration.trim() || !Number.isInteger(age) || age < 0 || age > 130) {
+      setError('Enter a valid patient age between 0 and 130 years.');
       return;
     }
 
@@ -172,9 +141,6 @@ export default function NewPatientPage() {
     try {
       const patient =
         await createPatient({
-          medicalRecordNumber:
-            medicalRecordNumber.trim(),
-
           name: {
             first:
               firstName.trim(),
@@ -187,16 +153,8 @@ export default function NewPatientPage() {
               : {}),
           },
 
-          ageAtRegistration: Number(ageAtRegistration),
-
+          ageAtRegistration: age,
           sexAtBirth,
-
-
-          preferredLanguage:
-            preferredLanguage.trim() ||
-            'en',
-
-          preferredContactChannel,
 
           // IMPORTANT:
           // The backend requires this to match the
@@ -255,7 +213,7 @@ export default function NewPatientPage() {
 
         <Shell
           title="New patient"
-          subtitle="Register the patient and confirm the hypertension diagnosis."
+          subtitle="Create the initial patient record. Contact details are collected during coordinator enrolment."
         >
 
           <Link
@@ -289,8 +247,7 @@ export default function NewPatientPage() {
                   </h2>
 
                   <p className="muted">
-                    Enter only the information required
-                    to safely create the first clinical record.
+                    Start with the patient’s name and age. Sex at birth can be recorded now or left as not recorded. The coordinator will collect contact details during enrolment.
                   </p>
                 </div>
 
@@ -302,27 +259,6 @@ export default function NewPatientPage() {
               </div>
 
               <div className="form-grid">
-
-                <label className="field">
-                  <span>
-                    Medical record number
-                  </span>
-
-                  <input
-                    value={
-                      medicalRecordNumber
-                    }
-                    onChange={(event) =>
-                      setMedicalRecordNumber(
-                        event.target.value,
-                      )
-                    }
-                    placeholder="e.g. APX-00129"
-                    required
-                  />
-                </label>
-
-                <div />
 
                 <label className="field">
                   <span>
@@ -374,106 +310,12 @@ export default function NewPatientPage() {
                 </label>
 
                 <label className="field">
-                  <span>
-                    Sex
-                  </span>
-
-                  <select
-                    value={sexAtBirth}
-                    onChange={(event) =>
-                      setSexAtBirth(
-                        event.target.value as
-                          | 'FEMALE'
-                          | 'MALE'
-                          | 'INTERSEX'
-                          | 'NOT_RECORDED',
-                      )
-                    }
-                  >
-                    <option value="NOT_RECORDED">
-                      Not recorded
-                    </option>
-
-                    <option value="FEMALE">
-                      Female
-                    </option>
-
-                    <option value="MALE">
-                      Male
-                    </option>
-
-                    <option value="INTERSEX">
-                      Intersex
-                    </option>
-                  </select>
-                </label>
-{/* 
-                <label className="field">
-                  <span>
-                    Phone
-                  </span>
-
-                  <input
-                    type="tel"
-                    value={phone}
-                    onChange={(event) =>
-                      setPhone(
-                        event.target.value,
-                      )
-                    }
-                    placeholder="+91..."
-                    required
-                  />
-                </label> */}
-
-            <label className="field">
-  <span>Preferred language</span>
-
-  <select
-    value={preferredLanguage}
-    onChange={(event) =>
-      setPreferredLanguage(event.target.value)
-    }
-  >
-    <option value="en">English</option>
-    <option value="ml">Malayalam</option>
-  </select>
-</label>
-
-                <label className="field">
-                  <span>
-                    Preferred contact
-                  </span>
-
-                  <select
-                    value={
-                      preferredContactChannel
-                    }
-                    onChange={(event) =>
-                      setPreferredContactChannel(
-                        event.target.value as
-                          | 'PHONE'
-                          | 'SMS'
-                          | 'WHATSAPP'
-                          | 'APP',
-                      )
-                    }
-                  >
-                    <option value="PHONE">
-                      Phone
-                    </option>
-
-                    <option value="SMS">
-                      SMS
-                    </option>
-
-                    <option value="WHATSAPP">
-                      WhatsApp
-                    </option>
-
-                    <option value="APP">
-                      App
-                    </option>
+                  <span>Sex at birth</span>
+                  <select value={sexAtBirth} onChange={(event) => setSexAtBirth(event.target.value as 'FEMALE' | 'MALE' | 'INTERSEX' | 'NOT_RECORDED')}>
+                    <option value="NOT_RECORDED">Not recorded</option>
+                    <option value="FEMALE">Female</option>
+                    <option value="MALE">Male</option>
+                    <option value="INTERSEX">Intersex</option>
                   </select>
                 </label>
 

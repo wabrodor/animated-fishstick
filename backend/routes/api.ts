@@ -101,8 +101,8 @@ export async function login(email: string, password: string) {
   return result;
 }
 
-export async function updateEnrollmentProfile(patientId: string, input: { phone: string; dateOfBirth: string; whatsapp?: string; preferredLanguage?: string; preferredContactChannel?: 'PHONE' | 'SMS' | 'WHATSAPP' | 'APP' }) {
-  return request<Pick<Patient, '_id' | 'name' | 'phone' | 'whatsapp' | 'preferredLanguage' | 'preferredContactChannel' | 'enrollmentStatus'>>(`/patients/${encodeURIComponent(patientId)}/enrollment-profile`, { method: 'PATCH', body: JSON.stringify(input) });
+export async function updateEnrollmentProfile(patientId: string, input: { phone: string; dateOfBirth: string; whatsapp?: string; preferredLanguage?: string }) {
+  return request<Pick<Patient, '_id' | 'name' | 'phone' | 'whatsapp' | 'preferredLanguage' | 'communicationPreferences' | 'enrollmentStatus'>>(`/patients/${encodeURIComponent(patientId)}/enrollment-profile`, { method: 'PATCH', body: JSON.stringify(input) });
 }
 
 export async function enrolPatient(

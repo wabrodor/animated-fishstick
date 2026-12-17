@@ -1,5 +1,6 @@
 import { publicRouter, protectedRouter, isKnownValidationError } from './routes/shared.js';
 import './routes/auth-admin.routes.js';
+import './routes/patient-auth.routes.js';
 import './routes/clinic-admin.routes.js';
 import './routes/patient-records.routes.js';
 import './routes/patient-portal.routes.js';

@@ -1,4 +1,4 @@
-import { Notification, Patient, User } from './models.js';
+import { Notification, Patient, PatientPortalIdentity, User } from './models.js';
 import { emitNotification, emitNotificationRead, emitAllNotificationsRead } from './socket.js';
 
 type NotificationEvent = {
@@ -93,6 +93,9 @@ async function resolveRecipients(event: NotificationEvent): Promise<{ userId: st
     case 'PATIENT_REVIEW_READY':
       return (await User.find({ organizationId: event.organizationId, status: 'ACTIVE', roles: 'CLINIC_COORDINATOR' }).select('_id').lean())
         .map((u) => ({ userId: String(u._id), template: { title: 'Patient review due', body: `${patientName} has a care-plan review ready for coordinator follow-up.`, href: '/reviews', priority: 'HIGH' } }));
+    case 'PATIENT_REVIEW_WHATSAPP_NO_REPLY':
+      return (await User.find({ organizationId: event.organizationId, status: 'ACTIVE', roles: 'CLINIC_COORDINATOR' }).select('_id').lean())
+        .map((u) => ({ userId: String(u._id), template: { title: 'Patient has not replied', body: `${patientName} has not replied to the WhatsApp follow-up. Please call and record the outcome.`, href: `/reviews?reviewId=${String(p.reviewId)}`, priority: 'HIGH' } }));
     case 'CLINICAL_SIGNAL_ACTION_REQUIRED': {
       // Coordinators receive only the operational request. Clinical signal kind,
       // summary, evidence and signal identifiers remain clinician-only.
@@ -162,24 +165,78 @@ export async function createNotificationsForEvent(event: NotificationEvent): Pro
   }
 }
 
-export async function listNotifications(input: { organizationId: string; recipientUserId: string; unreadOnly?: boolean; limit?: number }) {
-  const filter = { organizationId: input.organizationId, recipientUserId: input.recipientUserId, ...(input.unreadOnly ? { readAt: null } : {}) };
+export async function createPatientAppNotification(input: {
+  organizationId: string;
+  patientId: string;
+  communicationId: string;
+  eventType: string;
+  title: string;
+  body: string;
+  href: string;
+}): Promise<boolean> {
+  const [identities, legacyAccounts] = await Promise.all([
+    PatientPortalIdentity.find({ organizationId: input.organizationId, patientId: input.patientId, status: 'ACTIVE', phoneVerifiedAt: { $exists: true } }).select('_id').lean(),
+    User.find({ organizationId: input.organizationId, patientId: input.patientId, status: 'ACTIVE', roles: 'PATIENT' }).select('_id').lean(),
+  ]);
+  const recipients = [
+    ...identities.map((identity) => ({ id: String(identity._id), field: 'recipientPatientIdentityId' as const })),
+    ...legacyAccounts.map((account) => ({ id: String(account._id), field: 'recipientUserId' as const })),
+  ];
+  if (!recipients.length) return false;
+
+  for (const recipient of recipients) {
+    const notificationKey = `patient-communication:${input.communicationId}:${recipient.field}:${recipient.id}`;
+    const recipientFields = recipient.field === 'recipientUserId'
+      ? { recipientUserId: recipient.id }
+      : { recipientPatientIdentityId: recipient.id };
+    const notification = await Notification.findOneAndUpdate(
+      { notificationKey },
+      { $setOnInsert: {
+        notificationKey,
+        organizationId: input.organizationId,
+        ...recipientFields,
+        eventType: input.eventType,
+        title: input.title,
+        body: input.body.slice(0, 500),
+        href: input.href,
+        priority: 'MEDIUM',
+        aggregateType: 'PatientCommunication',
+        aggregateId: input.communicationId,
+        payload: { patientId: input.patientId, communicationId: input.communicationId },
+      } },
+      { upsert: true, new: true, setDefaultsOnInsert: true },
+    ).lean();
+    if (notification) emitNotification(recipient.id, notification as unknown as Record<string, unknown>);
+  }
+  return true;
+}
+
+type NotificationRecipient = { recipientUserId: string } | { recipientPatientIdentityId: string };
+function recipientFilter(recipient: NotificationRecipient) {
+  return 'recipientUserId' in recipient ? { recipientUserId: recipient.recipientUserId } : { recipientPatientIdentityId: recipient.recipientPatientIdentityId };
+}
+function recipientRoom(recipient: NotificationRecipient) {
+  return 'recipientUserId' in recipient ? recipient.recipientUserId : recipient.recipientPatientIdentityId;
+}
+
+export async function listNotifications(input: { organizationId: string; unreadOnly?: boolean; limit?: number } & NotificationRecipient) {
+  const filter = { organizationId: input.organizationId, ...recipientFilter(input), ...(input.unreadOnly ? { readAt: null } : {}) };
   const limit = Math.min(Math.max(input.limit ?? 30, 1), 100);
   const [items, unreadCount] = await Promise.all([
     Notification.find(filter).sort({ createdAt: -1 }).limit(limit).lean(),
-    Notification.countDocuments({ organizationId: input.organizationId, recipientUserId: input.recipientUserId, readAt: null }),
+    Notification.countDocuments({ organizationId: input.organizationId, ...recipientFilter(input), readAt: null }),
   ]);
   return { items, unreadCount };
 }
 
-export async function markNotificationRead(input: { organizationId: string; recipientUserId: string; notificationId: string }) {
-  const notification = await Notification.findOneAndUpdate({ _id: input.notificationId, organizationId: input.organizationId, recipientUserId: input.recipientUserId, readAt: null }, { $set: { readAt: new Date() } }, { new: true }).lean();
-  if (notification) emitNotificationRead(input.recipientUserId, String(notification._id));
+export async function markNotificationRead(input: { organizationId: string; notificationId: string } & NotificationRecipient) {
+  const notification = await Notification.findOneAndUpdate({ _id: input.notificationId, organizationId: input.organizationId, ...recipientFilter(input), readAt: null }, { $set: { readAt: new Date() } }, { new: true }).lean();
+  if (notification) emitNotificationRead(recipientRoom(input), String(notification._id));
   return notification;
 }
 
-export async function markAllNotificationsRead(input: { organizationId: string; recipientUserId: string }) {
-  const result = await Notification.updateMany({ organizationId: input.organizationId, recipientUserId: input.recipientUserId, readAt: null }, { $set: { readAt: new Date() } });
-  if (result.modifiedCount > 0) emitAllNotificationsRead(input.recipientUserId);
+export async function markAllNotificationsRead(input: { organizationId: string } & NotificationRecipient) {
+  const result = await Notification.updateMany({ organizationId: input.organizationId, ...recipientFilter(input), readAt: null }, { $set: { readAt: new Date() } });
+  if (result.modifiedCount > 0) emitAllNotificationsRead(recipientRoom(input));
   return result.modifiedCount;
 }

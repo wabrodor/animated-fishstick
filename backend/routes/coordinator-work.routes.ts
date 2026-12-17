@@ -8,14 +8,15 @@ import { env } from '../config.js';
 import { issueAccessToken, requireOrganizationType, requireRoles, type AuthenticatedRequest } from '../auth.js';
 import { enqueueOutboxEvent } from '../outbox.js';
 import { listNotifications, markAllNotificationsRead, markNotificationRead } from '../notifications.js';
-import { scheduleApexCareReferralEscalation, scheduleCarePlanReviewSla, scheduleCareTaskReminder, scheduleCoordinatorCallSla, scheduleHypertensionDraftGeneration, schedulePrescriptionAnalysis, schedulePrescriptionVerification } from '../queues.js';
+import { scheduleApexCareReferralEscalation, scheduleCarePlanReviewSla, scheduleCareTaskReminder, scheduleCoordinatorCallSla, scheduleHypertensionDraftGeneration, schedulePrescriptionAnalysis, schedulePrescriptionVerification, schedulePatientEngagementRefresh } from '../queues.js';
 import { buildHypertensionProgressSummary } from '../ai.js';
+import { runCareCoordinationIntelligence } from '../ai-orchestrator.js';
 import { generateHypertensionVisitAssist } from '../visit-assist.js';
 import { approveHypertensionCarePlanDraft, approveHypertensionCarePlanDraftAsApexCare, generateHypertensionCarePlanDraft } from '../ai-care-plan.js';
 import { type MedicationCandidate } from '../prescription-analysis.js';
 import { approveMedicationClinicalReview, escalateMedicationClinicalReview, openMedicationClinicalReview, rejectMedicationClinicalReview } from '../clinical-review.js';
 import { completePatientReview, getPatientReview } from '../patient-review.js';
-import { createCareTaskReminderCommunication, createPatientReviewReminderCommunication } from '../patient-communication.js';
+import { createCareTaskReminderCommunication, queuePatientCommunications } from '../patient-communication.js';
 import { listCoordinatorEscalations, resolveCoordinatorEscalation } from '../coordinator-escalation.js';
 import { claimClinicalSignalFollowUp, recordClinicalSignalCoordinatorOutcome, releaseClinicalSignalFollowUp } from '../clinical-signal.js';
 import { readPrescriptionImage, savePrescriptionImage } from '../storage.js';
@@ -36,6 +37,27 @@ function serializeCoordinatorTask(task: unknown) {
     : safeTask;
 }
 
+
+
+protectedRouter.get('/patients/:patientId/ai-coordination-summary', requireRoles('CLINIC_ADMIN', 'CLINIC_COORDINATOR'), async (req: Request, res, next) => {
+  try {
+    const auth = authContext(req);
+    const patientId = routeParam(req.params.patientId, 'patientId');
+    const result = await runCareCoordinationIntelligence({
+      organizationId: auth.organizationId,
+      patientId,
+      requestedByUserId: auth.userId,
+      triggerEvent: 'COORDINATOR_REQUESTED_PATIENT_CARE_SUMMARY',
+      idempotencyKey: req.header('x-idempotency-key') ?? `coordination-${patientId}-${Math.floor(Date.now() / 60000)}`,
+    });
+    if (!result) {
+      res.status(404).json({ error: { code: 'PATIENT_NOT_FOUND', message: 'Active hypertension patient not found.' } });
+      return;
+    }
+    res.json({ data: result });
+  } catch (error) { next(error); }
+});
+
 protectedRouter.get('/care-queue', requireRoles('CLINIC_ADMIN', 'CLINIC_COORDINATOR'), async (req: Request, res, next) => {
   try {
     const auth = authContext(req);
@@ -54,7 +76,7 @@ protectedRouter.get('/care-queue', requireRoles('CLINIC_ADMIN', 'CLINIC_COORDINA
       organizationId: auth.organizationId,
       _id: { $in: patientIds },
       status: 'ACTIVE',
-    }).select('_id name medicalRecordNumber enrollmentStatus conditions assignedClinicianId phone whatsapp preferredContactChannel').lean();
+    }).select('_id name medicalRecordNumber enrollmentStatus conditions assignedClinicianId phone whatsapp communicationPreferences').lean();
     const patientById = new Map(patients.map((patient) => [String(patient._id), patient]));
     const coordinatorIds = [...new Set(rawTasks.map((task) => task.assignedCoordinatorUserId).filter(Boolean).map(String))];
     const coordinatorUsers = coordinatorIds.length ? await User.find({ _id: { $in: coordinatorIds }, organizationId: auth.organizationId }).select('_id name').lean() : [];
@@ -86,7 +108,7 @@ protectedRouter.get('/care-queue', requireRoles('CLINIC_ADMIN', 'CLINIC_COORDINA
             condition: patient.conditions?.[0]?.code ?? null,
             phone: patient.phone ?? null,
             whatsapp: patient.whatsapp ?? null,
-            preferredContactChannel: patient.preferredContactChannel ?? 'PHONE',
+            communicationPreferences: patient.communicationPreferences ?? { phoneCalls: false, whatsappMessages: false, appNotifications: false, updatedSource: 'SYSTEM' },
           } : null,
         };
       })
@@ -104,7 +126,7 @@ protectedRouter.get('/care-queue', requireRoles('CLINIC_ADMIN', 'CLINIC_COORDINA
       _id: { $in: reviewPatientIds },
       organizationId: auth.organizationId,
       status: 'ACTIVE',
-    }).select('_id name medicalRecordNumber enrollmentStatus conditions phone whatsapp preferredContactChannel').lean();
+    }).select('_id name medicalRecordNumber enrollmentStatus conditions phone whatsapp communicationPreferences').lean();
     const reviewPatientMap = new Map(reviewPatients.map((patient) => [String(patient._id), patient]));
     const reviews = reviewRows.map((review) => {
       const patient = reviewPatientMap.get(String(review.patientId));
@@ -123,7 +145,7 @@ protectedRouter.get('/care-queue', requireRoles('CLINIC_ADMIN', 'CLINIC_COORDINA
           condition: patient.conditions?.[0]?.code ?? null,
           phone: patient.phone ?? null,
           whatsapp: patient.whatsapp ?? null,
-          preferredContactChannel: patient.preferredContactChannel ?? 'PHONE',
+          communicationPreferences: patient.communicationPreferences ?? { phoneCalls: false, whatsappMessages: false, appNotifications: false, updatedSource: 'SYSTEM' },
         },
       };
     }).filter(Boolean);
@@ -258,9 +280,10 @@ protectedRouter.post('/coordinator/tasks/:taskId/message', requireRoles('CLINIC_
       return;
     }
     const communication = await createCareTaskReminderCommunication({ organizationId: auth.organizationId, taskId });
-    if (!communication) { res.status(409).json({ error: { code: 'PATIENT_COMMUNICATION_NOT_AVAILABLE', message: 'Patient communication consent is not available or no configured contact channel is available.' } }); return; }
+    if (!communication.length) { res.status(409).json({ error: { code: 'PATIENT_COMMUNICATION_NOT_AVAILABLE', message: 'No enabled communication channel is available for this patient.' } }); return; }
+    await queuePatientCommunications(communication);
     await CareTask.updateOne({ _id: task._id, organizationId: auth.organizationId }, { $set: { contactStatus: 'MESSAGE_QUEUED', lastContactedAt: new Date(), lastContactedByUserId: auth.userId } });
-    res.status(202).json({ data: communication.communication, queued: true, idempotent: communication.idempotent });
+    res.status(202).json({ data: communication.map((item) => item.communication), queued: true, idempotent: communication.every((item) => item.idempotent) });
   } catch (error) { next(error); }
 });
 
@@ -308,6 +331,7 @@ protectedRouter.patch('/coordinator/tasks/:taskId', requireRoles('CLINIC_COORDIN
       res.status(404).json({ error: { code: 'COORDINATOR_TASK_NOT_FOUND', message: 'This task is not available for coordinator completion.' } });
       return;
     }
+    await schedulePatientEngagementRefresh({ organizationId: auth.organizationId, patientId: String(task.patientId), event: 'CARE_TASK_UPDATED' });
     res.json({ data: serializeCoordinatorTask(task) });
   } catch (error) { next(error); }
 });

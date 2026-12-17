@@ -1,11 +1,17 @@
 import type { Request } from 'express';
+import mongoose from 'mongoose';
 import { z } from 'zod';
 import { requireOrganizationType, requireRoles } from '../auth.js';
 import { createHypertensionOpdAmendmentDraft } from '../ai-care-plan.js';
 import { enqueueOutboxEvent } from '../outbox.js';
 import { readLabPdf } from '../storage.js';
-import { ApexCareEnrollment, ApexCareExpertOpinion, ClinicalSignal, LabDocument, LabInterpretation, LabResult, OpdVisit, Patient } from '../models.js';
+import { ApexCareEnrollment, ApexCareExpertOpinion, ClinicalSignal, LabDocument, LabInterpretation, LabResult, OpdVisit, Organization, Patient } from '../models.js';
 import { authContext, findAccessiblePatient, findApexCareOrganization, parseOrReply, protectedRouter, routeParam } from './shared.js';
+
+function boundedQueryLimit(value: unknown, fallback = 100) {
+  const parsed = typeof value === 'string' ? Number(value) : Number.NaN;
+  return Number.isFinite(parsed) ? Math.max(1, Math.min(500, Math.floor(parsed))) : fallback;
+}
 
 const requestSchema = z.object({ clinicalSignalId: z.string().regex(/^[a-f\d]{24}$/i) });
 const verdictSchema = z.object({
@@ -60,20 +66,30 @@ protectedRouter.get('/patients/:patientId/expert-opinions', requireRoles('CLINIC
 protectedRouter.get('/apexcare/expert-opinions', requireOrganizationType('APEXCARE'), requireRoles('APEXCARE_COORDINATOR'), async (req: Request, res, next) => {
   try {
     const auth = authContext(req);
-    const cases = await ApexCareExpertOpinion.find({ apexcareOrganizationId: auth.organizationId, status: 'APEXCARE_REVIEW' }).sort({ requestedAt: 1 }).limit(100).lean();
-    const [patients, documents, interpretations, results] = await Promise.all([
-      Patient.find({ _id: { $in: cases.map((item) => item.patientId) }, status: 'ACTIVE' }).select('_id name medicalRecordNumber').lean(),
+    const filter: Record<string, unknown> = { apexcareOrganizationId: auth.organizationId, status: 'APEXCARE_REVIEW' };
+    const limit = boundedQueryLimit(req.query.limit, 100);
+    if (typeof req.query.clinicId === 'string' && req.query.clinicId.trim()) {
+      const clinicId = req.query.clinicId.trim();
+      if (!mongoose.isValidObjectId(clinicId)) { res.status(422).json({ error: { code: 'INVALID_CLINIC_ID', message: 'A valid clinic filter is required.' } }); return; }
+      filter.clinicOrganizationId = new mongoose.Types.ObjectId(clinicId);
+    }
+    const cases = await ApexCareExpertOpinion.find(filter).sort({ requestedAt: 1 }).limit(limit).lean();
+    const [patients, documents, interpretations, results, clinics] = await Promise.all([
+      Patient.find({ $or: cases.map((item) => ({ _id: item.patientId, organizationId: item.clinicOrganizationId })), status: 'ACTIVE' }).select('_id name medicalRecordNumber').lean(),
       LabDocument.find({ _id: { $in: cases.map((item) => item.labDocumentId) }, apexcareOrganizationId: auth.organizationId }).select('_id fileName uploadedAt structuringStatus').lean(),
       LabInterpretation.find({ labDocumentId: { $in: cases.map((item) => item.labDocumentId) }, apexcareOrganizationId: auth.organizationId, clinicianReviewStatus: { $in: ['APPROVED', 'MODIFIED'] } }).sort({ createdAt: -1 }).lean(),
       LabResult.find({ labDocumentId: { $in: cases.map((item) => item.labDocumentId) }, apexcareOrganizationId: auth.organizationId, reviewStatus: { $ne: 'SUPERSEDED' } }).sort({ normalizedTestName: 1 }).lean(),
+      Organization.find({ _id: { $in: cases.map((item) => item.clinicOrganizationId) }, type: 'CLINIC' }).select('name status').lean(),
     ]);
     const patientMap = new Map(patients.map((patient) => [String(patient._id), patient]));
     const documentMap = new Map(documents.map((document) => [String(document._id), document]));
+    const clinicMap = new Map(clinics.map((clinic) => [String(clinic._id), clinic]));
     res.json({ data: cases.flatMap((item) => {
       const patient = patientMap.get(String(item.patientId));
       const document = documentMap.get(String(item.labDocumentId));
       if (!patient || !document) return [];
-      return [{ ...item, patient, document, results: results.filter((result) => String(result.labDocumentId) === String(item.labDocumentId)), interpretation: interpretations.find((row) => String(row.labDocumentId) === String(item.labDocumentId)) }];
+      const clinic = clinicMap.get(String(item.clinicOrganizationId));
+      return [{ ...item, clinic: clinic ? { _id: String(clinic._id), name: clinic.name } : null, patient, document, results: results.filter((result) => String(result.labDocumentId) === String(item.labDocumentId)), interpretation: interpretations.find((row) => String(row.labDocumentId) === String(item.labDocumentId)) }];
     }) });
   } catch (error) { next(error); }
 });

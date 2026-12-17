@@ -1,12 +1,13 @@
 'use client';
+import { patientCommunicationPreferenceSummary } from '@/lib/communication-preferences';
 
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
-import { ArrowUpRight, CheckCircle2, ClipboardList, Clock3, FileText, PhoneCall, RefreshCw } from 'lucide-react';
+import { ArrowUpRight, CheckCircle2, ClipboardList, Clock3, FileText, History, Mail, MessageSquare, PhoneCall, RefreshCw, X } from 'lucide-react';
 import { ApexRoleGate, ApexShell } from '@/components/ApexShell';
 import { Gate } from '@/components/Shell';
-import { apexCareExpertOpinions, apexCoordinatorQueue, fetchApexCareExpertOpinionFile, submitApexCareExpertOpinion, updateCoordinatorCall } from '@/lib/api';
-import type { ApexCareEnrollment, ApexCareExpertOpinion } from '@/types/api';
+import { apexCareExpertOpinions, apexCoordinatorQueue, apexReferrals, fetchApexCareExpertOpinionFile, recordApexCareReferralFollowUp, submitApexCareExpertOpinion, updateCoordinatorCall } from '@/lib/api';
+import type { ApexCareEnrollment, ApexCareExpertOpinion, ApexCareReferral, ApexCareReferralFollowUp } from '@/types/api';
 
 function historyLabel(status?: ApexCareEnrollment['generalHistoryStatus']) {
   switch (status) {
@@ -34,6 +35,16 @@ export default function ApexQueue() {
 
 function QueueContent() {
   const [items, setItems] = useState<ApexCareEnrollment[] | null>(null);
+  const [referrals, setReferrals] = useState<ApexCareReferral[] | null>(null);
+  const [referralError, setReferralError] = useState<string | null>(null);
+  const [selectedReferral, setSelectedReferral] = useState<ApexCareReferral | null>(null);
+  const [followUpChannel, setFollowUpChannel] = useState<ApexCareReferralFollowUp['channel']>('PHONE');
+  const [followUpOutcome, setFollowUpOutcome] = useState<ApexCareReferralFollowUp['outcome']>('CONTACTED');
+  const [followUpNotes, setFollowUpNotes] = useState('');
+  const [savingReferralFollowUp, setSavingReferralFollowUp] = useState(false);
+  const [referralFollowUpMessage, setReferralFollowUpMessage] = useState<string | null>(null);
+  const [clinicId, setClinicId] = useState<string | undefined>();
+  const [clinicResolved, setClinicResolved] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -43,26 +54,76 @@ function QueueContent() {
   const [verdicts, setVerdicts] = useState<Record<string, string>>({});
   const [recommendations, setRecommendations] = useState<Record<string, string>>({});
 
+  useEffect(() => {
+    const value = new URLSearchParams(window.location.search).get('clinicId');
+    setClinicId(value || undefined);
+    setClinicResolved(true);
+  }, []);
+
   const load = useCallback(async (refresh = false) => {
     if (refresh) setRefreshing(true);
     setError(null);
     try {
-      setItems(await apexCoordinatorQueue());
+      setItems(await apexCoordinatorQueue(clinicId, 500));
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Unable to load coordinator queue.');
     } finally {
       setRefreshing(false);
     }
-  }, []);
+  }, [clinicId]);
 
   const loadOpinions = useCallback(async () => {
     setOpinionError(null);
-    try { setExpertOpinions(await apexCareExpertOpinions()); }
+    try { setExpertOpinions(await apexCareExpertOpinions(clinicId, 500)); }
     catch (e) { setOpinionError(e instanceof Error ? e.message : 'Unable to load lab opinions.'); }
-  }, []);
+  }, [clinicId]);
 
-  useEffect(() => { void load(); }, [load]);
-  useEffect(() => { void loadOpinions(); }, [loadOpinions]);
+  const loadReferrals = useCallback(async () => {
+    setReferralError(null);
+    try { setReferrals(await apexReferrals(clinicId, 500)); }
+    catch (e) { setReferralError(e instanceof Error ? e.message : 'Unable to load incoming clinic referrals.'); }
+  }, [clinicId]);
+
+  useEffect(() => { if (clinicResolved) void load(); }, [clinicResolved, load]);
+  useEffect(() => { if (clinicResolved) void loadOpinions(); }, [clinicResolved, loadOpinions]);
+  useEffect(() => { if (clinicResolved) void loadReferrals(); }, [clinicResolved, loadReferrals]);
+
+  function openReferral(item: ApexCareReferral) {
+    setSelectedReferral(item);
+    setFollowUpChannel('PHONE');
+    setFollowUpOutcome('CONTACTED');
+    setFollowUpNotes('');
+    setReferralFollowUpMessage(null);
+    setReferralError(null);
+  }
+
+  async function saveReferralFollowUp() {
+    if (!selectedReferral || !followUpNotes.trim()) {
+      setReferralError('Add a short note before saving the follow-up.');
+      return;
+    }
+    setSavingReferralFollowUp(true);
+    setReferralError(null);
+    try {
+      const saved = await recordApexCareReferralFollowUp(selectedReferral._id, {
+        channel: followUpChannel,
+        outcome: followUpOutcome,
+        notes: followUpNotes.trim(),
+      });
+      setReferrals((current) => current?.map((item) => item._id === selectedReferral._id
+        ? { ...item, followUpHistory: [...(item.followUpHistory || []), saved] }
+        : item) || []);
+      setSelectedReferral((current) => current && current._id === selectedReferral._id
+        ? { ...current, followUpHistory: [...(current.followUpHistory || []), saved] }
+        : current);
+      setFollowUpNotes('');
+      setReferralFollowUpMessage('Follow-up saved to the referral audit history.');
+    } catch (e) {
+      setReferralError(e instanceof Error ? e.message : 'Unable to save the referral follow-up.');
+    } finally {
+      setSavingReferralFollowUp(false);
+    }
+  }
 
   async function contact(id: string, status: 'NO_ANSWER') {
     setBusy(id);
@@ -102,13 +163,71 @@ function QueueContent() {
   const historyPending = (items || []).filter((item) => !item.returnedCarePlanDraft && ['NOT_STARTED', 'IN_PROGRESS'].includes(item.generalHistoryStatus || 'NOT_STARTED')).length;
 
   return (
-    <ApexShell title="Coordinator queue" subtitle="Contact the patient, then record the structured general history to start a clinician-review draft.">
-      <section className="card glass page-enter apex-history-queue-panel apex-expert-opinions">
+    <ApexShell title={clinicId ? 'Clinic work queue' : 'Enrollment & requests'} subtitle={clinicId ? 'Work items from this partner clinic. Return to Clinics to switch clinic or view all clinics.' : 'Global enrollment, returned care-plan and clinician lab-opinion workflows across all partner clinics.'}>
+      {clinicId && <div className="apex-nutrition-context"><Link href="/apex/clinics">← All clinics</Link><span>Clinic-filtered worklist</span></div>}
+      <section id="incoming-referrals" className="card glass page-enter apex-history-queue-panel">
+        <div className="section-head apex-history-queue-head"><div><div className="eyebrow">Clinic intake pipeline</div><h2>New-patient referral monitor</h2><span className="muted">Clinic clinician diagnosis creates this referral. Clinic staff complete enrollment; this panel provides central visibility and escalation status.</span></div><button type="button" className="secondary icon-button" onClick={() => void loadReferrals()} aria-label="Refresh clinic referrals"><RefreshCw size={15}/></button></div>
+        {referralError&&<div className="alert alert-error" role="alert">{referralError}</div>}
+        {referrals===null&&!referralError&&<div className="empty-state compact"><span className="loading-orb"/><b>Loading clinic referrals…</b></div>}
+        {referrals?.map((item)=><article className="apex-history-queue-row" key={item._id}>
+          <div className="apex-history-queue-main"><div className="apex-history-queue-icon"><ClipboardList size={17}/></div><div className="apex-history-queue-copy">
+            <b>{item.patient ? `${item.patient.name.first} ${item.patient.name.last||''}`.trim() : `Patient · ${item.patientId.slice(-6).toUpperCase()}`}</b>
+            <span>{item.clinic?.name||'Partner clinic'} · {item.patient?.medicalRecordNumber||'MRN not recorded'} · {item.condition||'Chronic-care referral'}</span>
+            <small>Referred {item.referredAt?new Date(item.referredAt).toLocaleString():'date not recorded'} · {item.patient?.phone||'Patient phone not recorded'}</small>
+            {!!item.followUpHistory?.length && <small>{item.followUpHistory.length} coordinator follow-up{item.followUpHistory.length===1?'':'s'} recorded · latest {new Date(item.followUpHistory[item.followUpHistory.length-1].createdAt || '').toLocaleString()}</small>}
+          </div></div>
+          <div className="apex-history-queue-actions"><span className={`badge ${item.staffEscalatedAt?'danger':'blue'}`}>{item.staffEscalatedAt?'ESCALATED':item.status||'PENDING_STAFF'}</span>
+            <small>Staff deadline: {item.staffEscalationDueAt?new Date(item.staffEscalationDueAt).toLocaleString():'Not recorded'}</small>
+            <button type="button" className="primary compact-action" onClick={()=>openReferral(item)}>{item.staffEscalatedAt ? 'Contact clinic' : 'View referral'} <ArrowUpRight size={13}/></button>
+          </div>
+        </article>)}
+        {referrals?.length===0&&<div className="empty-state compact"><CheckCircle2 size={20}/><b>No new clinic referrals</b><span>New diagnosis referrals awaiting clinic enrollment will appear here.</span></div>}
+      </section>
+
+      {selectedReferral && <div className="apex-referral-dialog-backdrop" role="presentation">
+        <section className="card glass apex-referral-dialog" role="dialog" aria-modal="true" aria-labelledby="apex-referral-dialog-title">
+          <header className="apex-referral-dialog-header">
+            <div><div className="eyebrow">Clinic referral details</div><h2 id="apex-referral-dialog-title">{selectedReferral.patient ? `${selectedReferral.patient.name.first} ${selectedReferral.patient.name.last || ''}`.trim() : 'Patient referral'}</h2><span className="muted">{selectedReferral.clinic?.name || 'Partner clinic'} · {selectedReferral.condition || 'Chronic-care referral'}</span></div>
+            <button type="button" className="secondary icon-button" onClick={()=>setSelectedReferral(null)} aria-label="Close referral details"><X size={17}/></button>
+          </header>
+          <div className="apex-referral-summary-grid">
+            <div><small>Referral status</small><b>{selectedReferral.staffEscalatedAt ? 'Escalated' : selectedReferral.status || 'Pending staff'}</b></div>
+            <div><small>Referred on</small><b>{selectedReferral.referredAt ? new Date(selectedReferral.referredAt).toLocaleString() : 'Not recorded'}</b></div>
+            <div><small>Staff deadline</small><b>{selectedReferral.staffEscalationDueAt ? new Date(selectedReferral.staffEscalationDueAt).toLocaleString() : 'Not recorded'}</b></div>
+            <div><small>Escalated on</small><b>{selectedReferral.staffEscalatedAt ? new Date(selectedReferral.staffEscalatedAt).toLocaleString() : 'Not escalated'}</b></div>
+            <div><small>Patient MRN</small><b>{selectedReferral.patient?.medicalRecordNumber || 'Not recorded'}</b></div>
+            <div><small>Patient phone</small><b>{selectedReferral.patient?.phone || 'Not recorded'}</b></div>
+          </div>
+          <section className="apex-referral-contact-block">
+            <div><h3>Clinic contact</h3><p className="muted">Contact details come from the referring clinician or clinic admin account.</p></div>
+            {selectedReferral.clinicContacts?.referringClinician && <div className="apex-referral-contact-line"><span><b>{selectedReferral.clinicContacts.referringClinician.name}</b><small>Referring clinician</small></span><a href={`mailto:${selectedReferral.clinicContacts.referringClinician.email}?subject=${encodeURIComponent(`ApexCare referral follow-up · ${selectedReferral.patient?.name.first || 'Patient'}`)}`}><Mail size={14}/> Email clinician</a></div>}
+            {selectedReferral.clinicContacts?.clinicAdmin && <div className="apex-referral-contact-line"><span><b>{selectedReferral.clinicContacts.clinicAdmin.name}</b><small>Clinic administrator</small></span><a href={`mailto:${selectedReferral.clinicContacts.clinicAdmin.email}?subject=${encodeURIComponent(`ApexCare referral follow-up · ${selectedReferral.patient?.name.first || 'Patient'}`)}`}><Mail size={14}/> Email admin</a></div>}
+            {!selectedReferral.clinicContacts?.referringClinician && !selectedReferral.clinicContacts?.clinicAdmin && <p className="apex-referral-no-contact">No active clinic email contact is linked to this referral. You can still record a phone or WhatsApp follow-up completed outside the system.</p>}
+          </section>
+          <section className="apex-referral-followup-form">
+            <div><h3>Record clinic follow-up</h3><p className="muted">Save the actual contact attempt. This creates an audit entry; it does not change the clinic’s enrollment status.</p></div>
+            {referralError && <div className="alert alert-error" role="alert">{referralError}</div>}
+            {referralFollowUpMessage && <div className="apex-history-success" role="status"><CheckCircle2 size={16}/>{referralFollowUpMessage}</div>}
+            <div className="apex-referral-fields">
+              <label><span>Contact method</span><select value={followUpChannel} onChange={(event)=>setFollowUpChannel(event.target.value as ApexCareReferralFollowUp['channel'])} disabled={savingReferralFollowUp}><option value="PHONE">Phone call</option><option value="EMAIL">Email</option><option value="WHATSAPP">WhatsApp</option><option value="OTHER">Other</option></select></label>
+              <label><span>Outcome</span><select value={followUpOutcome} onChange={(event)=>setFollowUpOutcome(event.target.value as ApexCareReferralFollowUp['outcome'])} disabled={savingReferralFollowUp}><option value="CONTACTED">Reached clinic contact</option><option value="NO_RESPONSE">No response</option><option value="LEFT_MESSAGE">Left a message</option><option value="OTHER">Other outcome</option></select></label>
+            </div>
+            <label className="apex-referral-notes-field"><span>Follow-up note <em>Required</em></span><textarea rows={3} maxLength={1500} value={followUpNotes} onChange={(event)=>setFollowUpNotes(event.target.value)} placeholder="Who did you contact? What did they confirm, or what action is pending?" disabled={savingReferralFollowUp}/></label>
+            <div className="apex-referral-form-actions"><span>{followUpNotes.length}/1500 characters</span><button type="button" className="primary" onClick={()=>void saveReferralFollowUp()} disabled={savingReferralFollowUp || !followUpNotes.trim()}>{savingReferralFollowUp ? 'Saving…' : 'Save follow-up'}</button></div>
+          </section>
+          <section className="apex-referral-history">
+            <div className="apex-referral-history-title"><History size={16}/><h3>Follow-up history</h3><span>{selectedReferral.followUpHistory?.length || 0}</span></div>
+            {selectedReferral.followUpHistory?.length ? [...selectedReferral.followUpHistory].sort((a,b)=>new Date(b.createdAt || 0).getTime()-new Date(a.createdAt || 0).getTime()).map((event)=><article className="apex-referral-history-event" key={event._id}><div><b>{event.outcome.replaceAll('_',' ')}</b><span>{event.channel} · {event.createdByName}</span><small>{event.createdAt ? new Date(event.createdAt).toLocaleString() : 'Time not recorded'}</small></div><p>{event.notes}</p></article>) : <div className="empty-state compact"><MessageSquare size={18}/><b>No follow-up recorded</b><span>Contact attempts and updates will appear here.</span></div>}
+          </section>
+        </section>
+      </div>}
+
+      <section id="expert-opinions" className="card glass page-enter apex-history-queue-panel apex-expert-opinions">
         <div className="section-head apex-history-queue-head"><div><div className="eyebrow">Clinical team handoff</div><h2>Lab expert opinions</h2><span className="muted">Review only reports explicitly referred by the assigned clinic clinician. Your verdict returns to that clinician for approval.</span></div><button type="button" className="secondary icon-button" onClick={() => void loadOpinions()} aria-label="Refresh expert opinions"><RefreshCw size={15} /></button></div>
         {opinionError && <div className="alert alert-error" role="alert">{opinionError}</div>}
         {expertOpinions === null && <div className="empty-state"><span className="loading-orb" /><b>Loading lab opinions…</b></div>}
         {expertOpinions?.map((item) => <article className="apex-expert-opinion-card" key={item._id}>
-          <header><div><b>{item.patient ? `${item.patient.name.first || ''} ${item.patient.name.last || ''}`.trim() : 'Patient'}</b><span>{item.patient?.medicalRecordNumber || 'No MRN'} · {item.document?.fileName || 'Lab report'}</span><small>Requested {new Date(item.requestedAt).toLocaleString()}</small></div><button type="button" className="secondary compact-action" disabled={opinionBusy === `file:${item._id}`} onClick={() => void openReport(item._id)}><FileText size={14} /> {opinionBusy === `file:${item._id}` ? 'Opening…' : 'View lab report'}</button></header>
+          <header><div><b>{item.patient ? `${item.patient.name.first || ''} ${item.patient.name.last || ''}`.trim() : 'Patient'}</b><span>{item.patient?.medicalRecordNumber || 'No MRN'} · {item.clinic?.name || 'Partner clinic'} · {item.document?.fileName || 'Lab report'}</span><small>Requested {new Date(item.requestedAt).toLocaleString()}</small></div><button type="button" className="secondary compact-action" disabled={opinionBusy === `file:${item._id}`} onClick={() => void openReport(item._id)}><FileText size={14} /> {opinionBusy === `file:${item._id}` ? 'Opening…' : 'View lab report'}</button></header>
           {!!item.results?.length && <div className="apex-expert-opinion-results">{item.results.map((result) => <div key={result._id}><span>{result.testName}</span><b className={result.abnormalFlag === 'HIGH' || result.abnormalFlag === 'LOW' ? 'abnormal' : ''}>{result.valueText} {result.unit || ''}</b><small>{result.abnormalFlag === 'HIGH' ? 'High' : result.abnormalFlag === 'LOW' ? 'Low' : result.abnormalFlag === 'NORMAL' ? 'In range' : 'Unverified'}{result.referenceRangeText ? ` · Range ${result.referenceRangeText}` : ''}</small></div>)}</div>}
           {item.interpretation && <p className="apex-expert-opinion-summary">Clinician-approved lab summary: {item.interpretation.clinicianApprovedSummary || item.interpretation.clinicianSummary}</p>}
           <label>Team verdict<textarea rows={3} maxLength={3000} value={verdicts[item._id] || ''} onChange={(event) => setVerdicts((current) => ({ ...current, [item._id]: event.target.value }))} placeholder="Summarize the review and relevant context." /></label>
@@ -130,7 +249,7 @@ function QueueContent() {
           return <article className="apex-history-queue-row" key={`returned-${item._id}`}>
             <div className="apex-history-queue-main"><div className="apex-history-queue-icon"><ClipboardList size={17} /></div><div className="apex-history-queue-copy">
               <b>{item.patient ? `${item.patient.name.first} ${item.patient.name.last || ''}`.trim() : 'Patient'}</b>
-              <span>Rejected plan · {draft.plan?.summary || 'Plan summary unavailable'}</span>
+              <span>{item.clinic?.name || 'Partner clinic'} · Rejected plan · {draft.plan?.summary || 'Plan summary unavailable'}</span>
               <span><b>Clinician reason:</b> {draft.rejectionReason || 'No reason recorded.'}</span>
             </div></div>
             {['QUEUED', 'PROCESSING'].includes(item.carePlanGenerationStatus || '')
@@ -159,7 +278,7 @@ function QueueContent() {
                 <div className="apex-history-queue-icon"><PhoneCall size={17} /></div>
                 <div className="apex-history-queue-copy">
                   <b>{item.patient ? `${item.patient.name.first} ${item.patient.name.last || ''}`.trim() : 'Patient'}</b>
-                  <span>{item.patient?.phone || 'Phone not recorded'} · {String(item.patient?.preferredContactChannel || 'PHONE').replaceAll('_', ' ')}</span>
+                  <span>MRN: {item.patient?.medicalRecordNumber || 'Not recorded'} · {item.patient?.phone || 'Phone not recorded'} · {item.clinic?.name || 'Partner clinic'} · {patientCommunicationPreferenceSummary(item.patient?.communicationPreferences)}</span>
                   <span>Call: {String(item.coordinatorCallStatus || 'PENDING').replaceAll('_', ' ')}</span>
                   <span>General history: {historyLabel(historyStatus)}</span>
                   {historyLocked && item.carePlanGenerationStatus && item.carePlanGenerationStatus !== 'NOT_STARTED' && <span>Care-plan draft: {item.carePlanGenerationStatus.replaceAll('_', ' ')}</span>}

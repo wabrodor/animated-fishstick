@@ -24,16 +24,196 @@ import { ApexCareEnrollment, ApexCareGeneralHistory, ApexCareReferral, CarePlan,
 import { APEX_GENERAL_HISTORY_QUESTIONNAIRE_VERSION, APEX_GENERAL_HISTORY_QUESTIONS } from '../apexcare-general-history-questionnaire.js';
 
 import * as Common from './shared.js';
+
+const apexCareReferralFollowUpInputSchema = z.object({
+  channel: z.enum(['PHONE', 'EMAIL', 'WHATSAPP', 'OTHER']),
+  outcome: z.enum([
+    'CONTACTED',
+    'NO_RESPONSE',
+    'LEFT_MESSAGE',
+    'OTHER',
+  ]),
+  notes: z.string().trim().min(1).max(1500),
+});
+
+
+function boundedQueryLimit(value: unknown, fallback = 200) {
+  const parsed = typeof value === 'string' ? Number(value) : Number.NaN;
+  return Number.isFinite(parsed) ? Math.max(1, Math.min(500, Math.floor(parsed))) : fallback;
+}
 const { conditionCodes, objectIdSchema, registerSchema, visitReviewSchema, patientReviewCompletionSchema, coordinatorEscalationResolutionSchema, coordinatorReviewContactSchema, loginSchema, passwordChangeSchema, clinicianPatientSchema, enrolPatientSchema, enrollmentProfileSchema, medicationDraftItemSchema, prescriptionDocumentSchema, medicationSubmitSchema, medicationFinalizeSchema, clinicalReviewDecisionSchema, apexCareClinicalReviewDecisionSchema, coordinatorCallSchema, apexGeneralHistoryAnswerSchema, apexGeneralHistorySaveSchema, medicationDraftCreateSchema, medicationDraftReviewSchema, dietitianAssessmentSchema, diagnosisRecordSchema, staffCreateSchema, staffStatusSchema, vitalRecordSchema, opdVisitSchema, carePlanAdjustmentSchema, taskCompleteSchema, serviceCaseSchema, serviceCaseQuerySchema, deactivatePatientSchema, carePlanSchema, parseOrReply, authContext, findApexCareOrganization, routeParam, findAccessiblePatient, publicRouter, protectedRouter, careTaskPriority, isDuplicateKey, reservePatientSlot, isKnownValidationError } = Common;
+
+
 
 protectedRouter.get('/apexcare/referrals', requireOrganizationType('APEXCARE'), requireRoles('APEXCARE_COORDINATOR'), async (req: Request, res, next) => {
   try {
     const auth = authContext(req);
-    const referrals = await ApexCareReferral.find({ apexcareOrganizationId: auth.organizationId, status: 'PENDING_STAFF' })
-      .sort({ staffEscalatedAt: -1, referredAt: -1 }).limit(200).lean();
-    res.json({ data: referrals });
+    const filter: Record<string, unknown> = { apexcareOrganizationId: auth.organizationId, status: 'PENDING_STAFF' };
+    const limit = boundedQueryLimit(req.query.limit, 200);
+    if (typeof req.query.clinicId === 'string' && req.query.clinicId.trim()) {
+      const clinicId = req.query.clinicId.trim();
+      if (!mongoose.isValidObjectId(clinicId)) { res.status(422).json({ error: { code: 'INVALID_CLINIC_ID', message: 'A valid clinic filter is required.' } }); return; }
+      filter.clinicOrganizationId = new mongoose.Types.ObjectId(clinicId);
+    }
+    const referrals = await ApexCareReferral.find(filter).sort({ staffEscalatedAt: -1, referredAt: -1 }).limit(limit).lean();
+const [clinics, patients] = referrals.length ? await Promise.all([
+  Organization.find({
+    _id: { $in: referrals.map((item) => item.clinicOrganizationId) },
+    type: 'CLINIC',
+  }).select('name status adminUserId').lean(),
+
+  Patient.find({
+    $or: referrals.map((item) => ({
+      _id: item.patientId,
+      organizationId: item.clinicOrganizationId,
+    })),
+    status: 'ACTIVE',
+  }).select('name medicalRecordNumber phone').lean(),
+]) : [[], []];
+
+const clinicById = new Map(
+  clinics.map((clinic) => [String(clinic._id), clinic]),
+);
+
+const patientById = new Map(
+  patients.map((patient) => [String(patient._id), patient]),
+);
+
+const clinicIds = clinics.map((clinic) => clinic._id);
+
+const contactUserIds = [
+  ...referrals.map((item) => item.referredByUserId),
+  ...clinics.map((clinic) => clinic.adminUserId).filter(Boolean),
+];
+
+const contactUsers = contactUserIds.length
+  ? await User.find({
+      _id: { $in: contactUserIds },
+      organizationId: { $in: clinicIds },
+      status: 'ACTIVE',
+    }).select('name email organizationId').lean()
+  : [];
+
+const contactUserById = new Map(
+  contactUsers.map((user) => [String(user._id), user]),
+);
+
+res.json({
+  data: referrals.map((item) => {
+    const clinic = clinicById.get(String(item.clinicOrganizationId));
+
+    const referringClinician = contactUserById.get(
+      String(item.referredByUserId),
+    );
+
+    const clinicAdmin = clinic?.adminUserId
+      ? contactUserById.get(String(clinic.adminUserId))
+      : undefined;
+
+    const toContact = (
+      user: typeof contactUsers[number] | undefined,
+    ) => user
+      ? { name: user.name, email: user.email }
+      : null;
+
+    return {
+      ...item,
+
+      clinic: clinic
+        ? {
+            _id: String(item.clinicOrganizationId),
+            name: clinic.name,
+          }
+        : null,
+
+      patient: patientById.get(String(item.patientId)) || null,
+
+      clinicContacts: {
+        referringClinician: toContact(referringClinician),
+        clinicAdmin: toContact(clinicAdmin),
+      },
+    };
+  }),
+});
   } catch (error) { next(error); }
 });
+
+protectedRouter.post(
+  '/apexcare/referrals/:referralId/follow-ups',
+  requireOrganizationType('APEXCARE'),
+  requireRoles('APEXCARE_COORDINATOR'),
+  async (req: Request, res, next) => {
+    try {
+      const auth = authContext(req);
+
+      const parsed = apexCareReferralFollowUpInputSchema.safeParse(
+        req.body,
+      );
+
+      if (!parsed.success) {
+        res.status(422).json({
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: 'Enter the contact method, outcome and a follow-up note.',
+            details: parsed.error.flatten(),
+          },
+        });
+        return;
+      }
+
+      const referral = await ApexCareReferral.findOne({
+        _id: routeParam(req.params.referralId, 'referralId'),
+        apexcareOrganizationId: auth.organizationId,
+        status: 'PENDING_STAFF',
+      });
+
+      if (!referral) {
+        res.status(404).json({
+          error: {
+            code: 'APEXCARE_REFERRAL_NOT_FOUND',
+            message: 'Pending ApexCare referral not found.',
+          },
+        });
+        return;
+      }
+
+      const actor = await User.findOne({
+        _id: auth.userId,
+        organizationId: auth.organizationId,
+        status: 'ACTIVE',
+      }).select('name').lean();
+
+      if (!actor) {
+        res.status(403).json({
+          error: {
+            code: 'COORDINATOR_NOT_FOUND',
+            message: 'The signed-in coordinator could not be verified.',
+          },
+        });
+        return;
+      }
+
+      referral.followUpHistory.push({
+        ...parsed.data,
+        createdByUserId: new mongoose.Types.ObjectId(auth.userId),
+        createdByName: actor.name,
+      });
+
+      await referral.save();
+
+      const savedFollowUp =
+        referral.followUpHistory[
+          referral.followUpHistory.length - 1
+        ];
+
+      res.status(201).json({
+        data: savedFollowUp.toObject(),
+      });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
 
 protectedRouter.get('/apexcare/referrals/escalated', requireOrganizationType('APEXCARE'), requireRoles('APEXCARE_COORDINATOR'), async (req: Request, res, next) => {
   try {
@@ -63,7 +243,7 @@ protectedRouter.get('/apexcare/coordinator-queue', requireOrganizationType('APEX
     const auth = authContext(req);
     // Call outcome and history completion are independent workstreams. A CONTACTED
     // patient remains here until the coordinator submits the general history.
-    const enrollments = await ApexCareEnrollment.find({
+    const enrollmentFilter: Record<string, unknown> = {
       apexcareOrganizationId: auth.organizationId,
       status: 'ACTIVE',
       $or: [
@@ -74,19 +254,29 @@ protectedRouter.get('/apexcare/coordinator-queue', requireOrganizationType('APEX
         { generalHistoryStatus: { $exists: false } },
         { returnedCarePlanDraftId: { $exists: true, $ne: null } },
       ],
-    }).sort({ coordinatorCallDueAt: 1, createdAt: 1 }).limit(200).lean();
-    const [patients, returnedDrafts] = await Promise.all([
+    };
+    if (typeof req.query.clinicId === 'string' && req.query.clinicId.trim()) {
+      const clinicId = req.query.clinicId.trim();
+      if (!mongoose.isValidObjectId(clinicId)) { res.status(422).json({ error: { code: 'INVALID_CLINIC_ID', message: 'A valid clinic filter is required.' } }); return; }
+      enrollmentFilter.clinicOrganizationId = new mongoose.Types.ObjectId(clinicId);
+    }
+    const limit = boundedQueryLimit(req.query.limit, 200);
+    const enrollments = await ApexCareEnrollment.find(enrollmentFilter).sort({ coordinatorCallDueAt: 1, createdAt: 1 }).limit(limit).lean();
+    const [patients, returnedDrafts, clinics] = await Promise.all([
       Patient.find({ $or: enrollments.map((item) => ({ _id: item.patientId, organizationId: item.clinicOrganizationId })), status: 'ACTIVE' })
-        .select('name phone preferredContactChannel preferredLanguage medicalRecordNumber').lean(),
+        .select('name phone preferredLanguage medicalRecordNumber').lean(),
       CarePlanDraft.find({ _id: { $in: enrollments.map((item) => item.returnedCarePlanDraftId).filter(Boolean) }, status: 'REJECTED' }).lean(),
+      Organization.find({ _id: { $in: enrollments.map((item) => item.clinicOrganizationId) }, type: 'CLINIC' }).select('name status').lean(),
     ]);
     const patientById = new Map(patients.map((patient) => [String(patient._id), patient]));
+    const clinicById = new Map(clinics.map((clinic) => [String(clinic._id), clinic]));
     const returnedDraftById = new Map(returnedDrafts.map((draft) => [String(draft._id), draft]));
     res.json({ data: enrollments.flatMap((enrollment) => {
       const patient = patientById.get(String(enrollment.patientId));
       if (!patient) return [];
       return [{
       ...enrollment,
+      clinic: clinicById.get(String(enrollment.clinicOrganizationId)) ? { _id: String(enrollment.clinicOrganizationId), name: clinicById.get(String(enrollment.clinicOrganizationId))!.name } : null,
       patient,
       generalHistoryStatus: ['PENDING_REVIEW', 'COMPLETED', 'DECLINED'].includes(String(enrollment.generalHistoryStatus))
         ? 'RECORDED'

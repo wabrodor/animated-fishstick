@@ -8,7 +8,7 @@ import { env } from '../config.js';
 import { issueAccessToken, requireOrganizationType, requireRoles, type AuthenticatedRequest } from '../auth.js';
 import { enqueueOutboxEvent } from '../outbox.js';
 import { listNotifications, markAllNotificationsRead, markNotificationRead } from '../notifications.js';
-import { scheduleApexCareReferralEscalation, scheduleCarePlanReviewSla, scheduleCareTaskReminder, scheduleCoordinatorCallSla, scheduleHypertensionDraftGeneration, schedulePrescriptionAnalysis, schedulePrescriptionVerification, scheduleLabDocumentExtraction, scheduleLabResultStructuring, scheduleLabInterpretation, scheduleOpdTriageAcknowledgementSla } from '../queues.js';
+import { scheduleApexCareReferralEscalation, scheduleCarePlanReviewSla, scheduleCareTaskReminder, scheduleCoordinatorCallSla, scheduleHypertensionDraftGeneration, schedulePrescriptionAnalysis, schedulePrescriptionVerification, scheduleLabDocumentExtraction, scheduleLabResultStructuring, scheduleLabInterpretation, scheduleOpdTriageAcknowledgementSla, schedulePatientEngagementRefresh } from '../queues.js';
 import { buildHypertensionProgressSummary } from '../ai.js';
 import { getOpdProtocol, isOpdProtocolApproved } from '../opd-protocols.js';
 import { generateHypertensionVisitAssist } from '../visit-assist.js';
@@ -21,9 +21,11 @@ import { listCoordinatorEscalations, resolveCoordinatorEscalation } from '../coo
 import { ensureLabClinicalSignals, listClinicalSignals, reviewClinicalSignal } from '../clinical-signal.js';
 import { deletePrescriptionImage, readLabPdf, readPrescriptionImage, savePrescriptionImage } from '../storage.js';
 import { createLabDocument } from '../lab-document.js';
-import { ApexCareEnrollment, ApexCareGeneralHistory, ApexCareReferral, Appointment, CarePlan, CarePlanDraft, CarePlanMilestone, CareTask, PatientCommunication, Diagnosis, DietitianAssessment, Organization, Patient, PatientClinicRelationship, PrescriptionDocument, MedicationDraft, MedicationRecord, MedicationHistory, ClinicalReviewCase, ClinicalReviewEvent, LabResult, LabOrder, ProgramConsent, Subscription, User, VitalRecord, OpdVisit, OpdTriageEvent, ServiceCase, VisitReview, PatientReview, LabDocument, LabInterpretation, type Role } from '../models.js';
+import { ApexCareEnrollment, ApexCareGeneralHistory, ApexCareReferral, Appointment, CarePlan, CarePlanDraft, CarePlanMilestone, CareTask, PatientCommunication, Diagnosis, DietitianAssessment, Organization, Patient, PatientClinicRelationship, PrescriptionDocument, MedicationDraft, MedicationRecord, MedicationHistory, ClinicalReviewCase, ClinicalReviewEvent, LabResult, LabOrder, ProgramConsent, Subscription, User, WhatsAppOptOut, VitalRecord, OpdVisit, OpdTriageEvent, ServiceCase, VisitReview, PatientReview, LabDocument, LabInterpretation, type Role } from '../models.js';
 import { evaluateHypertensionOpdTriage } from '../hypertension-opd-triage.js';
 import { APEX_GENERAL_HISTORY_QUESTIONNAIRE_VERSION, APEX_GENERAL_HISTORY_QUESTIONS } from '../apexcare-general-history-questionnaire.js';
+import { normalizeE164 } from '../whatsapp-cloud-api.js';
+import { randomUUID } from 'node:crypto';
 
 import * as Common from './shared.js';
 const { conditionCodes, objectIdSchema, registerSchema, visitReviewSchema, patientReviewCompletionSchema, coordinatorEscalationResolutionSchema, coordinatorReviewContactSchema, loginSchema, passwordChangeSchema, clinicianPatientSchema, enrolPatientSchema, enrollmentProfileSchema, medicationDraftItemSchema, prescriptionDocumentSchema, medicationSubmitSchema, medicationFinalizeSchema, clinicalReviewDecisionSchema, apexCareClinicalReviewDecisionSchema, coordinatorCallSchema, apexGeneralHistoryAnswerSchema, apexGeneralHistorySaveSchema, medicationDraftCreateSchema, medicationDraftReviewSchema, dietitianAssessmentSchema, diagnosisRecordSchema, staffCreateSchema, staffStatusSchema, vitalRecordSchema, opdVisitSchema, opdTriageIntakeSchema, opdVisitCompletionSchema, opdTriageAcknowledgeSchema, opdTriageOverrideSchema, opdRoutingConfigSchema, carePlanAdjustmentSchema, taskCompleteSchema, serviceCaseSchema, serviceCaseQuerySchema, deactivatePatientSchema, carePlanSchema, hypertensionDraftPlanSchema, parseOrReply, authContext, findApexCareOrganization, routeParam, findAccessiblePatient, publicRouter, protectedRouter, careTaskPriority, isDuplicateKey, reservePatientSlot, isKnownValidationError } = Common;
@@ -134,14 +136,10 @@ protectedRouter.post('/patients', requireRoles('CLINICIAN'), async (req: Request
     if (!clinician) { res.status(403).json({ error: { code: 'CLINICIAN_REQUIRED', message: 'An active clinician account is required.' } }); return; }
     const patient = await Patient.create({
       organizationId: auth.organizationId,
-      medicalRecordNumber: input.medicalRecordNumber ?? `AC-${Date.now()}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`,
+      medicalRecordNumber: `APX-${randomUUID().replaceAll('-', '').slice(0, 10).toUpperCase()}`, 
       name: input.name,
       ageAtRegistration: input.ageAtRegistration,
       sexAtBirth: input.sexAtBirth,
-      phone: input.phone,
-      whatsapp: input.whatsapp,
-      preferredLanguage: input.preferredLanguage,
-      preferredContactChannel: input.preferredContactChannel,
       assignedClinicianId,
       conditions: [{ code: input.diagnosis.condition, status: 'CONFIRMED', diagnosedAt: input.diagnosis.diagnosedAt ?? new Date() }],
       enrollmentStatus: 'NOT_ENROLLED',
@@ -249,9 +247,27 @@ protectedRouter.patch('/patients/:patientId/enrollment-profile', requireRoles('C
       { _id: routeParam(req.params.patientId, 'patientId'), organizationId: auth.organizationId, status: 'ACTIVE', enrollmentStatus: 'NOT_ENROLLED' },
       { $set: input },
       { new: true, runValidators: true },
-    ).select('name dateOfBirth sexAtBirth phone whatsapp preferredLanguage preferredContactChannel enrollmentStatus').lean();
+    ).select('name dateOfBirth sexAtBirth phone whatsapp preferredLanguage communicationPreferences whatsappConsent enrollmentStatus').lean();
     if (!patient) { res.status(404).json({ error: { code: 'PATIENT_NOT_FOUND', message: 'Patient not found or already enrolled.' } }); return; }
     res.json({ data: patient });
+  } catch (error) { next(error); }
+});
+
+protectedRouter.patch('/patients/:patientId/whatsapp-consent', requireRoles('CLINIC_COORDINATOR'), async (req: Request, res, next) => {
+  try {
+    const auth = authContext(req);
+    const patientId = routeParam(req.params.patientId, 'patientId');
+    const parsed = z.object({ consentGiven: z.literal(true), source: z.enum(['VERBAL', 'WRITTEN', 'DIGITAL']) }).safeParse(req.body);
+    if (!parsed.success) { res.status(422).json({ error: { code: 'WHATSAPP_CONSENT_REQUIRED', message: 'Record an explicit patient WhatsApp consent method.' } }); return; }
+    const patient = await Patient.findOne({ _id: patientId, organizationId: auth.organizationId, status: 'ACTIVE' }).select('whatsapp').lean();
+    if (!patient?.whatsapp) { res.status(422).json({ error: { code: 'WHATSAPP_NUMBER_REQUIRED', message: 'Add a WhatsApp number before recording WhatsApp consent.' } }); return; }
+    const normalizedPhone = normalizeE164(patient.whatsapp);
+    if (!normalizedPhone) { res.status(422).json({ error: { code: 'WHATSAPP_NUMBER_INVALID', message: 'Store the patient WhatsApp number in E.164 format.' } }); return; }
+    if (await WhatsAppOptOut.exists({ phone: normalizedPhone })) { res.status(409).json({ error: { code: 'WHATSAPP_NUMBER_OPTED_OUT', message: 'This number has sent a WhatsApp opt-out request. The clinic cannot re-enable messages for it here.' } }); return; }
+    await Patient.updateOne({ _id: patientId, organizationId: auth.organizationId, status: 'ACTIVE' }, { $set: { whatsappConsent: { status: 'GRANTED', recordedAt: new Date(), recordedByUserId: auth.userId, source: parsed.data.source, purpose: 'CARE_REMINDERS' } } });
+    const dueReviews = await PatientReview.find({ organizationId: auth.organizationId, patientId, status: { $in: ['OPEN', 'IN_PROGRESS'] }, contactStatus: 'NOT_CONTACTED', dueAt: { $lte: new Date() } }).select('_id dueAt').lean();
+    for (const review of dueReviews) await enqueueOutboxEvent({ organizationId: auth.organizationId, eventKey: `patient-review-whatsapp-due:${review._id}:consent:${Date.now()}`, eventType: 'PATIENT_REVIEW_WHATSAPP_DUE', aggregateType: 'PatientReview', aggregateId: String(review._id), payload: { organizationId: auth.organizationId, patientId, reviewId: String(review._id), dueAt: review.dueAt.toISOString() } });
+    res.json({ data: { patientId, whatsappConsentStatus: 'GRANTED' } });
   } catch (error) { next(error); }
 });
 
@@ -400,6 +416,9 @@ protectedRouter.post('/patients/:patientId/enrol', requireRoles('CLINIC_COORDINA
     if (!patient) { res.status(409).json({ error: { code: 'PATIENT_ALREADY_ENROLLED', message: 'Patient is already enrolled or no longer active.' } }); return; }
     if (!patient.phone) { res.status(422).json({ error: { code: 'PATIENT_PHONE_REQUIRED', message: 'Staff must capture a patient phone number before ApexCare enrolment.' } }); return; }
     if (!patient.dateOfBirth) { res.status(422).json({ error: { code: 'PATIENT_DOB_REQUIRED', message: 'Clinic staff must record the patient’s date of birth before ApexCare enrolment.' } }); return; }
+    const whatsappConsentPhone = normalizeE164(patient.whatsapp || patient.phone);
+    const whatsappGloballyOptedOut = whatsappConsentPhone ? Boolean(await WhatsAppOptOut.exists({ phone: whatsappConsentPhone })) : false;
+    const whatsappConsentStatus = input.whatsappConsentGiven && !whatsappGloballyOptedOut ? 'GRANTED' : input.whatsappConsentGiven && whatsappGloballyOptedOut ? 'OPTED_OUT' : 'DECLINED';
     const prescription = await PrescriptionDocument.findOne({ clinicOrganizationId: auth.organizationId, patientId, source: 'IMAGE', storageKey: { $exists: true, $ne: '' } }).sort({ createdAt: -1 }).lean();
     if (!prescription) { res.status(422).json({ error: { code: 'PRESCRIPTION_REQUIRED', message: 'A prescription image must be captured before ApexCare enrolment.' } }); return; }
     const vitalRecord = await VitalRecord.findOne({ organizationId: auth.organizationId, patientId }).sort({ recordedAt: -1 }).lean();
@@ -411,7 +430,7 @@ protectedRouter.post('/patients/:patientId/enrol', requireRoles('CLINIC_COORDINA
     const enrolledAt = new Date();
     const patientUpdated = await Patient.findOneAndUpdate(
       { _id: patientId, organizationId: auth.organizationId, status: 'ACTIVE', enrollmentStatus: 'NOT_ENROLLED' },
-      { $set: { enrollmentStatus: 'ENROLLED', enrolledByUserId: auth.userId, programmeConsent: { acceptedAt: enrolledAt, acceptedByUserId: auth.userId, communicationConsent: input.communicationConsent } } },
+      { $set: { enrollmentStatus: 'ENROLLED', enrolledByUserId: auth.userId, programmeConsent: { acceptedAt: enrolledAt, acceptedByUserId: auth.userId, communicationConsent: input.communicationConsent }, communicationPreferences: { phoneCalls: false, whatsappMessages: whatsappConsentStatus === 'GRANTED', appNotifications: false, updatedAt: enrolledAt, updatedByUserId: auth.userId, updatedSource: 'SYSTEM' }, whatsappConsent: { status: whatsappConsentStatus, recordedAt: enrolledAt, recordedByUserId: auth.userId, source: input.consentMethod, purpose: 'CARE_REMINDERS' } } },
       { new: true },
     ).lean();
     if (!patientUpdated) {
@@ -452,11 +471,11 @@ protectedRouter.post('/patients/:patientId/enrol', requireRoles('CLINIC_COORDINA
         });
       } catch (error) { console.error('ApexCare enrollment notifications could not be created.', error); }
     } catch (error) {
-      await Patient.updateOne({ _id: patientUpdated._id, organizationId: auth.organizationId }, { $set: { enrollmentStatus: 'NOT_ENROLLED', enrolledByUserId: null, programmeConsent: null } });
+      await Patient.updateOne({ _id: patientUpdated._id, organizationId: auth.organizationId }, { $set: { enrollmentStatus: 'NOT_ENROLLED', enrolledByUserId: null, programmeConsent: null }, $unset: { communicationPreferences: 1, whatsappConsent: 1 } });
       await Subscription.updateOne({ _id: subscription._id, activePatientCount: { $gt: 0 } }, { $inc: { activePatientCount: -1 } });
       throw error;
     }
-    res.status(202).json({ data: { patientId, enrollmentStatus: 'ENROLLED', coordinatorCallDueAt: new Date(enrolledAt.getTime() + 24 * 60 * 60 * 1000), prescriptionDocumentId: String(prescription._id) } });
+    res.status(202).json({ data: { patientId, enrollmentStatus: 'ENROLLED', whatsappConsentStatus, coordinatorCallDueAt: new Date(enrolledAt.getTime() + 24 * 60 * 60 * 1000), prescriptionDocumentId: String(prescription._id) } });
   } catch (error) { next(error); }
 });
 
@@ -598,16 +617,21 @@ protectedRouter.post('/patients/:patientId/vitals', requireRoles('CLINIC_ADMIN',
     const patient = await findAccessiblePatient(routeParam(req.params.patientId, 'patientId'), auth.organizationId, auth.roles, auth.userId);
     if (!patient) { res.status(404).json({ error: { code: 'PATIENT_NOT_FOUND', message: 'Patient not found.' } }); return; }
     const record = await VitalRecord.create({ ...input, organizationId: auth.organizationId, patientId: routeParam(req.params.patientId, 'patientId'), recordedByUserId: auth.userId });
+    await schedulePatientEngagementRefresh({ organizationId: auth.organizationId, patientId: String(record.patientId), event: 'VITALS_RECORDED' });
     res.status(201).json({ data: record });
   } catch (error) { next(error); }
 });
 
-protectedRouter.get('/patients/:patientId/vitals', requireRoles('CLINIC_ADMIN', 'CLINICIAN', 'CLINIC_COORDINATOR'), async (req: Request, res, next) => {
+protectedRouter.get('/patients/:patientId/vitals', requireRoles('CLINIC_ADMIN', 'CLINICIAN', 'CLINIC_COORDINATOR', 'PATIENT'), async (req: Request, res, next) => {
   try {
     const auth = authContext(req);
-    const patient = await findAccessiblePatient(routeParam(req.params.patientId, 'patientId'), auth.organizationId, auth.roles, auth.userId);
+    const patientId = routeParam(req.params.patientId, 'patientId');
+    if (auth.principalType === 'PATIENT' && auth.patientId !== patientId) { res.status(403).json({ error: { code: 'PATIENT_SCOPE_FORBIDDEN', message: 'Patients can only view their own records.' } }); return; }
+    const patient = auth.principalType === 'PATIENT'
+      ? await Patient.findOne({ _id: patientId, organizationId: auth.organizationId, status: 'ACTIVE' }).select('_id').lean()
+      : await findAccessiblePatient(patientId, auth.organizationId, auth.roles, auth.userId);
     if (!patient) { res.status(404).json({ error: { code: 'PATIENT_NOT_FOUND', message: 'Patient not found.' } }); return; }
-    const records = await VitalRecord.find({ patientId: routeParam(req.params.patientId, 'patientId'), organizationId: auth.organizationId }).sort({ recordedAt: -1 }).limit(100).lean();
+    const records = await VitalRecord.find({ patientId, organizationId: auth.organizationId }).sort({ recordedAt: -1 }).limit(100).lean();
     res.json({ data: records });
   } catch (error) { next(error); }
 });
@@ -731,6 +755,9 @@ protectedRouter.post('/patients/:patientId/opd-visits', requireRoles('CLINICIAN'
         const completedAt = new Date();
         await Appointment.updateOne({ _id: linkedAppointment._id, organizationId: auth.organizationId }, { $set: { status: 'COMPLETED', statusUpdatedByUserId: auth.userId, statusUpdatedAt: completedAt } });
         if (linkedAppointment.careTaskId) await CareTask.updateOne({ _id: linkedAppointment.careTaskId, status: 'PENDING' }, { $set: { status: 'COMPLETED', completedAt, completedByUserId: auth.userId } });
+      }
+      if (visit.vitalsRecordId || input.vitals || input.triageIntake) {
+        await schedulePatientEngagementRefresh({ organizationId: auth.organizationId, patientId, event: 'VITALS_RECORDED' });
       }
       if (linkedPatientReview) {
         const updatedReview = await PatientReview.updateOne(
@@ -1043,13 +1070,16 @@ protectedRouter.post(
 
 protectedRouter.get(
   '/patients/:patientId/lab-documents/:documentId/file',
-  requireRoles('CLINIC_ADMIN', 'CLINIC_COORDINATOR', 'CLINICIAN'),
+  requireRoles('CLINIC_ADMIN', 'CLINIC_COORDINATOR', 'CLINICIAN', 'PATIENT'),
   async (req: Request, res, next) => {
     try {
       const auth = authContext(req);
       const patientId = routeParam(req.params.patientId, 'patientId');
       const documentId = routeParam(req.params.documentId, 'documentId');
-      const patient = await findAccessiblePatient(patientId, auth.organizationId, auth.roles, auth.userId);
+      if (auth.principalType === 'PATIENT' && auth.patientId !== patientId) { res.status(403).json({ error: { code: 'PATIENT_SCOPE_FORBIDDEN', message: 'Patients can only view their own reports.' } }); return; }
+      const patient = auth.principalType === 'PATIENT'
+        ? await Patient.findOne({ _id: patientId, organizationId: auth.organizationId, status: 'ACTIVE' }).select('_id').lean()
+        : await findAccessiblePatient(patientId, auth.organizationId, auth.roles, auth.userId);
       if (!patient) { res.status(404).json({ error: { code: 'PATIENT_NOT_FOUND', message: 'Patient not found.' } }); return; }
       const document = await LabDocument.findOne({ _id: documentId, patientId, clinicOrganizationId: auth.organizationId })
         .select('storageKey storageProvider fileName mimeType')
@@ -1069,17 +1099,22 @@ protectedRouter.get(
 
 protectedRouter.get(
   '/patients/:patientId/lab-documents',
-  requireRoles('CLINIC_ADMIN', 'CLINIC_COORDINATOR', 'CLINICIAN'),
+  requireRoles('CLINIC_ADMIN', 'CLINIC_COORDINATOR', 'CLINICIAN', 'PATIENT'),
   async (req: Request, res, next) => {
     try {
       const auth = authContext(req);
       const patientId = routeParam(req.params.patientId, 'patientId');
-      const patient = await findAccessiblePatient(patientId, auth.organizationId, auth.roles, auth.userId);
+      if (auth.principalType === 'PATIENT' && auth.patientId !== patientId) { res.status(403).json({ error: { code: 'PATIENT_SCOPE_FORBIDDEN', message: 'Patients can only view their own records.' } }); return; }
+      const patient = auth.principalType === 'PATIENT'
+        ? await Patient.findOne({ _id: patientId, organizationId: auth.organizationId, status: 'ACTIVE' }).select('_id').lean()
+        : await findAccessiblePatient(patientId, auth.organizationId, auth.roles, auth.userId);
       if (!patient) { res.status(404).json({ error: { code: 'PATIENT_NOT_FOUND', message: 'Patient not found.' } }); return; }
       const documents = await LabDocument.find({ clinicOrganizationId: auth.organizationId, patientId })
-        .select('_id source status fileName mimeType sizeBytes sha256 uploadedAt extractionStatus extractionVersion extractionWarningCode ocrEngine ocrEngineVersion ocrProcessedAt ocrWarningCode structuringStatus structuringError structuringVersion structuredAt structuredResultCount interpretationStatus processingVersion processingStage processingAttempts safeLastErrorCode createdAt')
+        .select('_id source status fileName mimeType sizeBytes sha256 uploadedAt extractionStatus extractionVersion extractionWarningCode ocrEngine ocrEngineVersion ocrProcessedAt ocrWarningCode structuringStatus structuringError structuringVersion structuredAt structuredResultCount interpretationStatus interpretationError processingVersion processingStage processingAttempts safeLastErrorCode createdAt')
         .sort({ createdAt: -1 }).limit(100).lean();
-      res.json({ data: documents });
+      if (auth.principalType === 'PATIENT') {
+        res.json({ data: documents.map((document) => ({ _id: document._id, fileName: document.fileName, mimeType: document.mimeType, uploadedAt: document.uploadedAt, createdAt: document.createdAt, status: document.status, extractionStatus: document.extractionStatus, interpretationStatus: document.interpretationStatus })) });
+      } else res.json({ data: documents });
     } catch (error) { next(error); }
   },
 );
@@ -1129,35 +1164,41 @@ protectedRouter.post(
 
 protectedRouter.get(
   '/patients/:patientId/lab-documents/:documentId/results',
-  requireRoles('CLINICIAN'),
+  requireRoles('CLINICIAN', 'PATIENT'),
   async (req: Request, res, next) => {
     try {
       const auth = authContext(req);
       const patientId = routeParam(req.params.patientId, 'patientId');
       const documentId = routeParam(req.params.documentId, 'documentId');
-      const patient = await findAccessiblePatient(patientId, auth.organizationId, auth.roles, auth.userId);
+      if (auth.principalType === 'PATIENT' && auth.patientId !== patientId) { res.status(403).json({ error: { code: 'PATIENT_SCOPE_FORBIDDEN', message: 'Patients can only view their own reports.' } }); return; }
+      const patient = auth.principalType === 'PATIENT'
+        ? await Patient.findOne({ _id: patientId, organizationId: auth.organizationId, status: 'ACTIVE' }).select('_id').lean()
+        : await findAccessiblePatient(patientId, auth.organizationId, auth.roles, auth.userId);
       if (!patient) { res.status(404).json({ error: { code: 'PATIENT_NOT_FOUND', message: 'Patient not found.' } }); return; }
       const document = await LabDocument.findOne({ _id: documentId, clinicOrganizationId: auth.organizationId, patientId }).select('_id structuringStatus structuringError').lean();
       if (!document) { res.status(404).json({ error: { code: 'LAB_DOCUMENT_NOT_FOUND', message: 'Lab document not found.' } }); return; }
-      const results = await LabResult.find({ organizationId: auth.organizationId, patientId, labDocumentId: documentId, reviewStatus: { $ne: 'SUPERSEDED' } }).sort({ normalizedTestName: 1, createdAt: 1 }).lean();
-      res.json({ data: { document, results } });
+      const results = await LabResult.find({ organizationId: auth.organizationId, patientId, labDocumentId: documentId, reviewStatus: auth.principalType === 'PATIENT' ? 'VERIFIED' : { $ne: 'SUPERSEDED' } }).sort({ normalizedTestName: 1, createdAt: 1 }).lean();
+      res.json({ data: { document: auth.principalType === 'PATIENT' ? { _id: document._id, structuringStatus: document.structuringStatus } : document, results } });
     } catch (error) { next(error); }
   },
 );
 
 protectedRouter.get(
   '/patients/:patientId/lab-documents/:documentId/interpretation',
-  requireRoles('CLINICIAN'),
+  requireRoles('CLINICIAN', 'PATIENT'),
   async (req: Request, res, next) => {
     try {
       const auth = authContext(req);
       const patientId = routeParam(req.params.patientId, 'patientId');
       const documentId = routeParam(req.params.documentId, 'documentId');
-      const patient = await findAccessiblePatient(patientId, auth.organizationId, auth.roles, auth.userId);
+      if (auth.principalType === 'PATIENT' && auth.patientId !== patientId) { res.status(403).json({ error: { code: 'PATIENT_SCOPE_FORBIDDEN', message: 'Patients can only view their own reports.' } }); return; }
+      const patient = auth.principalType === 'PATIENT'
+        ? await Patient.findOne({ _id: patientId, organizationId: auth.organizationId, status: 'ACTIVE' }).select('_id').lean()
+        : await findAccessiblePatient(patientId, auth.organizationId, auth.roles, auth.userId);
       if (!patient) { res.status(404).json({ error: { code: 'PATIENT_NOT_FOUND', message: 'Patient not found.' } }); return; }
-      const interpretation = await LabInterpretation.findOne({ organizationId: auth.organizationId, patientId, labDocumentId: documentId }).sort({ createdAt: -1 }).lean();
-      if (!interpretation) { res.status(404).json({ error: { code: 'LAB_INTERPRETATION_NOT_FOUND', message: 'Lab interpretation is not available yet.' } }); return; }
-      res.json({ data: interpretation });
+      const interpretation = await LabInterpretation.findOne({ organizationId: auth.organizationId, patientId, labDocumentId: documentId, ...(auth.principalType === 'PATIENT' ? { clinicianReviewStatus: { $in: ['APPROVED', 'MODIFIED'] }, patientApprovedSummary: { $exists: true, $ne: '' } } : {}) }).sort({ createdAt: -1 }).lean();
+      if (!interpretation) { res.status(404).json({ error: { code: 'LAB_INTERPRETATION_NOT_FOUND', message: 'A clinician-approved patient explanation is not available yet.' } }); return; }
+      res.json({ data: auth.principalType === 'PATIENT' ? { patientApprovedSummary: interpretation.patientApprovedSummary, clinicianReviewStatus: interpretation.clinicianReviewStatus, createdAt: interpretation.createdAt } : interpretation });
     } catch (error) { next(error); }
   },
 );
@@ -1173,16 +1214,58 @@ protectedRouter.patch(
       const patient = await Patient.findOne({ _id: patientId, organizationId: auth.organizationId, status: 'ACTIVE' }).select('assignedClinicianId').lean();
       if (!patient) { res.status(404).json({ error: { code: 'PATIENT_NOT_FOUND', message: 'Patient not found.' } }); return; }
       if (String(patient.assignedClinicianId) !== auth.userId) { res.status(403).json({ error: { code: 'PATIENT_NOT_ASSIGNED', message: 'Only the assigned clinician can review this interpretation.' } }); return; }
-      const input = z.object({ decision: z.enum(['APPROVED', 'MODIFIED', 'REJECTED']), clinicianApprovedSummary: z.string().trim().max(8000).optional() }).safeParse(req.body);
+      const input = z.object({
+        decision: z.enum(['APPROVED', 'MODIFIED', 'REJECTED']),
+        clinicianApprovedSummary: z.string().trim().min(1).max(8000).optional(),
+        patientApprovedSummary: z.string().trim().min(1).max(8000).optional(),
+      }).safeParse(req.body);
       if (!input.success) { res.status(422).json({ error: { code: 'INVALID_INTERPRETATION_REVIEW', message: 'Invalid interpretation review.' } }); return; }
+      if (input.data.decision === 'MODIFIED' && (!input.data.clinicianApprovedSummary || !input.data.patientApprovedSummary)) {
+        res.status(422).json({ error: { code: 'MODIFIED_SUMMARIES_REQUIRED', message: 'Provide both the clinician summary and patient-friendly summary when modifying an interpretation.' } });
+        return;
+      }
+
+      // Load the AI draft so an ordinary approval can publish the reviewed
+      // patient-friendly summary even when the clinician did not edit it.
+      const pendingInterpretation = await LabInterpretation.findOne({
+        organizationId: auth.organizationId,
+        patientId,
+        labDocumentId: documentId,
+        clinicianReviewStatus: 'PENDING',
+      }).lean();
+      if (!pendingInterpretation) {
+        res.status(409).json({ error: { code: 'INTERPRETATION_ALREADY_REVIEWED', message: 'The interpretation has already been reviewed or does not exist.' } });
+        return;
+      }
+
+      const reviewUpdate = input.data.decision === 'REJECTED'
+        ? {
+            $set: {
+              clinicianReviewStatus: input.data.decision,
+              clinicianReviewedByUserId: auth.userId,
+              clinicianReviewedAt: new Date(),
+            },
+            // A rejected interpretation must never appear in the patient portal.
+            $unset: { clinicianApprovedSummary: 1, patientApprovedSummary: 1 },
+          }
+        : {
+            $set: {
+              clinicianReviewStatus: input.data.decision,
+              clinicianReviewedByUserId: auth.userId,
+              clinicianReviewedAt: new Date(),
+              clinicianApprovedSummary: input.data.clinicianApprovedSummary ?? pendingInterpretation.clinicianSummary,
+              patientApprovedSummary: input.data.patientApprovedSummary ?? pendingInterpretation.patientSummary,
+            },
+          };
       const interpretation = await LabInterpretation.findOneAndUpdate(
-        { organizationId: auth.organizationId, patientId, labDocumentId: documentId, clinicianReviewStatus: 'PENDING' },
-        { $set: { clinicianReviewStatus: input.data.decision, clinicianReviewedByUserId: auth.userId, clinicianReviewedAt: new Date(), clinicianApprovedSummary: input.data.clinicianApprovedSummary } },
+        { _id: pendingInterpretation._id, organizationId: auth.organizationId, patientId, labDocumentId: documentId, clinicianReviewStatus: 'PENDING' },
+        reviewUpdate,
         { new: true },
       ).lean();
       if (!interpretation) { res.status(409).json({ error: { code: 'INTERPRETATION_ALREADY_REVIEWED', message: 'The interpretation has already been reviewed or does not exist.' } }); return; }
       if (interpretation.clinicianReviewStatus === 'APPROVED' || interpretation.clinicianReviewStatus === 'MODIFIED') {
         await ensureLabClinicalSignals({ organizationId: auth.organizationId, patientId, interpretationId: String(interpretation._id) });
+        await schedulePatientEngagementRefresh({ organizationId: auth.organizationId, patientId, event: 'LAB_RESULT_APPROVED' });
       }
       await LabOrder.updateMany(
         { organizationId: auth.organizationId, patientId, labDocumentId: documentId, status: 'RESULT_RECEIVED' },
@@ -1198,7 +1281,8 @@ protectedRouter.get('/notifications', async (req: Request, res: Response, next: 
     const auth = authContext(req);
     const unreadOnly = req.query.unreadOnly === 'true';
     const limit = typeof req.query.limit === 'string' ? Number(req.query.limit) : 30;
-    const result = await listNotifications({ organizationId: auth.organizationId, recipientUserId: auth.userId, unreadOnly, limit });
+    const recipient = auth.principalType === 'PATIENT' && auth.patientIdentityId ? { recipientPatientIdentityId: auth.patientIdentityId } : { recipientUserId: auth.userId };
+    const result = await listNotifications({ organizationId: auth.organizationId, ...recipient, unreadOnly, limit });
     res.json({ data: result });
   } catch (error) { next(error); }
 });
@@ -1206,7 +1290,8 @@ protectedRouter.get('/notifications', async (req: Request, res: Response, next: 
 protectedRouter.patch('/notifications/:notificationId/read', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const auth = authContext(req);
-    const notification = await markNotificationRead({ organizationId: auth.organizationId, recipientUserId: auth.userId, notificationId: routeParam(req.params.notificationId, 'notificationId') });
+    const recipient = auth.principalType === 'PATIENT' && auth.patientIdentityId ? { recipientPatientIdentityId: auth.patientIdentityId } : { recipientUserId: auth.userId };
+    const notification = await markNotificationRead({ organizationId: auth.organizationId, ...recipient, notificationId: routeParam(req.params.notificationId, 'notificationId') });
     if (!notification) { res.status(404).json({ error: { code: 'NOTIFICATION_NOT_FOUND', message: 'Notification not found or already read.' } }); return; }
     res.json({ data: notification });
   } catch (error) { next(error); }
@@ -1215,7 +1300,8 @@ protectedRouter.patch('/notifications/:notificationId/read', async (req: Request
 protectedRouter.patch('/notifications/read-all', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const auth = authContext(req);
-    const modified = await markAllNotificationsRead({ organizationId: auth.organizationId, recipientUserId: auth.userId });
+    const recipient = auth.principalType === 'PATIENT' && auth.patientIdentityId ? { recipientPatientIdentityId: auth.patientIdentityId } : { recipientUserId: auth.userId };
+    const modified = await markAllNotificationsRead({ organizationId: auth.organizationId, ...recipient });
     res.json({ data: { modified } });
   } catch (error) { next(error); }
 });

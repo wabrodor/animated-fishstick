@@ -64,7 +64,7 @@ Prescription/medication AI exceptions are handled through a dedicated `ClinicalR
 1. AI discrepancy or terminal AI failure opens a case for the assigned clinic clinician.
 2. Clinic clinician has 24 hours to approve, reject, or escalate to ApexCare.
 3. BullMQ escalates an unresolved case to `APEXCARE_REVIEW` after the SLA expires.
-4. ApexCare doctor must claim the case before acting.
+4. ApexCare coordinator must claim the case before acting.
 5. ApexCare approval is protocol-safe verification of the medication draft only; it cannot change the clinic prescription.
 6. Medication finalization remains blocked until the clinical-review case is resolved.
 7. Every transition is recorded in immutable `ClinicalReviewEvent` records.

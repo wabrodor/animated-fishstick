@@ -20,6 +20,17 @@ export type PatientReviewResult = {
   idempotent: boolean;
 };
 
+async function ensureReviewWhatsAppDueEvent(input: { organizationId: string; patientId: string; reviewId: string; dueAt: Date }) {
+  await enqueueOutboxEvent({
+    organizationId: input.organizationId,
+    eventKey: `patient-review-whatsapp-due:${input.reviewId}`,
+    eventType: 'PATIENT_REVIEW_WHATSAPP_DUE',
+    aggregateType: 'PatientReview',
+    aggregateId: input.reviewId,
+    payload: { organizationId: input.organizationId, patientId: input.patientId, reviewId: input.reviewId, dueAt: input.dueAt.toISOString() },
+  });
+}
+
 export async function ensurePatientReviewForMilestone(input: {
   organizationId: string;
   patientId: string;
@@ -56,7 +67,10 @@ export async function ensurePatientReviewForMilestone(input: {
     organizationId: input.organizationId,
     reviewKey,
   }).lean();
-  if (existing) return { review: existing as unknown as Record<string, unknown>, idempotent: true };
+  if (existing) {
+    await ensureReviewWhatsAppDueEvent({ organizationId: input.organizationId, patientId: input.patientId, reviewId: String(existing._id), dueAt: existing.dueAt });
+    return { review: existing as unknown as Record<string, unknown>, idempotent: true };
+  }
 
   try {
     const review = await PatientReview.create({
@@ -87,6 +101,8 @@ export async function ensurePatientReviewForMilestone(input: {
         dueAt: milestone.dueAt.toISOString(),
       },
     });
+
+    await ensureReviewWhatsAppDueEvent({ organizationId: input.organizationId, patientId: input.patientId, reviewId: String(review._id), dueAt: milestone.dueAt });
 
     return { review: review.toObject() as unknown as Record<string, unknown>, idempotent: false };
   } catch (error) {

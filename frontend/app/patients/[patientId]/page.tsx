@@ -1,6 +1,7 @@
 "use client";
 
 import { CoordinatorEnrollment } from "@/components/CordinatorEnrollment";
+import { PatientAppActivationCard } from "@/components/PatientAppActivationCard";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
@@ -62,10 +63,6 @@ import {
   overrideOpdTriage,
   completeOpdVisit,
   coordinatorReviews,
-  sendCoordinatorReviewMessage,
-  updateCoordinatorReviewContact,
-  recordCoordinatorReviewWhatsappReply,
-  markCoordinatorReviewWhatsappSent,
   patientById,
   patientCases,
   createPatientServiceCase,
@@ -109,7 +106,9 @@ import type {
 } from "@/types/api";
 
 import { ClinicalProgressSummary } from '@/components/ClinicalProgressSummary';
+import { AppointmentDateTimePicker, isValidFutureAppointment } from '@/components/AppointmentDateTimePicker';
 import { APEX_GENERAL_HISTORY_SECTIONS } from '@/lib/apex-general-history';
+import { patientCommunicationPreferenceSummary, sexAtBirthLabel } from '@/lib/communication-preferences';
 
 function labStructuringMessage(errorCode?: string) {
   if (errorCode?.includes('INVALID_JSON') || errorCode?.includes('EMPTY_RESPONSE')) {
@@ -275,13 +274,10 @@ export default function PatientPage() {
   const [appointmentType, setAppointmentType] = useState<Appointment['type']>('FOLLOW_UP');
   const [appointmentReason, setAppointmentReason] = useState('');
   const [appointmentRescheduleNote, setAppointmentRescheduleNote] = useState('');
+  const [rescheduleAppointmentId, setRescheduleAppointmentId] = useState<string | null>(null);
+  const [rescheduleStartsAt, setRescheduleStartsAt] = useState('');
   const [appointmentBusy, setAppointmentBusy] = useState(false);
   const [appointmentFeedback, setAppointmentFeedback] = useState<{ text: string; error: boolean } | null>(null);
-  const [whatsappReplyBusy, setWhatsappReplyBusy] = useState(false);
-  const [reviewContactBusy, setReviewContactBusy] = useState(false);
-  const [reviewMessageBusy, setReviewMessageBusy] = useState(false);
-  const [reviewMessagePrepared, setReviewMessagePrepared] = useState(false);
-  const [reviewWhatsAppUrl, setReviewWhatsAppUrl] = useState('');
   const [reviewClock, setReviewClock] = useState(Date.now());
   const [signals, setSignals] = useState<ClinicalSignal[]>([]);
   const [expertOpinions, setExpertOpinions] = useState<import('@/types/api').ApexCareExpertOpinion[]>([]);
@@ -338,6 +334,7 @@ export default function PatientPage() {
     string,
     unknown
   > | null>(null);
+  const [clinicalSummaryLoading, setClinicalSummaryLoading] = useState(true);
 
   // ==========================================================
   // PAGE STATE
@@ -483,10 +480,16 @@ export default function PatientPage() {
     // --------------------------------------------------------
 
     if (clinician) {
-      const [summaryResult] = await Promise.allSettled([progressSummary(patientId)]);
-
-      if (summaryResult.status === "fulfilled") {
-        setClinicalSummary(summaryResult.value);
+      setClinicalSummaryLoading(true);
+      try {
+        const [summaryResult] = await Promise.allSettled([progressSummary(patientId)]);
+        if (summaryResult.status === "fulfilled") {
+          setClinicalSummary(summaryResult.value);
+        } else {
+          setClinicalSummary(null);
+        }
+      } finally {
+        setClinicalSummaryLoading(false);
       }
     }
 
@@ -685,8 +688,8 @@ export default function PatientPage() {
         return;
       }
     }
-    if (!appointmentStart) {
-      setAppointmentFeedback({ text: 'Choose an appointment date and time.', error: true });
+    if (!isValidFutureAppointment(appointmentStart)) {
+      setAppointmentFeedback({ text: 'Choose an appointment date and time in the future.', error: true });
       return;
     }
     setAppointmentBusy(true);
@@ -708,62 +711,6 @@ export default function PatientPage() {
     } catch (error) {
       setAppointmentFeedback({ text: error instanceof Error ? error.message : 'Unable to book the appointment.', error: true });
     } finally { setAppointmentBusy(false); }
-  }
-
-  async function recordReviewContactedByPhone() {
-    if (!opdPatientReview || reviewContactBusy) return;
-    setReviewContactBusy(true); setAppointmentFeedback(null);
-    try {
-      const updated = await updateCoordinatorReviewContact(opdPatientReview._id, 'CONTACTED');
-      setOpdPatientReview({ ...opdPatientReview, ...updated, contactStatus: 'CONTACTED', whatsappReplyDeadlineAt: undefined });
-      setAppointmentFeedback({ text: 'Phone contact confirmed. Book the appointment before starting clinic intake.', error: false });
-    } catch (error) { setAppointmentFeedback({ text: error instanceof Error ? error.message : 'Unable to record the call outcome.', error: true }); }
-    finally { setReviewContactBusy(false); }
-  }
-
-  async function queueReviewWhatsappMessage() {
-    if (!opdPatientReview || reviewMessageBusy) return;
-    if (!opdPatientReview.patient.whatsapp) {
-      setAppointmentFeedback({ text: 'A WhatsApp number is not recorded. Call the patient or update their WhatsApp contact details first.', error: true });
-      return;
-    }
-    setReviewMessageBusy(true); setAppointmentFeedback(null);
-    try {
-      const prepared = await sendCoordinatorReviewMessage(opdPatientReview._id);
-      const messageText = typeof prepared.message === 'string' ? prepared.message : '';
-      const phoneNumber = opdPatientReview.patient.whatsapp.replace(/\D/g, '');
-      setReviewWhatsAppUrl(messageText && phoneNumber ? `https://wa.me/${phoneNumber}?text=${encodeURIComponent(messageText)}` : '');
-      setReviewMessagePrepared(true);
-      setAppointmentFeedback({ text: messageText && phoneNumber ? 'Message prepared. Open WhatsApp, send it to the patient, then confirm here to start the 24-hour reply window.' : 'Message prepared, but a usable WhatsApp number is missing. Call the patient or update their contact details.', error: !messageText || !phoneNumber });
-    } catch (error) { setAppointmentFeedback({ text: error instanceof Error ? error.message : 'Unable to queue the patient message.', error: true }); }
-    finally { setReviewMessageBusy(false); }
-  }
-
-  async function confirmReviewWhatsappSent() {
-    if (!opdPatientReview || !reviewMessagePrepared) return;
-    setReviewMessageBusy(true); setAppointmentFeedback(null);
-    try {
-      const updated = await markCoordinatorReviewWhatsappSent(opdPatientReview._id);
-      setOpdPatientReview({ ...opdPatientReview, ...updated, contactStatus: 'MESSAGE_QUEUED', whatsappReplyDeadlineAt: updated.whatsappReplyDeadlineAt || new Date(Date.now() + 24 * 60 * 60_000).toISOString() });
-      setReviewMessagePrepared(false);
-      setReviewWhatsAppUrl('');
-      setAppointmentFeedback({ text: 'Message marked as sent. Allow 24 hours for the patient to reply with an appointment date and time; call if there is no reply.', error: false });
-    } catch (error) { setAppointmentFeedback({ text: error instanceof Error ? error.message : 'Unable to record that the WhatsApp message was sent.', error: true }); }
-    finally { setReviewMessageBusy(false); }
-  }
-
-  async function recordWhatsappAppointmentReply() {
-    if (!opdPatientReview || !appointmentStart || whatsappReplyBusy) {
-      if (!appointmentStart) setAppointmentFeedback({ text: 'Enter the date and time the patient sent in WhatsApp.', error: true });
-      return;
-    }
-    setWhatsappReplyBusy(true); setAppointmentFeedback(null);
-    try {
-      const updated = await recordCoordinatorReviewWhatsappReply(opdPatientReview._id, new Date(appointmentStart).toISOString());
-      setOpdPatientReview({ ...opdPatientReview, ...updated, whatsappReplyReceivedAt: updated.whatsappReplyReceivedAt || new Date().toISOString(), whatsappReplyAppointmentAt: updated.whatsappReplyAppointmentAt || new Date(appointmentStart).toISOString() });
-      setAppointmentFeedback({ text: 'WhatsApp reply recorded. Book the same appointment date and time the patient confirmed.', error: false });
-    } catch (error) { setAppointmentFeedback({ text: error instanceof Error ? error.message : 'Unable to record the WhatsApp reply.', error: true }); }
-    finally { setWhatsappReplyBusy(false); }
   }
 
   function startReviewIntake() {
@@ -795,15 +742,17 @@ export default function PatientPage() {
     setSection('opd');
   }
 
-  async function handleAppointmentChange(appointmentId: string, input: { startsAt?: string; status?: 'CANCELLED' | 'NO_SHOW'; rescheduleNote?: string }) {
+  async function handleAppointmentChange(appointmentId: string, input: { startsAt?: string; status?: 'CANCELLED' | 'NO_SHOW'; rescheduleNote?: string }): Promise<boolean> {
     setAppointmentBusy(true);
     setAppointmentFeedback(null);
     try {
       const updated = await updatePatientAppointment(patientId, appointmentId, input);
       setAppointments((current) => current.map((appointment) => appointment._id === appointmentId ? updated : appointment).sort((a, b) => new Date(b.startsAt).getTime() - new Date(a.startsAt).getTime()));
       setAppointmentFeedback({ text: input.startsAt ? 'Appointment rescheduled.' : 'Appointment updated.', error: false });
+      return true;
     } catch (error) {
       setAppointmentFeedback({ text: error instanceof Error ? error.message : 'Unable to update the appointment.', error: true });
+      return false;
     } finally { setAppointmentBusy(false); }
   }
 
@@ -1128,6 +1077,7 @@ async function handleEnrollmentCompleted() {
                         {patient.medicalRecordNumber || "No MRN"}
                         {" · "}
                         Hypertension · Awaiting enrolment
+                        <br />Sex at birth: {sexAtBirthLabel(patient.sexAtBirth)}
                       </p>
                     </div>
                   </div>
@@ -1165,6 +1115,8 @@ async function handleEnrollmentCompleted() {
                         {" · "}
                         Care-plan preparation is in progress
                       </p>
+                      <p className="muted">Sex at birth: {sexAtBirthLabel(patient.sexAtBirth)}</p>
+                      <p className="muted">Routine contact preferences: {patientCommunicationPreferenceSummary(patient.communicationPreferences)}</p>
                     </div>
                   </div>
 
@@ -1173,6 +1125,7 @@ async function handleEnrollmentCompleted() {
                   </div>
                 </section>
 
+                {(readRole().coordinator || readRole().admin) && <PatientAppActivationCard patientId={patient._id} />}
                 <section className="card glass" style={{ marginTop: 14 }}>
                   <div className="handoff-next">
                     <div className="handoff-next-icon">
@@ -1216,6 +1169,8 @@ async function handleEnrollmentCompleted() {
                     {" · "}
                     {patient.phone || "No phone"}
                   </p>
+                  <p className="muted">Sex at birth: {sexAtBirthLabel(patient.sexAtBirth)}</p>
+                  <p className="muted">Routine contact preferences: {patientCommunicationPreferenceSummary(patient.communicationPreferences)}</p>
                 </div>
               </div>
 
@@ -1229,6 +1184,8 @@ async function handleEnrollmentCompleted() {
                 )}
               </div>
             </section>
+
+            {(readRole().coordinator || readRole().admin) && <PatientAppActivationCard patientId={patient._id} />}
 
             {emergencyBloodPressure && latestBP && (
               <section className="clinic-bp-emergency" role="alert" aria-live="assertive">
@@ -1385,7 +1342,7 @@ async function handleEnrollmentCompleted() {
                 {/* MAIN COLUMN */}
 
                 <div className="patient360-main">
-                  {clinician && clinicalSummary && (
+                  {clinician && (clinicalSummaryLoading || clinicalSummary) && (
                     <section className="card glass">
                       {/* <div className="section-head">
                         <div>
@@ -1398,8 +1355,9 @@ async function handleEnrollmentCompleted() {
                       </div> */}
 
                       <ClinicalProgressSummary
-  summary={clinicalSummary}
-/>
+                        summary={clinicalSummary ?? {}}
+                        loading={clinicalSummaryLoading}
+                      />
                     </section>
                   )}
 
@@ -1762,10 +1720,10 @@ async function handleEnrollmentCompleted() {
                   {!opdPatientReview && (clinician || coordinator || admin) ? <>
                   <div className="section-head"><div><div className="eyebrow">Clinic schedule</div><h2>Book an appointment</h2><p className="muted">Care-plan follow-ups are scheduled automatically. Clinicians and coordinators can book a visit or adjust a slot.</p></div></div>
                   <div className="patient-appointment-form">
-                    <label><span>Date and time</span><input type="datetime-local" min={new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16)} step={1800} value={appointmentStart} onChange={(event) => setAppointmentStart(event.target.value)} /></label>
+                    <AppointmentDateTimePicker id="patient-book-appointment" value={appointmentStart} onChange={setAppointmentStart} label="Appointment date and time" hint="Choose a future date and clinic time. The clinic will confirm the booking." />
                     <label><span>Visit type</span><select value={appointmentType} onChange={(event) => setAppointmentType(event.target.value as Appointment['type'])}><option value="FOLLOW_UP">Follow-up</option><option value="LAB_REVIEW">Lab review</option><option value="GENERAL">General visit</option></select></label>
                     <label className="patient-appointment-reason"><span>Reason <small>Optional</small></span><input maxLength={300} value={appointmentReason} onChange={(event) => setAppointmentReason(event.target.value)} placeholder="What should the clinician review?" /></label>
-                    <button className="primary" type="button" disabled={appointmentBusy || !appointmentStart} onClick={() => void handleBookAppointment()}>{appointmentBusy ? 'Saving…' : 'Book appointment'}</button>
+                    <button className="primary" type="button" disabled={appointmentBusy || !isValidFutureAppointment(appointmentStart)} onClick={() => void handleBookAppointment()}>{appointmentBusy ? 'Saving…' : 'Book appointment'}</button>
                   </div>
                   </> : !opdPatientReview ? <><div className="eyebrow">Clinic schedule</div><h2>Appointments</h2><p className="muted">Appointments follow the care plan. Ask the clinic coordinator to change a booking.</p></> : null}
                   {!opdPatientReview && appointmentFeedback && <p className={appointmentFeedback.error ? 'alert alert-error' : 'muted'} role={appointmentFeedback.error ? 'alert' : 'status'} aria-live="polite">{appointmentFeedback.text}</p>}
@@ -1775,10 +1733,21 @@ async function handleEnrollmentCompleted() {
                     const hasEnded = new Date(appointment.endsAt).getTime() <= Date.now();
                     return <article className="patient-appointment-card" key={appointment._id}>
                       <div className="section-head"><div><b>{appointment.type?.replaceAll('_', ' ') || 'FOLLOW UP'}</b><span>{new Date(appointment.startsAt).toLocaleString()} · {clinicianName}</span>{appointment.reason && <small>{appointment.reason}</small>}{appointment.source === 'CARE_PLAN' && <small>Scheduled from care plan</small>}</div><Badge s={appointment.status} /></div>
+                      {(coordinator || admin) && appointment.status === 'REQUESTED' && <div className="patient-appointment-actions">
+                        <button className="primary" type="button" disabled={appointmentBusy} onClick={() => void handleAppointmentChange(appointment._id, { status: 'SCHEDULED' })}>{appointmentBusy ? 'Saving…' : 'Confirm requested slot'}</button>
+                        <button className="secondary" type="button" disabled={appointmentBusy} onClick={() => void handleAppointmentChange(appointment._id, { status: 'CANCELLED' })}>Decline request</button>
+                      </div>}
                       {(coordinator || clinician) && ['SCHEDULED', 'NEEDS_RESCHEDULE'].includes(appointment.status) && <div className="patient-appointment-actions">
                         <button className="secondary" type="button" onClick={() => openAppointmentInOpd(appointment)}>Record this visit in OPD</button>
                         <button className="secondary" type="button" disabled={appointmentBusy} onClick={() => void handleAppointmentChange(appointment._id, { status: 'CANCELLED' })}>Cancel</button>
-                        {appointmentStart && <><label className="patient-reschedule-note"><span>Reschedule note</span><input aria-label="Rescheduling note" maxLength={500} value={appointmentRescheduleNote} onChange={(event) => setAppointmentRescheduleNote(event.target.value)} placeholder="Reason for moving this slot" /></label><button className="secondary" type="button" disabled={appointmentBusy || !appointmentRescheduleNote.trim()} onClick={() => void handleAppointmentChange(appointment._id, { startsAt: new Date(appointmentStart).toISOString(), rescheduleNote: appointmentRescheduleNote.trim() })}>Move to selected time</button></>}
+                        {rescheduleAppointmentId === appointment._id ? <div className="patient-appointment-reschedule">
+                          <AppointmentDateTimePicker id={`reschedule-${appointment._id}`} label="New appointment date and time" value={rescheduleStartsAt} onChange={setRescheduleStartsAt} hint="Choose a new future time for this appointment." />
+                          <label className="patient-reschedule-note"><span>Rescheduling note</span><input aria-label="Rescheduling note" maxLength={500} value={appointmentRescheduleNote} onChange={(event) => setAppointmentRescheduleNote(event.target.value)} placeholder="Reason for moving this slot" /></label>
+                          <div className="patient-appointment-actions">
+                            <button className="primary" type="button" disabled={appointmentBusy || !isValidFutureAppointment(rescheduleStartsAt) || !appointmentRescheduleNote.trim()} onClick={() => { void handleAppointmentChange(appointment._id, { startsAt: new Date(rescheduleStartsAt).toISOString(), rescheduleNote: appointmentRescheduleNote.trim() }).then((saved) => { if (saved) { setRescheduleAppointmentId(null); setRescheduleStartsAt(''); setAppointmentRescheduleNote(''); } }); }}>Confirm new time</button>
+                            <button className="secondary" type="button" onClick={() => { setRescheduleAppointmentId(null); setRescheduleStartsAt(''); setAppointmentRescheduleNote(''); }}>Keep current time</button>
+                          </div>
+                        </div> : <button className="secondary" type="button" disabled={appointmentBusy} onClick={() => { setRescheduleAppointmentId(appointment._id); setRescheduleStartsAt(asLocalDateTime(appointment.startsAt)); setAppointmentRescheduleNote(''); }}>Reschedule</button>}
                         {hasEnded && <button className="secondary" type="button" disabled={appointmentBusy} onClick={() => void handleAppointmentChange(appointment._id, { status: 'NO_SHOW' })}>Mark no-show</button>}
                       </div>}
                     </article>;

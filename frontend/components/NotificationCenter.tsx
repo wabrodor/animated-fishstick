@@ -17,11 +17,15 @@ export function NotificationCenter() {
   const [unreadCount, setUnreadCount] = React.useState(0);
   const [open, setOpen] = React.useState(false);
   const socketRef = React.useRef<Socket | null>(null);
+  const seenNotificationIds = React.useRef<Set<string>>(new Set());
+  const unreadNotificationIds = React.useRef<Set<string>>(new Set());
 
   const refresh = React.useCallback(async () => {
     try {
       const result = await notifications(false, 30);
       setItems(result.items);
+      seenNotificationIds.current = new Set(result.items.map((item) => item._id));
+      unreadNotificationIds.current = new Set(result.items.filter((item) => !item.readAt).map((item) => item._id));
       setUnreadCount(result.unreadCount);
     } catch {
       // Notification UI must not block the clinical workspace when the API is unavailable.
@@ -59,15 +63,21 @@ export function NotificationCenter() {
     socket.on('connect_error', onAuthError);
     window.addEventListener('apexcare:token-refreshed', onTokenRefreshed);
     socket.on('notification:new', (notification: AppNotification) => {
+      const alreadySeen = seenNotificationIds.current.has(notification._id);
+      seenNotificationIds.current.add(notification._id);
       setItems((current) => [notification, ...current.filter((item) => item._id !== notification._id)].slice(0, 30));
-      if (!notification.readAt) setUnreadCount((count) => count + 1);
+      if (!alreadySeen && !notification.readAt) {
+        unreadNotificationIds.current.add(notification._id);
+        setUnreadCount((count) => count + 1);
+      }
     });
     socket.on('notification:read', ({ notificationId }: { notificationId: string }) => {
-      setItems((current) => current.map((item) => item._id === notificationId ? { ...item, readAt: new Date().toISOString() } : item));
-      setUnreadCount((count) => Math.max(0, count - 1));
+      if (unreadNotificationIds.current.delete(notificationId)) setUnreadCount((count) => Math.max(0, count - 1));
+      setItems((current) => current.map((item) => item._id === notificationId ? { ...item, readAt: item.readAt ?? new Date().toISOString() } : item));
     });
     socket.on('notification:all-read', () => {
       setItems((current) => current.map((item) => ({ ...item, readAt: item.readAt ?? new Date().toISOString() })));
+      unreadNotificationIds.current.clear();
       setUnreadCount(0);
     });
     return () => { disposed = true; window.removeEventListener('apexcare:token-refreshed', onTokenRefreshed); socket.disconnect(); socketRef.current = null; };
@@ -76,8 +86,8 @@ export function NotificationCenter() {
   async function read(notification: AppNotification) {
     if (!notification.readAt) {
       try { await markNotificationRead(notification._id); } catch { return; }
+      if (unreadNotificationIds.current.delete(notification._id)) setUnreadCount((count) => Math.max(0, count - 1));
       setItems((current) => current.map((item) => item._id === notification._id ? { ...item, readAt: new Date().toISOString() } : item));
-      setUnreadCount((count) => Math.max(0, count - 1));
     }
     setOpen(false);
   }
@@ -85,6 +95,7 @@ export function NotificationCenter() {
   async function readAll() {
     try { await markAllNotificationsRead(); } catch { return; }
     setItems((current) => current.map((item) => ({ ...item, readAt: item.readAt ?? new Date().toISOString() })));
+    unreadNotificationIds.current.clear();
     setUnreadCount(0);
   }
 

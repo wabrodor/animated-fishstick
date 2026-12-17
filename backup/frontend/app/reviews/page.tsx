@@ -5,8 +5,9 @@ import { useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { ArrowRight, CalendarDays, Check, CheckCircle2, ChevronLeft, ClipboardCheck, FlaskConical, HeartPulse, LoaderCircle, MessageSquareText, Phone, RefreshCw, ShieldCheck, Stethoscope, UserRoundX } from 'lucide-react';
 import { Gate, RoleGate, Shell } from '@/components/Shell';
-import { bookPatientAppointment, completeCoordinatorReview, coordinatorReviews, markCoordinatorReviewWhatsappSent, recordCoordinatorReviewWhatsappReply, saveCoordinatorReviewIntake, sendCoordinatorReviewMessage, updateCoordinatorReviewContact, uploadLabDocument, visitAssist } from '@/lib/api';
+import { bookPatientAppointment, completeCoordinatorReview, coordinatorReviews, coordinatorReviewWhatsAppMessages, recordCoordinatorReviewWhatsappReply, recordPatientWhatsAppConsent, saveCoordinatorReviewIntake, updateCoordinatorReviewContact, uploadLabDocument, visitAssist } from '@/lib/api';
 import type { CoordinatorReview, VisitAssist } from '@/types/api';
+import { AppointmentDateTimePicker, isValidFutureAppointment } from '@/components/AppointmentDateTimePicker';
 
 function formatDate(value: string) { return new Date(value).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }); }
 function toLocalDateTime(value?: string) { if (!value) return ''; const date = new Date(new Date(value).getTime() - new Date().getTimezoneOffset() * 60_000); return date.toISOString().slice(0, 16); }
@@ -34,10 +35,13 @@ function ReviewsPage() {
   const [systolic, setSystolic] = useState(''); const [diastolic, setDiastolic] = useState(''); const [pulse, setPulse] = useState(''); const [weight, setWeight] = useState('');
   const [appointmentStartsAt, setAppointmentStartsAt] = useState(''); const [whatsappReplyStartsAt, setWhatsappReplyStartsAt] = useState('');
   const [savingIntake, setSavingIntake] = useState(false);
-  const [bookingAppointment, setBookingAppointment] = useState(false); const [sendingMessage, setSendingMessage] = useState(false); const [uploadingLab, setUploadingLab] = useState(false);
+  const [bookingAppointment, setBookingAppointment] = useState(false); const [uploadingLab, setUploadingLab] = useState(false);
   const [savingReview, setSavingReview] = useState(false); const [contacting, setContacting] = useState(false); const [refreshing, setRefreshing] = useState(false);
+  const [whatsappConsentConfirmed, setWhatsappConsentConfirmed] = useState(false); const [savingWhatsAppConsent, setSavingWhatsAppConsent] = useState(false);
+  const [whatsappConsentSource, setWhatsappConsentSource] = useState<'VERBAL' | 'WRITTEN' | 'DIGITAL'>('VERBAL');
   const [error, setError] = useState<string | null>(null); const [success, setSuccess] = useState(false); const [message, setMessage] = useState<string | null>(null);
   const [reviewClock, setReviewClock] = useState(Date.now());
+  const [whatsappState, setWhatsappState] = useState<{ messages: Array<{ text?: string; receivedAt: string; matchStatus: string; isOptOut: boolean }>; communication: { status: string; templateName?: string; sentAt?: string; deliveredAt?: string; readAt?: string; failureReason?: string } | null }>({ messages: [], communication: null });
   const selected = useMemo(() => reviews?.find((review) => review._id === selectedId) ?? null, [reviews, selectedId]);
   const whatsappCallReady = Boolean(selected?.whatsappCallRequired || selected?.whatsappReplyDeadlineAt && reviewClock >= new Date(selected.whatsappReplyDeadlineAt).getTime());
 
@@ -52,6 +56,14 @@ function ReviewsPage() {
   useEffect(() => { void load(); }, []);
   useEffect(() => { const timer = window.setInterval(() => setReviewClock(Date.now()), 30_000); return () => window.clearInterval(timer); }, []);
   useEffect(() => {
+    if (!selectedId) return;
+    let active = true;
+    const refreshMessages = () => { void coordinatorReviewWhatsAppMessages(selectedId).then((state) => { if (active) setWhatsappState(state); }).catch(() => undefined); };
+    refreshMessages();
+    const timer = window.setInterval(refreshMessages, 15_000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [selectedId]);
+  useEffect(() => {
     if (!requestedReviewId || !reviews || autoOpenedReviewId.current === requestedReviewId) return;
     const review = reviews.find((item) => item._id === requestedReviewId);
     if (review) {
@@ -59,11 +71,19 @@ function ReviewsPage() {
       openReview(review);
     }
   }, [requestedReviewId, reviews]);
-  function openReview(review: CoordinatorReview) { setSelectedId(review._id); setNotes(''); setContactNotes(review.contactNotes || ''); setSuccess(false); setMessage(null); setError(null); setReviewType(review.reviewType || 'CLINIC_REVIEW'); setAnswers(Object.fromEntries((review.answers || []).map((item) => [item.questionId, item.answer || '']))); setVisitBrief(null); setAppointmentStartsAt(toLocalDateTime(review.whatsappReplyAppointmentAt || review.appointmentStartsAt)); setWhatsappReplyStartsAt(''); if (review.appointmentId && !review.coordinatorIntakeAt) void visitAssist(review.patientId).then((result) => setVisitBrief(result.questions.length ? result : standardReviewQuestions(review.patientId))).catch(() => { setVisitBrief(standardReviewQuestions(review.patientId)); setMessage('AI questions are unavailable. Standard coordinator questions are shown.'); }); }
+  function openReview(review: CoordinatorReview) { setSelectedId(review._id); setNotes(''); setContactNotes(review.contactNotes || ''); setSuccess(false); setMessage(null); setError(null); setWhatsappConsentConfirmed(false); setReviewType(review.reviewType || 'CLINIC_REVIEW'); setAnswers(Object.fromEntries((review.answers || []).map((item) => [item.questionId, item.answer || '']))); setVisitBrief(null); setAppointmentStartsAt(toLocalDateTime(review.whatsappReplyAppointmentAt || review.appointmentStartsAt)); setWhatsappReplyStartsAt(''); void coordinatorReviewWhatsAppMessages(review._id).then(setWhatsappState).catch(() => setWhatsappState({ messages: [], communication: null })); if (review.appointmentId && !review.coordinatorIntakeAt) void visitAssist(review.patientId).then((result) => setVisitBrief(result.questions.length ? result : standardReviewQuestions(review.patientId))).catch(() => { setVisitBrief(standardReviewQuestions(review.patientId)); setMessage('AI questions are unavailable. Standard coordinator questions are shown.'); }); }
+
+  async function saveWhatsAppConsent() {
+    if (!selected || !whatsappConsentConfirmed || savingWhatsAppConsent) return;
+    setSavingWhatsAppConsent(true); setError(null); setMessage(null);
+    try { await recordPatientWhatsAppConsent(selected.patientId, whatsappConsentSource); setReviews((current) => current?.map((review) => review._id === selected._id ? { ...review, patient: { ...review.patient, whatsappConsentStatus: 'GRANTED' } } : review) ?? []); setMessage('Patient WhatsApp care-reminder opt-in recorded. Future eligible review reminders will send automatically.'); setWhatsappConsentConfirmed(false); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : 'Unable to record WhatsApp consent.'); }
+    finally { setSavingWhatsAppConsent(false); }
+  }
 
   async function bookAppointment() {
     const startsAt = appointmentStartsAt || toLocalDateTime(selected?.whatsappReplyAppointmentAt);
-    if (!selected || !startsAt) return;
+    if (!selected || !isValidFutureAppointment(startsAt)) { setError('Choose a future appointment date and time.'); return; }
     setBookingAppointment(true); setError(null); setMessage(null);
     try {
       const appointment = await bookPatientAppointment(selected.patientId, { startsAt: new Date(startsAt).toISOString(), type: 'FOLLOW_UP', reason: `Patient review · ${selected.milestone.key.replaceAll('_', ' ')}`, patientReviewId: selected._id });
@@ -74,20 +94,8 @@ function ReviewsPage() {
     finally { setBookingAppointment(false); }
   }
 
-  async function sendWhatsAppMessage() {
-    if (!selected || sendingMessage) return;
-    setSendingMessage(true); setError(null); setMessage(null);
-    try {
-      await sendCoordinatorReviewMessage(selected._id);
-      const updated = await markCoordinatorReviewWhatsappSent(selected._id);
-      setReviews((current) => current?.map((item) => item._id === selected._id ? { ...item, ...updated } : item) ?? []);
-      setMessage('WhatsApp appointment request sent. The review will wait for the patient to reply with a date.');
-    } catch (cause) { setError(cause instanceof Error ? cause.message : 'Unable to send the WhatsApp request.'); }
-    finally { setSendingMessage(false); }
-  }
-
   async function verifyWhatsAppReply() {
-    if (!selected || !whatsappReplyStartsAt) return;
+    if (!selected || !isValidFutureAppointment(whatsappReplyStartsAt)) { setError('Choose the future date and time confirmed by the patient.'); return; }
     setContacting(true); setError(null); setMessage(null);
     try {
       const updated = await recordCoordinatorReviewWhatsappReply(selected._id, new Date(whatsappReplyStartsAt).toISOString());
@@ -194,16 +202,18 @@ function ReviewsPage() {
         <div className="section-head"><div><div className="eyebrow">Step 1</div><h2>Contact the patient</h2><span className="muted">Contact, message, verify a reply and book the confirmed appointment here. Intake unlocks after booking.</span></div><Phone size={20} /></div>
         <div className="contact-action-grid">
           <a className="primary" href={selected.patient.phone ? `tel:${selected.patient.phone}` : undefined} aria-disabled={!selected.patient.phone}><Phone size={15} /> Call patient</a>
-          {selected.patient.whatsapp && <button className="secondary" onClick={() => void sendWhatsAppMessage()} disabled={sendingMessage || selected.contactStatus === 'MESSAGE_QUEUED' && !whatsappCallReady}>{sendingMessage ? <LoaderCircle size={15} className="button-spinner"/> : <MessageSquareText size={15}/>} {sendingMessage ? 'Sending…' : 'Send WhatsApp request'}</button>}
+          {selected.patient.whatsapp && <span className="muted"><MessageSquareText size={15}/> WhatsApp reminders send automatically on the review due date when the patient has opted in.</span>}
         </div>
+        {selected.patient.whatsapp && selected.patient.whatsappConsentStatus !== 'GRANTED' && <div className="patient-review-next-action"><b>WhatsApp opt-in is not recorded</b><p>Only record consent after the patient explicitly agrees to non-clinical care reminders on WhatsApp.</p><label>Consent capture method<select value={whatsappConsentSource} onChange={(event) => setWhatsappConsentSource(event.target.value as typeof whatsappConsentSource)}><option value="VERBAL">Verbal</option><option value="WRITTEN">Written</option><option value="DIGITAL">Digital</option></select></label><label><input type="checkbox" checked={whatsappConsentConfirmed} onChange={(event) => setWhatsappConsentConfirmed(event.target.checked)} /> I confirm the patient has explicitly agreed to WhatsApp care reminders.</label><button className="secondary" disabled={!whatsappConsentConfirmed || savingWhatsAppConsent} onClick={() => void saveWhatsAppConsent()}>{savingWhatsAppConsent ? 'Recording…' : 'Record WhatsApp opt-in'}</button></div>}
+        <div className="patient-review-next-action"><b>WhatsApp status</b><p>{whatsappState.communication ? `${whatsappState.communication.status.replaceAll('_', ' ')}${whatsappState.communication.failureReason ? ` · ${whatsappState.communication.failureReason}` : ''}` : 'No WhatsApp reminder sent for this review.'}</p>{whatsappState.messages.map((item, index) => <p key={`${item.receivedAt}-${index}`}>{new Date(item.receivedAt).toLocaleString()} · {item.isOptOut ? 'Opt-out received' : item.matchStatus === 'MATCHED' ? (item.text || 'Message received') : 'Unmatched incoming message'}</p>)}</div>
         <div className="contact-outcome-row"><input value={contactNotes} onChange={(e) => setContactNotes(e.target.value)} placeholder="Optional contact note — e.g. agreed to visit next week" /><button className="secondary" aria-pressed={selected.contactStatus === 'CONTACTED'} disabled={contacting || selected.contactStatus === 'MESSAGE_QUEUED' && !whatsappCallReady} onClick={() => void updateContact('CONTACTED')}>{contacting ? <LoaderCircle size={15} className="button-spinner" /> : <Check size={15} />}{contacting ? 'Saving…' : selected.contactStatus === 'CONTACTED' ? 'Contact recorded' : selected.contactStatus === 'MESSAGE_QUEUED' && !whatsappCallReady ? 'Wait before calling' : 'Record call answered'}</button><button className="secondary danger-action" aria-pressed={selected.contactStatus === 'UNANSWERED'} disabled={contacting || selected.contactStatus === 'MESSAGE_QUEUED' && !whatsappCallReady} onClick={() => void updateContact('UNANSWERED')}>{contacting ? <LoaderCircle size={15} className="button-spinner" /> : <UserRoundX size={15} />}{contacting ? 'Saving…' : selected.contactStatus === 'UNANSWERED' ? 'Unanswered recorded' : 'Record unanswered call'}</button></div>
         {!selected.patient.phone && !selected.patient.whatsapp && <span className="muted">No phone/WhatsApp contact is recorded for this patient. Open the patient record to review available details.</span>}
-        {selected.contactStatus === 'MESSAGE_QUEUED' && !selected.whatsappReplyReceivedAt && <div className="patient-review-next-action"><p>{whatsappCallReady ? 'The reply window has passed. Call the patient and record the outcome.' : `Waiting for the patient to reply with a date. Call after ${selected.whatsappReplyDeadlineAt ? new Date(selected.whatsappReplyDeadlineAt).toLocaleString() : 'the reply window'}.`}</p>{!whatsappCallReady && <label>Patient’s proposed appointment<input type="datetime-local" value={whatsappReplyStartsAt} onChange={(event) => setWhatsappReplyStartsAt(event.target.value)} /></label>}{!whatsappCallReady && <button className="secondary" disabled={contacting || !whatsappReplyStartsAt} onClick={() => void verifyWhatsAppReply()}>{contacting ? 'Saving…' : 'Verify patient reply'}</button>}</div>}
+        {selected.contactStatus === 'MESSAGE_QUEUED' && !selected.whatsappReplyAppointmentAt && <div className="patient-review-next-action"><p>{selected.whatsappReplyReceivedAt ? 'A WhatsApp reply arrived. Review the message and record the patient-confirmed date and time.' : whatsappCallReady ? 'The patient has not replied. A coordinator has been notified; call the patient and record the outcome.' : `Waiting for the patient to reply. A coordinator call alert is due after ${selected.whatsappReplyDeadlineAt ? new Date(selected.whatsappReplyDeadlineAt).toLocaleString() : '24 hours'}.`}</p>{whatsappState.messages.some((item) => item.isOptOut) ? <p>The patient opted out of WhatsApp messages. Use an approved alternate contact method.</p> : <><AppointmentDateTimePicker id="whatsapp-proposed-appointment" label="Date and time confirmed by the patient" hint="Enter the future date and time the patient explicitly confirmed." value={whatsappReplyStartsAt} onChange={setWhatsappReplyStartsAt} /><button className="secondary" disabled={contacting || !isValidFutureAppointment(whatsappReplyStartsAt)} onClick={() => void verifyWhatsAppReply()}>{contacting ? 'Saving…' : 'Record confirmed reply time'}</button></>}</div>}
       </section>
 
       <section className="card glass section page-enter review-intake-panel">
         <div className="section-head"><div><div className="eyebrow">Step 2 · Coordinator review intake</div><h2>Ask the patient-specific questions</h2><span className="muted">Questions are generated from a minimal, de-identified signal set. Patient name, contact details, record IDs, free-text notes and exact readings are not sent to the external question AI.</span></div><ClipboardCheck size={20} /></div>
-        {!selected.appointmentId && <div className="patient-review-next-action"><p>{selected.whatsappReplyReceivedAt ? 'Book the date and time the patient confirmed by WhatsApp.' : selected.contactStatus === 'CONTACTED' ? 'Book the date and time agreed by phone.' : 'Record patient confirmation before booking. The intake will unlock after the appointment is saved.'}</p>{(selected.contactStatus === 'CONTACTED' || Boolean(selected.whatsappReplyReceivedAt)) && <><label>Appointment date and time<input type="datetime-local" value={appointmentStartsAt || (selected.whatsappReplyAppointmentAt ? new Date(new Date(selected.whatsappReplyAppointmentAt).getTime() - new Date().getTimezoneOffset() * 60_000).toISOString().slice(0,16) : '')} onChange={(event) => setAppointmentStartsAt(event.target.value)} /></label><button className="primary" onClick={() => void bookAppointment()} disabled={bookingAppointment || !appointmentStartsAt && !selected.whatsappReplyAppointmentAt}>{bookingAppointment ? 'Booking…' : <><CalendarDays size={15}/> Book confirmed appointment</>}</button></>}</div>}
+        {!selected.appointmentId && <div className="patient-review-next-action"><p>{selected.whatsappReplyReceivedAt ? 'Book the date and time the patient confirmed by WhatsApp.' : selected.contactStatus === 'CONTACTED' ? 'Book the date and time agreed by phone.' : 'Record patient confirmation before booking. The intake will unlock after the appointment is saved.'}</p>{(selected.contactStatus === 'CONTACTED' || Boolean(selected.whatsappReplyReceivedAt)) && <><AppointmentDateTimePicker id="review-book-appointment" label="Confirmed appointment date and time" value={appointmentStartsAt || toLocalDateTime(selected.whatsappReplyAppointmentAt)} onChange={setAppointmentStartsAt} hint="Use the date and time agreed with the patient." /><button className="primary" onClick={() => void bookAppointment()} disabled={bookingAppointment || !isValidFutureAppointment(appointmentStartsAt || toLocalDateTime(selected.whatsappReplyAppointmentAt))}>{bookingAppointment ? 'Booking…' : <><CalendarDays size={15}/> Book confirmed appointment</>}</button></>}</div>}
         {selected.appointmentId && selected.coordinatorIntakeAt && <div className="review-intake-saved"><CheckCircle2 size={18} /><div><b>Coordinator intake saved</b><span>{selected.reviewType === 'LAB_ONLY' ? 'Lab-only pathway · waiting for report upload' : 'Clinical review intake is separate from OPD and has been sent to the assigned clinician.'}</span><ul>{(selected.answers || []).map((answer) => <li key={answer.questionId}><b>{answer.question}</b><span>{answer.answer || 'Not answered'}</span></li>)}</ul></div></div>}
         {selected.appointmentId && !selected.coordinatorIntakeAt && <>
           <div className="review-path-picker" role="group" aria-label="Review path">

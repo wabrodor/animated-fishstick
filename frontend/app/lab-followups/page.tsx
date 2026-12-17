@@ -86,7 +86,7 @@ export default function LabFollowupsPage() {
         await uploadPrescription(order.patientId, file, order.opdVisitId);
         setNotice(`${file.name} was uploaded. Prescription review has started.`);
       } else {
-        const uploaded = await uploadLabDocument(order.patientId, file, order.patientReviewId, order._id);
+        const uploaded = await uploadLabDocument(order.patientId, file, undefined, order._id);
         setTrackedUploads((current) => [{
           key: `${order._id}-${uploaded.document._id}`,
           patientId: order.patientId,

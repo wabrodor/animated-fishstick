@@ -9,12 +9,14 @@ vi.mock('../config.js', async () => {
 
 vi.mock('../queues.js', () => ({
   scheduleCareTaskReminder: vi.fn().mockResolvedValue(undefined),
+  scheduleWhatsAppSend: vi.fn().mockResolvedValue(undefined),
 }));
 
-import { CarePlan, CareTask, Organization, OutboxEvent, Patient, PatientCommunication, User } from '../models.js';
+import { CarePlan, CareTask, Organization, OutboxEvent, Patient, PatientCommunication, PatientReview, User } from '../models.js';
 import { createCareTaskReminderCommunication } from '../patient-communication.js';
 import { dispatchOutboxEvent } from '../outbox-dispatcher.js';
-import { scheduleCareTaskReminder } from '../queues.js';
+import { scheduleCareTaskReminder, scheduleWhatsAppSend } from '../queues.js';
+import { whatsappConfig } from '../config.js';
 
 let mongo: MongoMemoryServer;
 let organizationId: mongoose.Types.ObjectId;
@@ -25,7 +27,7 @@ let taskId: mongoose.Types.ObjectId;
 beforeAll(async () => {
   mongo = await MongoMemoryServer.create();
   await mongoose.connect(mongo.getUri());
-  await Promise.all([Organization.init(), User.init(), Patient.init(), CarePlan.init(), CareTask.init(), PatientCommunication.init(), OutboxEvent.init()]);
+  await Promise.all([Organization.init(), User.init(), Patient.init(), CarePlan.init(), CareTask.init(), PatientReview.init(), PatientCommunication.init(), OutboxEvent.init()]);
 });
 
 afterAll(async () => {
@@ -36,7 +38,7 @@ afterAll(async () => {
 beforeEach(async () => {
   await Promise.all([
     Organization.deleteMany({}), User.deleteMany({}), Patient.deleteMany({}), CarePlan.deleteMany({}),
-    CareTask.deleteMany({}), PatientCommunication.deleteMany({}), OutboxEvent.deleteMany({}),
+    CareTask.deleteMany({}), PatientReview.deleteMany({}), PatientCommunication.deleteMany({}), OutboxEvent.deleteMany({}),
   ]);
 
   const organization = await Organization.create({ name: 'Clinic B2', type: 'CLINIC' });
@@ -50,6 +52,7 @@ beforeEach(async () => {
     preferredLanguage: 'ml',
     preferredContactChannel: 'WHATSAPP',
     whatsapp: '+919999999999',
+    whatsappConsent: { status: 'GRANTED', recordedAt: new Date(), recordedByUserId: user._id, source: 'WRITTEN', purpose: 'CARE_REMINDERS' },
     programmeConsent: { communicationConsent: true, acceptedAt: new Date(), acceptedByUserId: user._id },
   });
   patientId = patient._id;
@@ -127,5 +130,19 @@ describe('Phase 3B.2 patient task delivery backbone', () => {
       expect.any(Date),
       { organizationId: String(organizationId), patientId: String(patientId) },
     );
+  });
+
+  it('automatically queues a due patient-review template after explicit WhatsApp opt-in', async () => {
+    const previousEnabled = whatsappConfig.enabled;
+    whatsappConfig.enabled = true;
+    try {
+      const review = await PatientReview.create({ organizationId, patientId, carePlanId, executionId: new mongoose.Types.ObjectId(), milestoneId: new mongoose.Types.ObjectId(), reviewKey: `wa-review-${Date.now()}`, status: 'OPEN', dueAt: new Date(), contactStatus: 'NOT_CONTACTED' });
+      const result = await dispatchOutboxEvent({ eventType: 'PATIENT_REVIEW_WHATSAPP_DUE', payload: { organizationId: String(organizationId), patientId: String(patientId), reviewId: String(review._id) } });
+      expect(result).toBeTruthy();
+      expect(scheduleWhatsAppSend).toHaveBeenCalledWith(String(result));
+      expect(await PatientCommunication.findOne({ purpose: 'PATIENT_REVIEW_REMINDER', patientId })).toMatchObject({ channel: 'WHATSAPP', status: 'QUEUED' });
+    } finally {
+      whatsappConfig.enabled = previousEnabled;
+    }
   });
 });

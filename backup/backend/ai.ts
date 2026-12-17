@@ -97,3 +97,69 @@ async function generateAiNarrative(input: Record<string, unknown>): Promise<stri
   const body = await response.json() as { choices?: Array<{ message?: { content?: string } }> };
   return body.choices?.[0]?.message?.content?.trim() || null;
 }
+
+/**
+ * Optional coordinator-facing explanation of already-computed operational facts.
+ * The model may summarise, but must not change deterministic priorities or create
+ * clinical urgency assessments. Patient identifiers are not included in input.
+ */
+export async function buildCareCoordinationNarrative(input: Record<string, unknown>): Promise<string | null> {
+  if (!env.AI_ENABLED || !env.EXTERNAL_AI_PROCESSING_ENABLED || !env.AI_API_KEY || !env.AI_BASE_URL || !env.AI_MODEL) return null;
+  try {
+    const response = await fetch(`${env.AI_BASE_URL.replace(/\/$/, '')}/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${env.AI_API_KEY}` },
+      body: JSON.stringify({
+        model: env.AI_MODEL,
+        temperature: 0.1,
+        messages: [
+          {
+            role: 'system',
+            content: 'You are an operational care-coordination assistant for a hypertension clinic. Summarise only the supplied task counts and operational follow-up items for a coordinator. Do not diagnose, interpret clinical signals, assess clinical urgency, change priority, invent facts, create tasks, or recommend medication changes. Do not reveal hidden clinical signal details. Keep the explanation concise and practical.',
+          },
+          { role: 'user', content: JSON.stringify(input) },
+        ],
+      }),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!response.ok) return null;
+    const body = await response.json() as { choices?: Array<{ message?: { content?: string } }> };
+    return body.choices?.[0]?.message?.content?.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+
+/**
+ * Patient-facing engagement narrative. Input must contain only validated,
+ * patient-visible facts and deterministic task counts. The model explains and
+ * encourages; it must not diagnose, assess BP control, infer medication-taking,
+ * or change treatment.
+ */
+export async function buildPatientEngagementNarrative(input: Record<string, unknown>): Promise<string | null> {
+  if (!env.AI_ENABLED || !env.EXTERNAL_AI_PROCESSING_ENABLED || !env.AI_API_KEY || !env.AI_BASE_URL || !env.AI_MODEL) return null;
+  try {
+    const response = await fetch(`${env.AI_BASE_URL.replace(/\/$/, '')}/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${env.AI_API_KEY}` },
+      body: JSON.stringify({
+        model: env.AI_MODEL,
+        temperature: 0.2,
+        messages: [
+          {
+            role: 'system',
+            content: 'You are ApexCare’s patient engagement assistant. Explain only the supplied patient-visible care facts in plain, warm, concise language. Encourage the patient to follow their existing clinician-approved care plan and complete the listed tasks. Do not diagnose, label blood pressure as controlled/uncontrolled or normal/abnormal, recommend or change medicines or doses, infer that a patient is taking or missing medicines, invent facts, or give emergency triage. If the data is incomplete, say so plainly. Tell the patient to contact their clinic for medical questions or changes to treatment. Return one short paragraph, without markdown tables or headings.',
+          },
+          { role: 'user', content: JSON.stringify(input) },
+        ],
+      }),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!response.ok) return null;
+    const body = await response.json() as { choices?: Array<{ message?: { content?: string } }> };
+    return body.choices?.[0]?.message?.content?.trim() || null;
+  } catch {
+    return null;
+  }
+}

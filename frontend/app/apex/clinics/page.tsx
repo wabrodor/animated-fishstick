@@ -92,7 +92,7 @@ function ClinicPortfolio() {
                 <article className="apex-portfolio-clinic" key={clinic._id}>
                   <header className="apex-portfolio-clinic-head">
                     <span className="apex-portfolio-clinic-icon"><Building2 size={18} /></span>
-                    <div><b>{clinic.name}</b><small>{clinic.status === 'ACTIVE' ? 'Partner clinic' : `Clinic ${clinic.status.toLowerCase()}`}</small></div>
+                    <div><b>{clinic.name}</b><small>{[clinic.addressLine1, clinic.addressLine2, clinic.city, clinic.district, clinic.state, clinic.postalCode].filter(Boolean).join(', ') || (clinic.status === 'ACTIVE' ? 'Partner clinic' : `Clinic ${clinic.status.toLowerCase()}`)}</small>{clinic.phone && <small>{clinic.phone}</small>}</div>
                     <span className={`apex-portfolio-clinic-status ${attention ? 'attention' : 'clear'}`}>{attention ? `${count(attention)} open items` : 'Clear'}</span>
                   </header>
                   <div className="apex-portfolio-clinic-primary"><strong>{count(clinic.activeEnrollments)}</strong><span>Active ApexCare enrollments</span></div>

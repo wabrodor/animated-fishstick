@@ -7,43 +7,89 @@ import { z, ZodError } from 'zod';
 import { env } from '../config.js';
 import { issueAccessToken, requireOrganizationType, requireRoles, type AuthenticatedRequest } from '../auth.js';
 import { enqueueOutboxEvent } from '../outbox.js';
+import { resolvePatientCommunicationPreferences } from '../communication-preferences.js';
 import { listNotifications, markAllNotificationsRead, markNotificationRead } from '../notifications.js';
-import { scheduleApexCareReferralEscalation, scheduleCarePlanReviewSla, scheduleCareTaskReminder, scheduleCoordinatorCallSla, scheduleHypertensionDraftGeneration, schedulePrescriptionAnalysis, schedulePrescriptionVerification } from '../queues.js';
+import { scheduleApexCareReferralEscalation, scheduleCarePlanReviewSla, scheduleCareTaskReminder, scheduleCoordinatorCallSla, scheduleHypertensionDraftGeneration, schedulePrescriptionAnalysis, schedulePrescriptionVerification, schedulePatientEngagementRefresh } from '../queues.js';
 import { buildHypertensionProgressSummary } from '../ai.js';
+import { runPatientEngagementIntelligence } from '../ai-orchestrator.js';
 import { generateHypertensionVisitAssist } from '../visit-assist.js';
 import { generatePatientReviewSummary, getPatientReviewSummary } from '../patient-review-ai.js';
 import { approveHypertensionCarePlanDraft, approveHypertensionCarePlanDraftAsApexCare, generateHypertensionCarePlanDraft } from '../ai-care-plan.js';
 import { type MedicationCandidate } from '../prescription-analysis.js';
 import { approveMedicationClinicalReview, escalateMedicationClinicalReview, openMedicationClinicalReview, rejectMedicationClinicalReview } from '../clinical-review.js';
 import { completePatientReview, getPatientReview } from '../patient-review.js';
-import { createCareTaskReminderCommunication, createPatientReviewReminderCommunication } from '../patient-communication.js';
+import { createCareTaskReminderCommunication } from '../patient-communication.js';
 import { listCoordinatorEscalations, resolveCoordinatorEscalation } from '../coordinator-escalation.js';
 import { ensureLabClinicalSignals, listClinicalSignals, reviewClinicalSignal } from '../clinical-signal.js';
 import { readPrescriptionImage, savePrescriptionImage } from '../storage.js';
 import { createLabDocument } from '../lab-document.js';
-import { ApexCareEnrollment, ApexCareGeneralHistory, ApexCareReferral, Appointment, CarePlan, CarePlanDraft, CarePlanMilestone, CareTask, PatientCommunication, Diagnosis, DietitianAssessment, Organization, Patient, PatientClinicRelationship, PrescriptionDocument, MedicationDraft, MedicationRecord, MedicationHistory, ClinicalReviewCase, ClinicalReviewEvent, LabResult, ProgramConsent, Subscription, User, VitalRecord, OpdVisit, LabOrder, ServiceCase, VisitReview, PatientReview, LabDocument, LabInterpretation, type Role } from '../models.js';
+import { ApexCareEnrollment, ApexCareGeneralHistory, ApexCareReferral, Appointment, CarePlan, CarePlanDraft, CarePlanMilestone, CareTask, PatientCommunication, WhatsAppInboundMessage, WhatsAppOptOut, Diagnosis, DietitianAssessment, Organization, Patient, PatientClinicRelationship, PrescriptionDocument, MedicationDraft, MedicationRecord, MedicationHistory, ClinicalReviewCase, ClinicalReviewEvent, LabResult, ProgramConsent, Subscription, User, PatientPortalIdentity, VitalRecord, OpdVisit, LabOrder, ServiceCase, VisitReview, PatientReview, LabDocument, LabInterpretation, AIAnalysis, type Role } from '../models.js';
+import { normalizeE164 } from '../whatsapp-cloud-api.js';
 import { APEX_GENERAL_HISTORY_QUESTIONNAIRE_VERSION, APEX_GENERAL_HISTORY_QUESTIONS } from '../apexcare-general-history-questionnaire.js';
 
 import * as Common from './shared.js';
 const { conditionCodes, objectIdSchema, registerSchema, visitReviewSchema, patientReviewCompletionSchema, coordinatorReviewIntakeSchema, coordinatorEscalationResolutionSchema, coordinatorReviewContactSchema, loginSchema, passwordChangeSchema, clinicianPatientSchema, enrolPatientSchema, enrollmentProfileSchema, medicationDraftItemSchema, prescriptionDocumentSchema, medicationSubmitSchema, medicationFinalizeSchema, clinicalReviewDecisionSchema, apexCareClinicalReviewDecisionSchema, coordinatorCallSchema, apexGeneralHistoryAnswerSchema, apexGeneralHistorySaveSchema, medicationDraftCreateSchema, medicationDraftReviewSchema, dietitianAssessmentSchema, diagnosisRecordSchema, staffCreateSchema, staffStatusSchema, vitalRecordSchema, opdVisitSchema, carePlanAdjustmentSchema, taskCompleteSchema, serviceCaseSchema, serviceCaseQuerySchema, deactivatePatientSchema, carePlanSchema, parseOrReply, authContext, findApexCareOrganization, routeParam, findAccessiblePatient, publicRouter, protectedRouter, careTaskPriority, isDuplicateKey, reservePatientSlot, isKnownValidationError } = Common;
 
+async function patientIdForPortalAuth(auth: ReturnType<typeof authContext>): Promise<string | null> {
+  if (auth.principalType === 'PATIENT' && auth.patientId) return auth.patientId;
+  const user = await User.findOne({ _id: auth.userId, organizationId: auth.organizationId, status: 'ACTIVE', roles: 'PATIENT' }).select('patientId').lean();
+  return user?.patientId ? String(user.patientId) : null;
+}
+
+
 protectedRouter.get('/patient/me', requireRoles('PATIENT'), async (req: Request, res, next) => {
   try {
     const auth = authContext(req);
-    const user = await User.findOne({ _id: auth.userId, organizationId: auth.organizationId, status: 'ACTIVE', roles: 'PATIENT' }).select('patientId name email').lean();
-    if (!user?.patientId) { res.status(404).json({ error: { code: 'PATIENT_ACCOUNT_NOT_LINKED', message: 'This patient account is not linked to a patient record.' } }); return; }
-    const patient = await Patient.findOne({ _id: user.patientId, organizationId: auth.organizationId, status: 'ACTIVE' }).lean();
+    const patientId = await patientIdForPortalAuth(auth);
+    if (!patientId) { res.status(404).json({ error: { code: 'PATIENT_ACCOUNT_NOT_LINKED', message: 'This patient account is not linked to a patient record.' } }); return; }
+    const patient = await Patient.findOne({ _id: patientId, organizationId: auth.organizationId, status: 'ACTIVE' }).lean();
     if (!patient) { res.status(404).json({ error: { code: 'PATIENT_NOT_FOUND', message: 'Patient record not found.' } }); return; }
-    res.json({ data: { patient, account: { id: String(user._id), name: user.name, email: user.email } } });
+    const identity = auth.principalType === 'PATIENT' ? await PatientPortalIdentity.findOne({ _id: auth.patientIdentityId, status: 'ACTIVE' }).select('activationId').lean() : null;
+    const legacyUser = auth.principalType === 'STAFF' ? await User.findOne({ _id: auth.userId, organizationId: auth.organizationId, status: 'ACTIVE', roles: 'PATIENT' }).select('name email').lean() : null;
+    const fullName = `${patient.name?.first ?? ''} ${patient.name?.last ?? ''}`.trim();
+    res.json({ data: { patient: { ...patient, communicationPreferences: resolvePatientCommunicationPreferences(patient, { appAccountActive: true }) }, account: { id: String(auth.patientIdentityId ?? auth.userId), name: fullName || legacyUser?.name || 'Patient', email: legacyUser?.email ?? '', loginId: identity?.activationId ?? undefined } } });
+  } catch (error) { next(error); }
+});
+
+protectedRouter.patch('/patient/communication-preferences', requireRoles('PATIENT'), async (req: Request, res, next) => {
+  try {
+    const auth = authContext(req);
+    const patientId = await patientIdForPortalAuth(auth);
+    if (!patientId) { res.status(404).json({ error: { code: 'PATIENT_ACCOUNT_NOT_LINKED', message: 'This patient account is not linked to a patient record.' } }); return; }
+    const parsed = z.object({ phoneCalls: z.boolean(), whatsappMessages: z.boolean(), appNotifications: z.boolean() }).strict().safeParse(req.body);
+    if (!parsed.success) { res.status(422).json({ error: { code: 'INVALID_COMMUNICATION_PREFERENCES', message: 'Choose valid patient communication preferences.' } }); return; }
+    const patient = await Patient.findOne({ _id: patientId, organizationId: auth.organizationId, status: 'ACTIVE' }).select('phone whatsapp').lean();
+    if (!patient) { res.status(404).json({ error: { code: 'PATIENT_NOT_FOUND', message: 'Patient record not found.' } }); return; }
+    let consentStatus: 'GRANTED' | 'OPTED_OUT' = 'OPTED_OUT';
+    if (parsed.data.whatsappMessages) {
+      const whatsappRecipient = patient.whatsapp || patient.phone;
+      if (!whatsappRecipient) { res.status(422).json({ error: { code: 'WHATSAPP_NUMBER_REQUIRED', message: 'Ask your clinic to add a contact number before enabling WhatsApp reminders.' } }); return; }
+      const phone = normalizeE164(whatsappRecipient);
+      if (!phone) { res.status(422).json({ error: { code: 'WHATSAPP_NUMBER_INVALID', message: 'The WhatsApp number on your record is invalid. Contact your clinic.' } }); return; }
+      if (await WhatsAppOptOut.exists({ phone })) { res.status(409).json({ error: { code: 'WHATSAPP_NUMBER_OPTED_OUT', message: 'This phone number has opted out of WhatsApp messages. Contact your clinic before enabling WhatsApp reminders.' } }); return; }
+      consentStatus = 'GRANTED';
+    }
+    const now = new Date();
+    const communicationPreferences: Record<string, unknown> = { ...parsed.data, updatedAt: now, updatedSource: 'PATIENT' };
+    const whatsappConsent: Record<string, unknown> = { status: consentStatus, recordedAt: now, source: 'DIGITAL', purpose: 'CARE_REMINDERS' };
+    if (auth.principalType === 'PATIENT') {
+      communicationPreferences.updatedByPatientIdentityId = auth.patientIdentityId;
+      whatsappConsent.recordedByPatientIdentityId = auth.patientIdentityId;
+      await Patient.updateOne({ _id: patientId, organizationId: auth.organizationId, status: 'ACTIVE' }, { $set: { communicationPreferences, whatsappConsent }, $unset: { 'communicationPreferences.updatedByUserId': 1, 'whatsappConsent.recordedByUserId': 1 } });
+    } else {
+      communicationPreferences.updatedByUserId = auth.userId;
+      whatsappConsent.recordedByUserId = auth.userId;
+      await Patient.updateOne({ _id: patientId, organizationId: auth.organizationId, status: 'ACTIVE' }, { $set: { communicationPreferences, whatsappConsent } });
+    }
+    res.json({ data: { patientId, communicationPreferences: { ...parsed.data, updatedSource: 'PATIENT' as const }, whatsappConsentStatus: consentStatus } });
   } catch (error) { next(error); }
 });
 
 protectedRouter.get('/patient/care', requireRoles('PATIENT'), async (req: Request, res, next) => {
   try {
     const auth = authContext(req);
-    const user = await User.findOne({ _id: auth.userId, organizationId: auth.organizationId, status: 'ACTIVE', roles: 'PATIENT' }).select('patientId').lean();
-    if (!user?.patientId) { res.status(404).json({ error: { code: 'PATIENT_ACCOUNT_NOT_LINKED', message: 'This patient account is not linked to a patient record.' } }); return; }
-    const patientId = String(user.patientId);
+    const patientId = await patientIdForPortalAuth(auth);
+    if (!patientId) { res.status(404).json({ error: { code: 'PATIENT_ACCOUNT_NOT_LINKED', message: 'This patient account is not linked to a patient record.' } }); return; }
     const patient = await Patient.findOne({ _id: patientId, organizationId: auth.organizationId, status: 'ACTIVE' }).lean();
     if (!patient) { res.status(404).json({ error: { code: 'PATIENT_NOT_FOUND', message: 'Patient record not found.' } }); return; }
 
@@ -61,25 +107,75 @@ protectedRouter.get('/patient/care', requireRoles('PATIENT'), async (req: Reques
     const pendingTasks = tasks.filter((task) => task.status === 'PENDING' || task.status === 'OVERDUE');
     const completedTasks = tasks.filter((task) => task.status === 'COMPLETED').length;
     const totalTasks = tasks.length;
-
     res.json({ data: { patient, plan, tasks, pendingTasks, completedTasks, totalTasks, medications: medicationsList, labSummaries, services } });
   } catch (error) { next(error); }
+});
+
+protectedRouter.get('/patient/engagement-summary', requireRoles('PATIENT'), async (req: Request, res, next) => {
+  try {
+    const auth = authContext(req);
+    const patientId = await patientIdForPortalAuth(auth);
+    if (!patientId) {
+      res.status(404).json({ error: { code: 'PATIENT_ACCOUNT_NOT_LINKED', message: 'This patient account is not linked to a patient record.' } });
+      return;
+    }
+    if (auth.principalType !== 'PATIENT' || !auth.patientIdentityId) {
+      res.status(403).json({ error: { code: 'PATIENT_IDENTITY_REQUIRED', message: 'A verified patient portal identity is required.' } });
+      return;
+    }
+    const now = new Date();
+    const latestAnalysis = await AIAnalysis.findOne({
+      organizationId: auth.organizationId,
+      patientId,
+      agentType: 'PATIENT_ENGAGEMENT_LIFESTYLE',
+      status: { $in: ['COMPLETED', 'PROCESSING'] },
+      createdAt: { $gte: new Date(now.getTime() - 6 * 60 * 60 * 1000) },
+    }).sort({ createdAt: -1 }).lean();
+    if (latestAnalysis?.status === 'COMPLETED' && latestAnalysis.result) {
+      res.json({ data: latestAnalysis.result });
+      return;
+    }
+    if (latestAnalysis?.status === 'PROCESSING') {
+      res.status(503).json({ error: { code: 'AI_ANALYSIS_IN_PROGRESS', message: 'Your care summary is being refreshed. Please try again shortly.' } });
+      return;
+    }
+    const sixHourWindow = Math.floor(now.getUTCHours() / 6);
+    const refreshKey = `${now.toISOString().slice(0, 10)}-${sixHourWindow}`;
+    const summary = await runPatientEngagementIntelligence({
+      organizationId: auth.organizationId,
+      patientId,
+      patientIdentityId: auth.patientIdentityId,
+      idempotencyKey: `patient-engagement:${patientId}:${refreshKey}`,
+    });
+    if (!summary) {
+      res.status(404).json({ error: { code: 'PATIENT_NOT_FOUND', message: 'Patient record not found.' } });
+      return;
+    }
+    res.json({ data: summary });
+  } catch (error) {
+    if (error instanceof Error && error.message === 'AI_ANALYSIS_IN_PROGRESS') {
+      res.status(503).json({ error: { code: 'AI_ANALYSIS_IN_PROGRESS', message: 'Your care summary is being prepared. Please refresh shortly.' } });
+      return;
+    }
+    next(error);
+  }
 });
 
 protectedRouter.patch('/patient/tasks/:taskId', requireRoles('PATIENT'), async (req: Request, res, next) => {
   try {
     const auth = authContext(req);
-    const user = await User.findOne({ _id: auth.userId, organizationId: auth.organizationId, status: 'ACTIVE', roles: 'PATIENT' }).select('patientId').lean();
-    if (!user?.patientId) { res.status(404).json({ error: { code: 'PATIENT_ACCOUNT_NOT_LINKED', message: 'This patient account is not linked to a patient record.' } }); return; }
+    const patientId = await patientIdForPortalAuth(auth);
+    if (!patientId) { res.status(404).json({ error: { code: 'PATIENT_ACCOUNT_NOT_LINKED', message: 'This patient account is not linked to a patient record.' } }); return; }
     const taskId = routeParam(req.params.taskId, 'taskId');
     const input = parseOrReply(taskCompleteSchema, req.body, res);
     if (!input) return;
     const task = await CareTask.findOneAndUpdate(
-      { _id: taskId, organizationId: auth.organizationId, patientId: user.patientId, status: { $in: ['PENDING', 'OVERDUE'] } },
-      { $set: { status: input.status, ...(input.status === 'COMPLETED' ? { completedAt: new Date() } : {}), completedByUserId: auth.userId } },
+      { _id: taskId, organizationId: auth.organizationId, patientId, status: { $in: ['PENDING', 'OVERDUE'] } },
+      { $set: { status: input.status, ...(input.status === 'COMPLETED' ? { completedAt: new Date() } : {}), ...(auth.principalType === 'PATIENT' && auth.patientIdentityId ? { completedByPatientIdentityId: auth.patientIdentityId } : { completedByUserId: auth.userId }) } },
       { new: true },
     ).lean();
     if (!task) { res.status(404).json({ error: { code: 'PATIENT_TASK_NOT_FOUND', message: 'The task is not available for completion.' } }); return; }
+    await schedulePatientEngagementRefresh({ organizationId: auth.organizationId, patientId, event: 'CARE_TASK_UPDATED' });
     res.json({ data: task });
   } catch (error) { next(error); }
 });
@@ -137,7 +233,7 @@ protectedRouter.get('/coordinator/reviews', requireRoles('CLINIC_COORDINATOR'), 
         organizationId: auth.organizationId,
         status: 'ACTIVE',
       })
-        .select('_id name medicalRecordNumber enrollmentStatus assignedClinicianId conditions phone whatsapp preferredContactChannel')
+        .select('_id name medicalRecordNumber enrollmentStatus assignedClinicianId conditions phone whatsapp whatsappConsent communicationPreferences')
         .lean(),
       CarePlanMilestone.find({
         _id: { $in: milestoneIds },
@@ -194,7 +290,8 @@ protectedRouter.get('/coordinator/reviews', requireRoles('CLINIC_COORDINATOR'), 
             condition: hypertension?.code ?? patient.conditions?.[0]?.code ?? null,
             phone: patient.phone ?? null,
             whatsapp: patient.whatsapp ?? null,
-            preferredContactChannel: patient.preferredContactChannel ?? 'PHONE',
+            whatsappConsentStatus: patient.whatsappConsent?.status ?? null,
+            communicationPreferences: patient.communicationPreferences ?? null,
           },
         };
       })
@@ -436,49 +533,27 @@ protectedRouter.patch('/coordinator/reviews/:reviewId/whatsapp-reply', requireRo
   } catch (error) { next(error); }
 });
 
-protectedRouter.post('/coordinator/reviews/:reviewId/message', requireRoles('CLINIC_COORDINATOR'), async (req: Request, res, next) => {
+protectedRouter.get('/coordinator/reviews/:reviewId/whatsapp-messages', requireRoles('CLINIC_COORDINATOR'), async (req: Request, res, next) => {
   try {
     const auth = authContext(req);
     const reviewId = routeParam(req.params.reviewId, 'reviewId');
-    const review = await PatientReview.findOne({ _id: reviewId, organizationId: auth.organizationId, status: { $in: ['OPEN', 'IN_PROGRESS'] } }).lean();
-    if (!review) { res.status(404).json({ error: { code: 'PATIENT_REVIEW_NOT_OPEN', message: 'Patient review is not open for messaging.' } }); return; }
-    const execution = await CarePlan.findOne({ _id: review.carePlanId, organizationId: auth.organizationId, patientId: review.patientId, status: 'ACTIVE' }).select('condition').lean();
-    if (!execution) { res.status(404).json({ error: { code: 'CARE_PLAN_NOT_FOUND', message: 'Care plan context not found.' } }); return; }
-    const communication = await createPatientReviewReminderCommunication({
-      organizationId: auth.organizationId,
-      patientId: String(review.patientId),
-      reviewId: String(review._id),
-      carePlanId: String(review.carePlanId),
-      dueAt: review.dueAt,
-      condition: execution.condition,
-    });
-    if (!communication) { res.status(409).json({ error: { code: 'PATIENT_COMMUNICATION_NOT_AVAILABLE', message: 'Patient communication consent is not available or the patient cannot be contacted through the configured channel.' } }); return; }
-    res.status(202).json({ data: communication.communication, prepared: true, idempotent: communication.idempotent });
+    const review = await PatientReview.findOne({ _id: reviewId, organizationId: auth.organizationId }).select('patientId').lean();
+    if (!review) { res.status(404).json({ error: { code: 'PATIENT_REVIEW_NOT_FOUND', message: 'Patient review not found.' } }); return; }
+    const communication = await PatientCommunication.findOne({ organizationId: auth.organizationId, patientId: review.patientId, purpose: 'PATIENT_REVIEW_REMINDER', idempotencyKey: `patient-review-reminder:${reviewId}:v1` }).select('status templateName sentAt deliveredAt readAt failureReason').lean();
+    const messages = await WhatsAppInboundMessage.find({ organizationId: auth.organizationId, patientId: review.patientId, receivedAt: { $gte: communication?.sentAt ?? review.createdAt } }).sort({ receivedAt: -1 }).limit(30).select('text receivedAt matchStatus isOptOut').lean();
+    res.json({ data: { messages, communication } });
+  } catch (error) { next(error); }
+});
+
+protectedRouter.post('/coordinator/reviews/:reviewId/message', requireRoles('CLINIC_COORDINATOR'), async (req: Request, res, next) => {
+  try {
+    res.status(410).json({ error: { code: 'WHATSAPP_AUTOMATION_ENABLED', message: 'Review reminders are scheduled automatically from due review milestones when WhatsApp consent is recorded.' } });
   } catch (error) { next(error); }
 });
 
 protectedRouter.post('/coordinator/reviews/:reviewId/message-sent', requireRoles('CLINIC_COORDINATOR'), async (req: Request, res, next) => {
   try {
-    const auth = authContext(req);
-    const reviewId = routeParam(req.params.reviewId, 'reviewId');
-    const review = await PatientReview.findOne({ _id: reviewId, organizationId: auth.organizationId, status: { $in: ['OPEN', 'IN_PROGRESS'] }, appointmentId: { $exists: false }, opdVisitId: { $exists: false } });
-    if (!review) { res.status(409).json({ error: { code: 'PATIENT_REVIEW_NOT_WAITING_FOR_MESSAGE', message: 'This review is no longer waiting for a patient message.' } }); return; }
-    const communication = await PatientCommunication.findOne({ organizationId: auth.organizationId, patientId: review.patientId, purpose: 'PATIENT_REVIEW_REMINDER', idempotencyKey: `patient-review-reminder:${review._id}:v1` });
-    if (!communication) { res.status(404).json({ error: { code: 'PATIENT_REVIEW_MESSAGE_NOT_PREPARED', message: 'Prepare the patient message before recording it as sent.' } }); return; }
-    const now = new Date();
-    communication.status = 'SENT';
-    communication.sentAt = now;
-    communication.sentByUserId = new mongoose.Types.ObjectId(auth.userId);
-    await communication.save();
-    review.contactStatus = 'MESSAGE_QUEUED';
-    review.lastContactedAt = now;
-    review.lastContactedByUserId = new mongoose.Types.ObjectId(auth.userId);
-    review.status = 'IN_PROGRESS';
-    review.whatsappReplyDeadlineAt = new Date(now.getTime() + 24 * 60 * 60 * 1000);
-    review.whatsappReplyReceivedAt = undefined;
-    review.whatsappReplyAppointmentAt = undefined;
-    await review.save();
-    res.json({ data: review.toObject() });
+    res.status(410).json({ error: { code: 'WHATSAPP_SEND_IS_QUEUED', message: 'WhatsApp sends are queued by the server and delivery status is updated from Meta webhooks.' } });
   } catch (error) { next(error); }
 });
 

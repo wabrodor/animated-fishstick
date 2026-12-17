@@ -1,7 +1,7 @@
-import { LabDocument, OutboxEvent } from './models.js';
+import { LabDocument, OutboxEvent, PatientReview, CarePlan } from './models.js';
 import { scheduleCarePlanMilestone, scheduleCareTaskReminder, scheduleLabDocumentExtraction, scheduleLabResultStructuring, scheduleLabInterpretation } from './queues.js';
 import { claimOutboxEvent, markOutboxFailed, markOutboxPublished, OUTBOX_PROCESSING_LEASE_MS } from './outbox.js';
-import { createCarePlanActivationCommunication } from './patient-communication.js';
+import { createCarePlanActivationCommunication, createPatientReviewReminderCommunication, queuePatientCommunications } from './patient-communication.js';
 
 const NOTIFICATION_ONLY_OUTBOX_EVENTS = new Set([
   'PATIENT_REFERRAL_CREATED',
@@ -19,6 +19,7 @@ const NOTIFICATION_ONLY_OUTBOX_EVENTS = new Set([
   'CLINICAL_REVIEW_OPENED',
   'CLINICAL_REVIEW_DECIDED',
   'PATIENT_REVIEW_READY',
+  'PATIENT_REVIEW_WHATSAPP_NO_REPLY',
   'OPD_TRIAGE_ACTION_REQUIRED',
   'OPD_TRIAGE_BACKUP_ESCALATION',
   'COORDINATOR_ESCALATION_OPENED',
@@ -27,7 +28,19 @@ const NOTIFICATION_ONLY_OUTBOX_EVENTS = new Set([
 export async function dispatchOutboxEvent(event: { eventType: string; payload: Record<string, unknown> }): Promise<string> {
   if (event.eventType === 'CARE_PLAN_ACTIVATED') {
     const result = await createCarePlanActivationCommunication({ organizationId: String(event.payload.organizationId), patientId: String(event.payload.patientId), carePlanId: String(event.payload.carePlanId) });
-    return result ? String(result.communication._id) : 'NO_COMMUNICATION';
+    await queuePatientCommunications(result);
+    return result.length ? result.map((item) => String(item.communication._id)).join(',') : 'NO_COMMUNICATION';
+  }
+
+  if (event.eventType === 'PATIENT_REVIEW_WHATSAPP_DUE') {
+    const review = await PatientReview.findOne({ _id: String(event.payload.reviewId), organizationId: String(event.payload.organizationId), patientId: String(event.payload.patientId), status: { $in: ['OPEN', 'IN_PROGRESS'] } }).lean();
+    if (!review || review.contactStatus !== 'NOT_CONTACTED') return 'REVIEW_NOT_ELIGIBLE';
+    const plan = await CarePlan.findOne({ _id: review.carePlanId, organizationId: review.organizationId, patientId: review.patientId, status: 'ACTIVE' }).select('condition').lean();
+    if (!plan) return 'CARE_PLAN_NOT_ACTIVE';
+    const result = await createPatientReviewReminderCommunication({ organizationId: String(review.organizationId), patientId: String(review.patientId), reviewId: String(review._id), carePlanId: String(review.carePlanId), dueAt: review.dueAt, condition: plan.condition });
+    if (!result.length) return 'NO_ELIGIBLE_CHANNEL';
+    await queuePatientCommunications(result);
+    return result.map((item) => String(item.communication._id)).join(',');
   }
 
   if (event.eventType === 'CARE_TASK_DUE') {
@@ -93,7 +106,7 @@ export async function dispatchOutboxEvent(event: { eventType: string; payload: R
     });
   }
 
-  if (event.eventType === 'CLINICAL_SIGNAL_OPENED' || event.eventType === 'CLINICAL_SIGNAL_ACTION_REQUIRED') {
+  if (event.eventType === 'CLINICAL_SIGNAL_OPENED' || event.eventType === 'CLINICAL_SIGNAL_ACTION_REQUIRED' || event.eventType === 'CLINICAL_SIGNAL_COORDINATOR_OUTCOME_RECORDED') {
     return String(event.payload.signalId ?? event.payload.sourceId ?? event.payload.signalKey ?? 'CLINICAL_SIGNAL');
   }
 

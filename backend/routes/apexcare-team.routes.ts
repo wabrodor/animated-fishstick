@@ -209,7 +209,7 @@ protectedRouter.get('/apexcare/service-cases/:caseId', requireOrganizationType('
     const isAssigned = String(serviceCase.assignedApexcareUserId || '') === auth.userId;
     if (!isCoordinator && !isAssigned) { res.status(403).json({ error: { code: 'FORBIDDEN', message: 'Only the assigned Apexcare provider can access this service case.' } }); return; }
     const patient = await Patient.findOne({ _id: serviceCase.patientId, organizationId: serviceCase.clinicOrganizationId, status: 'ACTIVE' })
-      .select('name dateOfBirth sexAtBirth preferredLanguage preferredContactChannel conditions assignedClinicianId')
+      .select('name dateOfBirth sexAtBirth preferredLanguage conditions assignedClinicianId')
       .lean();
     res.json({ data: { serviceCase, patient } });
   } catch (error) { next(error); }

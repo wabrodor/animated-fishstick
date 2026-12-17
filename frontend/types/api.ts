@@ -1,13 +1,22 @@
+export type PatientCommunicationPreferences = {
+  phoneCalls: boolean;
+  whatsappMessages: boolean;
+  appNotifications: boolean;
+  updatedSource?: 'PATIENT' | 'STAFF' | 'SYSTEM';
+};
+
 export type Patient = {
   _id: string;
   medicalRecordNumber?: string;
   name: { first: string; last?: string };
   dateOfBirth?: string;
   ageAtRegistration?: number;
+  sexAtBirth?: 'FEMALE' | 'MALE' | 'INTERSEX' | 'NOT_RECORDED';
   phone?: string;
   whatsapp?: string;
   preferredLanguage?: string;
-  preferredContactChannel?: 'PHONE' | 'SMS' | 'WHATSAPP' | 'APP';
+  communicationPreferences?: PatientCommunicationPreferences;
+  whatsappConsent?: { status?: 'GRANTED' | 'DECLINED' | 'OPTED_OUT'; purpose?: string };
   assignedClinicianId?: string;
   enrollmentStatus?: string;
   programmeConsent?: { acceptedAt?: string | number };
@@ -17,30 +26,13 @@ export type Patient = {
 };
 
 export type CreatePatientInput = {
-  medicalRecordNumber: string;
-
   name: {
     first: string;
     last?: string;
   };
 
   ageAtRegistration: number;
-
-  sexAtBirth?:
-    | 'FEMALE'
-    | 'MALE'
-    | 'INTERSEX'
-    | 'NOT_RECORDED';
-
-  phone?: string;
-
-  preferredLanguage?: string;
-
-  preferredContactChannel?:
-    | 'PHONE'
-    | 'SMS'
-    | 'WHATSAPP'
-    | 'APP';
+  sexAtBirth?: 'FEMALE' | 'MALE' | 'INTERSEX' | 'NOT_RECORDED';
 
   assignedClinicianId: string;
 
@@ -215,7 +207,8 @@ export type CoordinatorReview = {
     condition?: string | null;
     phone?: string | null;
     whatsapp?: string | null;
-    preferredContactChannel?: string;
+    communicationPreferences?: PatientCommunicationPreferences;
+    whatsappConsentStatus?: 'GRANTED' | 'DECLINED' | 'OPTED_OUT' | null;
   };
 };
 
@@ -254,7 +247,7 @@ export type CareQueueTask = {
     condition?: string | null;
     phone?: string | null;
     whatsapp?: string | null;
-    preferredContactChannel?: string;
+    communicationPreferences?: PatientCommunicationPreferences;
   };
 };
 
@@ -414,7 +407,7 @@ export type Appointment = {
   endsAt: string;
   type: 'FOLLOW_UP' | 'LAB_REVIEW' | 'GENERAL';
   reason?: string;
-  status: 'SCHEDULED' | 'NEEDS_RESCHEDULE' | 'COMPLETED' | 'CANCELLED' | 'NO_SHOW';
+  status: 'REQUESTED' | 'SCHEDULED' | 'NEEDS_RESCHEDULE' | 'COMPLETED' | 'CANCELLED' | 'NO_SHOW';
   source?: 'MANUAL' | 'CARE_PLAN';
   patientReviewId?: string;
   rescheduleNote?: string;
@@ -727,7 +720,7 @@ export type ApexCareEnrollment = {
   enrolledAt?: string;
   createdAt?: string;
   updatedAt?: string;
-  patient?: Pick<Patient, '_id' | 'name' | 'conditions' | 'medicalRecordNumber' | 'phone' | 'preferredContactChannel' | 'preferredLanguage'>;
+  patient?: Pick<Patient, '_id' | 'name' | 'conditions' | 'medicalRecordNumber' | 'phone' | 'communicationPreferences' | 'preferredLanguage'>;
   assessment?: { _id?: string; remarks?: string; assessmentData?: Record<string, unknown>; completedAt?: string } | null;
   nutritionPlan?: NutritionPlan | null;
   dietitianReferrals?: Array<{ _id: string; reason: string; status: string; createdAt?: string }>;
@@ -940,7 +933,7 @@ export type ApexCareCoordinatorPatientItem = {
     phone?: string;
     whatsapp?: string;
     preferredLanguage?: string;
-    preferredContactChannel?: 'PHONE' | 'SMS' | 'WHATSAPP' | 'APP';
+    communicationPreferences?: PatientCommunicationPreferences;
     enrollmentStatus?: string;
     conditions?: Array<{ code: string; status?: string; diagnosedAt?: string }>;
     status?: string;

@@ -1,4 +1,4 @@
-.clinic-governance{position:relative;overflow:hidden;padding:clamp(18px,2.4vw,28px);border-color:color-mix(in srgb,var(--color-primary) 15%,var(--line));background:linear-gradient(145deg,rgba(255,255,255,.88),rgba(234,243,255,.6))}
+.clinic-governance{position:relative;overflow:hidden;padding:clamp(18px,2.4vw,28px);border-color:color-mix(in srgb,var(--color-primary) 15%,var(--line));background:linear-gradient(145deg,rgba(255,255,255,.88),rgba(242, 247, 246, .6))}
 .governance-heading{align-items:flex-start;margin-bottom:12px}
 .governance-heading h2{margin:4px 0 9px;font-size:clamp(20px,2vw,25px);letter-spacing:-.04em;color:var(--ink)}
 .governance-icon{display:grid;place-items:center;width:40px;height:40px;flex:0 0 auto;border:1px solid color-mix(in srgb,var(--color-primary) 18%,transparent);border-radius:13px;background:var(--color-primary-soft);color:var(--color-primary-hover)}

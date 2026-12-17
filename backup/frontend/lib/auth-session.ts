@@ -38,6 +38,12 @@ export function setAccessToken(token: string | null) {
 
 export function getAccessToken() { return accessToken; }
 
+function isPatientSession() {
+  if (typeof window === 'undefined') return false;
+  try { return (JSON.parse(localStorage.getItem('apexcare_user') || '{}') as { roles?: string[] }).roles?.includes('PATIENT') === true; } catch { return false; }
+}
+function sessionEndpoint(kind: 'refresh' | 'logout') { return `${API}/${isPatientSession() ? 'patient-auth' : 'auth'}/${kind}`; }
+
 export function clearAuthState() {
   accessToken = null;
   sharedToken = null;
@@ -56,7 +62,7 @@ function publishToken(token: string) {
 }
 
 async function performRefresh(): Promise<string> {
-  const response = await fetch(`${API}/auth/refresh`, { method: 'POST', credentials: 'include', cache: 'no-store' });
+  const response = await fetch(sessionEndpoint('refresh'), { method: 'POST', credentials: 'include', cache: 'no-store' });
   const body = await response.json().catch(() => ({}));
   if (!response.ok || typeof body?.data?.accessToken !== 'string') {
     const error = Object.assign(new Error(body?.error?.message || 'Your session has expired.'), { code: body?.error?.code || 'AUTH_INVALID', status: response.status });
@@ -120,7 +126,7 @@ export function refreshAccessToken(): Promise<string> {
 
 export async function logoutSession(): Promise<void> {
   try {
-    await fetch(`${API}/auth/logout`, { method: 'POST', credentials: 'include', cache: 'no-store' });
+    await fetch(sessionEndpoint('logout'), { method: 'POST', credentials: 'include', cache: 'no-store' });
   } finally {
     clearAuthState();
   }

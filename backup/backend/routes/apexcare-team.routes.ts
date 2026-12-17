@@ -24,6 +24,11 @@ import { ApexCareEnrollment, ApexCareGeneralHistory, ApexCareReferral, CarePlan,
 import { APEX_GENERAL_HISTORY_QUESTIONNAIRE_VERSION, APEX_GENERAL_HISTORY_QUESTIONS } from '../apexcare-general-history-questionnaire.js';
 
 import * as Common from './shared.js';
+
+function boundedQueryLimit(value: unknown, fallback = 200) {
+  const parsed = typeof value === 'string' ? Number(value) : Number.NaN;
+  return Number.isFinite(parsed) ? Math.max(1, Math.min(500, Math.floor(parsed))) : fallback;
+}
 const { conditionCodes, objectIdSchema, registerSchema, visitReviewSchema, patientReviewCompletionSchema, coordinatorEscalationResolutionSchema, coordinatorReviewContactSchema, loginSchema, passwordChangeSchema, clinicianPatientSchema, enrolPatientSchema, enrollmentProfileSchema, medicationDraftItemSchema, prescriptionDocumentSchema, medicationSubmitSchema, medicationFinalizeSchema, clinicalReviewDecisionSchema, apexCareClinicalReviewDecisionSchema, coordinatorCallSchema, apexGeneralHistoryAnswerSchema, apexGeneralHistorySaveSchema, medicationDraftCreateSchema, medicationDraftReviewSchema, dietitianAssessmentSchema, diagnosisRecordSchema, staffCreateSchema, staffStatusSchema, vitalRecordSchema, opdVisitSchema, carePlanAdjustmentSchema, taskCompleteSchema, serviceCaseSchema, serviceCaseQuerySchema, deactivatePatientSchema, carePlanSchema, parseOrReply, authContext, findApexCareOrganization, routeParam, findAccessiblePatient, publicRouter, protectedRouter, careTaskPriority, isDuplicateKey, reservePatientSlot, isKnownValidationError } = Common;
 
 protectedRouter.post('/apexcare/patients/:patientId/nutrition-plan', requireOrganizationType('APEXCARE'), requireRoles('APEXCARE_DIETITIAN'), async (req: Request, res, next) => {
@@ -40,6 +45,7 @@ protectedRouter.post('/apexcare/patients/:patientId/nutrition-plan', requireOrga
     const patientId = routeParam(req.params.patientId, 'patientId');
     const enrollment = await ApexCareEnrollment.findOne({ patientId, apexcareOrganizationId: auth.organizationId, status: 'ACTIVE' }).lean();
     if (!enrollment) { res.status(404).json({ error: { code: 'APEXCARE_ENROLLMENT_NOT_FOUND', message: 'Active ApexCare enrollment not found.' } }); return; }
+    if (enrollment.coordinatorCallStatus !== 'CONTACTED') { res.status(409).json({ error: { code: 'COORDINATOR_CALL_REQUIRED', message: 'The coordinator must complete the patient contact before the dietitian records a nutrition plan.' } }); return; }
     const patient = await Patient.findOne({ _id: patientId, organizationId: enrollment.clinicOrganizationId, status: 'ACTIVE' }).select('name conditions').lean();
     if (!patient) { res.status(404).json({ error: { code: 'PATIENT_NOT_FOUND', message: 'Patient not found.' } }); return; }
     if (!patient.conditions.some((condition) => condition.code === 'HYPERTENSION' && condition.status !== 'INACTIVE')) {
@@ -127,7 +133,7 @@ protectedRouter.post('/apexcare/patients/:patientId/nutrition-plan', requireOrga
     res.status(201).json({ data: { assessment, nutritionPlan, carePlanAttached: Boolean(activeCarePlan) } });
   } catch (error) { next(error); }
 });
-protectedRouter.get('/apexcare/care-plan-review-queue', requireOrganizationType('APEXCARE'), requireRoles('APEXCARE_DOCTOR'), async (req: Request, res, next) => {
+protectedRouter.get('/apexcare/care-plan-review-queue', requireOrganizationType('APEXCARE'), requireRoles('APEXCARE_COORDINATOR'), async (req: Request, res, next) => {
   try {
     const auth = authContext(req);
     const drafts = await CarePlanDraft.find({ status: { $in: ['GENERATED', 'CLINICIAN_REVIEW'] }, fallbackEligibleAt: { $lte: new Date() } }).sort({ fallbackEligibleAt: 1 }).limit(500).lean();
@@ -138,7 +144,7 @@ protectedRouter.get('/apexcare/care-plan-review-queue', requireOrganizationType(
   } catch (error) { next(error); }
 });
 
-protectedRouter.patch('/apexcare/patients/:patientId/hypertension/care-plan-drafts/:draftId/fallback-approve', requireOrganizationType('APEXCARE'), requireRoles('APEXCARE_DOCTOR'), async (req: Request, res, next) => {
+protectedRouter.patch('/apexcare/patients/:patientId/hypertension/care-plan-drafts/:draftId/fallback-approve', requireOrganizationType('APEXCARE'), requireRoles('APEXCARE_COORDINATOR'), async (req: Request, res, next) => {
   try {
     const auth = authContext(req);
     const patientId = routeParam(req.params.patientId, 'patientId');
@@ -164,6 +170,12 @@ protectedRouter.get('/apexcare/service-cases', requireOrganizationType('APEXCARE
   try {
     const auth = authContext(req);
     const filter: Record<string, unknown> = {};
+    const limit = boundedQueryLimit(req.query.limit, 200);
+    if (typeof req.query.clinicId === 'string' && req.query.clinicId.trim()) {
+      const clinicId = req.query.clinicId.trim();
+      if (!mongoose.isValidObjectId(clinicId)) { res.status(422).json({ error: { code: 'INVALID_CLINIC_ID', message: 'A valid clinic filter is required.' } }); return; }
+      filter.clinicOrganizationId = new mongoose.Types.ObjectId(clinicId);
+    }
     if (auth.roles.includes('APEXCARE_DIETITIAN')) filter.service = 'DIETITIAN';
     if (auth.roles.includes('APEXCARE_SPECIALIST')) filter.service = 'ENDOCRINOLOGY';
     if (!auth.roles.includes('APEXCARE_COORDINATOR') && !auth.roles.includes('APEXCARE_DIETITIAN') && !auth.roles.includes('APEXCARE_SPECIALIST')) {
@@ -173,8 +185,18 @@ protectedRouter.get('/apexcare/service-cases', requireOrganizationType('APEXCARE
       ...filter,
       apexcareOrganizationId: auth.organizationId,
       ...(auth.roles.includes('APEXCARE_COORDINATOR') ? {} : { assignedApexcareUserId: auth.userId }),
-    }).sort({ createdAt: -1 }).limit(200).lean();
-    res.json({ data: cases });
+    }).sort({ createdAt: -1 }).limit(limit).lean();
+    const [clinics, patients] = cases.length ? await Promise.all([
+      Organization.find({ _id: { $in: cases.map((item) => item.clinicOrganizationId) }, type: 'CLINIC' }).select('name status').lean(),
+      Patient.find({ $or: cases.map((item) => ({ _id: item.patientId, organizationId: item.clinicOrganizationId })), status: 'ACTIVE' }).select('name medicalRecordNumber').lean(),
+    ]) : [[], []];
+    const clinicById = new Map(clinics.map((clinic) => [String(clinic._id), clinic]));
+    const patientById = new Map(patients.map((patient) => [String(patient._id), patient]));
+    res.json({ data: cases.map((item) => ({
+      ...item,
+      clinic: clinicById.get(String(item.clinicOrganizationId)) ? { _id: String(item.clinicOrganizationId), name: clinicById.get(String(item.clinicOrganizationId))!.name } : null,
+      patient: patientById.get(String(item.patientId)) || null,
+    })) });
   } catch (error) { next(error); }
 });
 
@@ -187,7 +209,7 @@ protectedRouter.get('/apexcare/service-cases/:caseId', requireOrganizationType('
     const isAssigned = String(serviceCase.assignedApexcareUserId || '') === auth.userId;
     if (!isCoordinator && !isAssigned) { res.status(403).json({ error: { code: 'FORBIDDEN', message: 'Only the assigned Apexcare provider can access this service case.' } }); return; }
     const patient = await Patient.findOne({ _id: serviceCase.patientId, organizationId: serviceCase.clinicOrganizationId, status: 'ACTIVE' })
-      .select('name dateOfBirth sexAtBirth preferredLanguage preferredContactChannel conditions assignedClinicianId')
+      .select('name dateOfBirth sexAtBirth preferredLanguage conditions assignedClinicianId')
       .lean();
     res.json({ data: { serviceCase, patient } });
   } catch (error) { next(error); }

@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { Router, raw, type NextFunction, type Request, type Response } from 'express';
 import { z, ZodError } from 'zod';
 import { env } from '../config.js';
-import { issueAccessToken, requireOrganizationType, requireRoles, type AuthenticatedRequest } from '../auth.js';
+import { issueAccessToken, requireOrganizationType, requireRoles, type AuthenticatedRequest, type AuthContext as StaffAuthContext } from '../auth.js';
 import { enqueueOutboxEvent } from '../outbox.js';
 import { listNotifications, markAllNotificationsRead, markNotificationRead } from '../notifications.js';
 import { scheduleApexCareReferralEscalation, scheduleCarePlanReviewSla, scheduleCareTaskReminder, scheduleCoordinatorCallSla, scheduleHypertensionDraftGeneration, schedulePrescriptionAnalysis, schedulePrescriptionVerification } from '../queues.js';
@@ -75,14 +75,9 @@ export const coordinatorReviewContactSchema = z.object({
 export const loginSchema = z.object({ email: z.string().email(), password: z.string().min(1) });
 export const passwordChangeSchema = z.object({ currentPassword: z.string().min(1), newPassword: z.string().min(12).max(128) });
 export const clinicianPatientSchema = z.object({
-  medicalRecordNumber: z.string().trim().min(1).max(64).optional(),
   name: z.object({ first: z.string().trim().min(1).max(80), last: z.string().trim().max(80).optional() }),
   ageAtRegistration: z.number().int().min(0).max(130),
-  sexAtBirth: z.enum(['FEMALE', 'MALE', 'INTERSEX', 'NOT_RECORDED']).optional(),
-  phone: z.string().trim().min(7).max(25).optional(),
-  whatsapp: z.string().trim().min(7).max(25).optional(),
-  preferredLanguage: z.string().trim().min(2).max(20).default('en'),
-  preferredContactChannel: z.enum(['PHONE', 'SMS', 'WHATSAPP', 'APP']).default('PHONE'),
+  sexAtBirth: z.enum(['FEMALE', 'MALE', 'INTERSEX', 'NOT_RECORDED']).default('NOT_RECORDED'),
   assignedClinicianId: objectIdSchema.optional(),
   diagnosis: z.object({
     condition: z.enum(['HYPERTENSION', 'TYPE_2_DIABETES', 'DYSLIPIDEMIA', 'PCOS']),
@@ -95,15 +90,14 @@ export const enrolPatientSchema = z.object({
   communicationConsent: z.literal(true),
   consentMethod: z.enum(['VERBAL', 'WRITTEN', 'DIGITAL']),
   consentVersion: z.string().trim().min(1).max(40),
+  whatsappConsentGiven: z.boolean().default(false),
 });
 
 export const enrollmentProfileSchema = z.object({
-  phone: z.string().trim().min(7).max(25),
-  whatsapp: z.string().trim().min(7).max(25).optional(),
+  phone: z.string().trim().regex(/^\+[1-9]\d{7,14}$/, 'Enter a valid phone number in international format.'),
+  whatsapp: z.string().trim().regex(/^\+[1-9]\d{7,14}$/, 'Enter a valid WhatsApp number in international format.').optional(),
   dateOfBirth: z.coerce.date(),
-  sexAtBirth: z.enum(['FEMALE', 'MALE', 'INTERSEX', 'NOT_RECORDED']).optional(),
   preferredLanguage: z.string().trim().min(2).max(20).optional(),
-  preferredContactChannel: z.enum(['PHONE', 'SMS', 'WHATSAPP', 'APP']).optional(),
 });
 
 export const medicationDraftItemSchema = z.object({
@@ -448,10 +442,16 @@ export function parseOrReply<T>(schema: z.ZodType<T>, body: unknown, res: Respon
   return parsed.data;
 }
 
-export function authContext(req: Request) {
+export type RouteAuthContext = StaffAuthContext & {
+  principalType?: 'STAFF' | 'PATIENT';
+  patientId?: string;
+  patientIdentityId?: string;
+};
+
+export function authContext(req: Request): RouteAuthContext {
   const auth = (req as AuthenticatedRequest).auth;
   if (!auth) throw new Error('Authentication context missing after authentication middleware.');
-  return auth;
+  return auth as RouteAuthContext;
 }
 
 export async function findApexCareOrganization() {

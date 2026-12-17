@@ -60,6 +60,7 @@ export function ApexRoleGate({ children, allowed }: { children: React.ReactNode;
       if (user.mustChangePassword) { router.replace('/account/password'); return; }
       if (!user.roles.some((role) => allowed.includes(role))) { router.replace('/apex'); return; }
       localStorage.setItem('apexcare_user', JSON.stringify(user));
+      window.dispatchEvent(new Event('apexcare:auth-ready'));
       setReady(true);
     }).catch(() => { localStorage.removeItem('apexcare_user'); router.replace('/apex/login'); });
     const expired = () => router.replace('/apex/login');

@@ -1,7 +1,7 @@
 import bcrypt from 'bcrypt';
 import mongoose from 'mongoose';
 import { ensureCarePlanExecution, attachCarePlanTasksToExecution, getCarePlanExecution, getMilestoneDay, transitionCarePlanMilestone } from '../care-plan-execution.js';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { Router, raw, type NextFunction, type Request, type Response } from 'express';
 import { z, ZodError } from 'zod';
 import { env } from '../config.js';
@@ -11,7 +11,7 @@ import { enqueueOutboxEvent } from '../outbox.js';
 import { listNotifications, markAllNotificationsRead, markNotificationRead } from '../notifications.js';
 import { scheduleApexCareReferralEscalation, scheduleCarePlanReviewSla, scheduleCareTaskReminder, scheduleCoordinatorCallSla, scheduleHypertensionDraftGeneration, schedulePrescriptionAnalysis, schedulePrescriptionVerification } from '../queues.js';
 import { buildHypertensionProgressSummary } from '../ai.js';
-import { sendAccountInvitation, sendLoginNotification, sendRegistrationConfirmation } from '../email.js';
+import { sendAccountInvitation, sendLoginNotification, sendRegistrationConfirmation, sendPasswordResetEmail } from '../email.js';
 import { generateHypertensionVisitAssist } from '../visit-assist.js';
 import { approveHypertensionCarePlanDraft, approveHypertensionCarePlanDraftAsApexCare, generateHypertensionCarePlanDraft } from '../ai-care-plan.js';
 import { type MedicationCandidate } from '../prescription-analysis.js';
@@ -22,11 +22,33 @@ import { listCoordinatorEscalations, resolveCoordinatorEscalation } from '../coo
 import { ensureLabClinicalSignals, listClinicalSignals, reviewClinicalSignal } from '../clinical-signal.js';
 import { readPrescriptionImage, savePrescriptionImage } from '../storage.js';
 import { createLabDocument } from '../lab-document.js';
-import { ApexCareEnrollment, ApexCareGeneralHistory, ApexCareReferral, CarePlan, CarePlanDraft, CarePlanMilestone, CareTask, PatientCommunication, Diagnosis, DietitianAssessment, Organization, Patient, PatientClinicRelationship, PrescriptionDocument, MedicationDraft, MedicationRecord, MedicationHistory, ClinicalReviewCase, ClinicalReviewEvent, LabResult, ProgramConsent, Subscription, User, VitalRecord, OpdVisit, ServiceCase, VisitReview, PatientReview, LabDocument, LabInterpretation, type Role } from '../models.js';
+import { ApexCareEnrollment, ApexCareGeneralHistory, ApexCareReferral, CarePlan, CarePlanDraft, CarePlanMilestone, CareTask, PatientCommunication, Diagnosis, DietitianAssessment, Organization, Patient, PatientClinicRelationship, PrescriptionDocument, MedicationDraft, MedicationRecord, MedicationHistory, ClinicalReviewCase, ClinicalReviewEvent, LabResult, ProgramConsent, Subscription, User, AuthAudit,   SupportTicket, VitalRecord, OpdVisit, ServiceCase, VisitReview, PatientReview, LabDocument, LabInterpretation, type Role } from '../models.js';
 import { APEX_GENERAL_HISTORY_QUESTIONNAIRE_VERSION, APEX_GENERAL_HISTORY_QUESTIONS } from '../apexcare-general-history-questionnaire.js';
 
 import * as Common from './shared.js';
 const { conditionCodes, objectIdSchema, registerSchema, visitReviewSchema, patientReviewCompletionSchema, coordinatorEscalationResolutionSchema, coordinatorReviewContactSchema, loginSchema, passwordChangeSchema, clinicianPatientSchema, enrolPatientSchema, enrollmentProfileSchema, medicationDraftItemSchema, prescriptionDocumentSchema, medicationSubmitSchema, medicationFinalizeSchema, clinicalReviewDecisionSchema, apexCareClinicalReviewDecisionSchema, coordinatorCallSchema, apexGeneralHistoryAnswerSchema, apexGeneralHistorySaveSchema, medicationDraftCreateSchema, medicationDraftReviewSchema, dietitianAssessmentSchema, diagnosisRecordSchema, staffCreateSchema, staffStatusSchema, vitalRecordSchema, opdVisitSchema, carePlanAdjustmentSchema, taskCompleteSchema, serviceCaseSchema, serviceCaseQuerySchema, deactivatePatientSchema, carePlanSchema, parseOrReply, authContext, findApexCareOrganization, routeParam, findAccessiblePatient, publicRouter, protectedRouter, careTaskPriority, isDuplicateKey, reservePatientSlot, isKnownValidationError } = Common;
+
+function maskLoginEmail(value: string) {
+  const [local, domain] = value.toLowerCase().split('@');
+  if (!domain) return 'unknown';
+  return `${local.slice(0, 1)}${local.length > 1 ? '***' : ''}@${domain}`;
+}
+
+async function recordLoginAudit(req: Request, input: { event: 'LOGIN_SUCCESS' | 'LOGIN_FAILURE'; email: string; user?: any; reasonCode?: string }) {
+  await AuthAudit.create({
+    userId: input.user?._id,
+    organizationId: input.user?.organizationId,
+    identifierMasked: maskLoginEmail(input.email),
+    identityType: 'USER',
+    roles: input.user?.roles ?? [],
+    event: input.event,
+    outcome: input.event === 'LOGIN_SUCCESS' ? 'SUCCESS' : 'FAILURE',
+    reasonCode: input.reasonCode,
+    ipAddress: req.ip?.slice(0, 64),
+    userAgent: req.get('user-agent')?.slice(0, 300),
+  }).catch(() => undefined);
+}
+
 
 protectedRouter.get('/clinic-team', requireRoles('CLINIC_ADMIN'), async (req: Request, res, next) => {
   try {
@@ -53,12 +75,13 @@ protectedRouter.post('/clinic-team', requireRoles('CLINIC_ADMIN'), async (req: R
       roles: [input.role],
       mustChangePassword: true,
     });
-    const emailNotificationSent = await sendAccountInvitation({
+    const invitation = await sendAccountInvitation({
       name: user.name,
       email: user.email,
       roles: user.roles,
       temporaryPassword: input.temporaryPassword,
     });
+    const emailNotificationSent = invitation.sent;
     res.status(201).json({
       data: {
         id: user.id,
@@ -68,6 +91,7 @@ protectedRouter.post('/clinic-team', requireRoles('CLINIC_ADMIN'), async (req: R
         status: user.status,
         mustChangePassword: true,
         emailNotificationSent,
+        message: invitation.message,
       },
     });
   } catch (error) {
@@ -134,6 +158,224 @@ publicRouter.post('/auth/register-organization', async (req: Request, res: Respo
     next(error);
   }
 });
+// ---------------------------------------------------------------------------
+// Password recovery
+// ---------------------------------------------------------------------------
+
+const forgotPasswordSchema = z.object({
+  email: z.string().trim().email().max(254),
+});
+
+const resetPasswordSchema = z.object({
+  token: z.string().trim().regex(/^[a-f0-9]{64}$/i, 'Invalid reset token.'),
+  newPassword: z.string().min(12).max(128),
+});
+
+const passwordResetAccepted = (res: Response) => res.status(202).json({
+  data: {
+    success: true,
+    message: 'If an active ApexCare account exists for that email, a password reset link has been sent.',
+  },
+});
+
+// Request a password-reset email.
+publicRouter.post('/auth/forgot-password', async (req: Request, res: Response, next) => {
+  try {
+    const input = parseOrReply(forgotPasswordSchema, req.body, res);
+    if (!input) return;
+
+    const user = await User.findOne({
+      email: input.email.toLowerCase(),
+      status: 'ACTIVE',
+    }).select('name email roles organizationId');
+
+    // Never reveal whether an account exists.
+    if (!user) {
+      passwordResetAccepted(res);
+      return;
+    }
+
+    const now = new Date();
+
+    const organizationIsActive = await Organization.exists({
+      _id: user.organizationId,
+      status: 'ACTIVE',
+    });
+
+    if (!organizationIsActive) {
+      passwordResetAccepted(res);
+      return;
+    }
+
+    // Generate a cryptographically secure, 32-byte token.
+    const rawToken = randomBytes(32).toString('hex');
+    const tokenHash = createHash('sha256')
+      .update(rawToken)
+      .digest('hex');
+
+    // Enforce a 60-second resend cooldown atomically.
+    const reserved = await User.updateOne(
+      {
+        _id: user._id,
+        status: 'ACTIVE',
+        $or: [
+          { passwordResetRequestedAt: { $exists: false } },
+          {
+            passwordResetRequestedAt: {
+              $lte: new Date(now.getTime() - 60_000),
+            },
+          },
+        ],
+      },
+      {
+        $set: {
+          passwordResetTokenHash: tokenHash,
+          passwordResetExpiresAt: new Date(
+            now.getTime() + 30 * 60 * 1000,
+          ),
+          passwordResetRequestedAt: now,
+        },
+      },
+    );
+
+    if (reserved.modifiedCount !== 1) {
+      passwordResetAccepted(res);
+      return;
+    }
+
+    let emailSent = false;
+
+    try {
+      emailSent = await sendPasswordResetEmail({
+        name: user.name,
+        email: user.email,
+        roles: user.roles,
+        token: rawToken,
+      });
+    } catch (emailError) {
+      console.warn(
+        'Password reset email could not be sent.',
+        emailError,
+      );
+    }
+
+    // Remove the usable token if email delivery fails.
+    if (!emailSent) {
+      await User.updateOne(
+        {
+          _id: user._id,
+          passwordResetTokenHash: tokenHash,
+        },
+        {
+          $unset: {
+            passwordResetTokenHash: 1,
+            passwordResetExpiresAt: 1,
+          },
+        },
+      );
+    }
+
+    passwordResetAccepted(res);
+  } catch (error) {
+    next(error);
+  }
+});
+
+// Validate the token and save the new password.
+publicRouter.post('/auth/reset-password', async (req: Request, res: Response, next) => {
+  try {
+    const input = parseOrReply(resetPasswordSchema, req.body, res);
+    if (!input) return;
+
+    const now = new Date();
+
+    const tokenHash = createHash('sha256')
+      .update(input.token)
+      .digest('hex');
+
+    const candidate = await User.findOne({
+      passwordResetTokenHash: tokenHash,
+      passwordResetExpiresAt: { $gt: now },
+      status: 'ACTIVE',
+    }).select('_id organizationId');
+
+    if (!candidate) {
+      res.status(400).json({
+        error: {
+          code: 'PASSWORD_RESET_INVALID',
+          message: 'This password reset link is invalid or has expired. Request a new link.',
+        },
+      });
+      return;
+    }
+
+    const organizationIsActive = await Organization.exists({
+      _id: candidate.organizationId,
+      status: 'ACTIVE',
+    });
+
+    if (!organizationIsActive) {
+      res.status(400).json({
+        error: {
+          code: 'PASSWORD_RESET_INVALID',
+          message: 'This password reset link is invalid or has expired. Request a new link.',
+        },
+      });
+      return;
+    }
+
+    const passwordHash = await bcrypt.hash(input.newPassword, 12);
+
+    // Compare-and-set ensures the token can only be used once.
+    const updatedUser = await User.findOneAndUpdate(
+      {
+        _id: candidate._id,
+        status: 'ACTIVE',
+        passwordResetTokenHash: tokenHash,
+        passwordResetExpiresAt: { $gt: now },
+      },
+      {
+        $set: {
+          passwordHash,
+          mustChangePassword: false,
+        },
+        $unset: {
+          passwordResetTokenHash: 1,
+          passwordResetExpiresAt: 1,
+          passwordResetRequestedAt: 1,
+        },
+      },
+      { new: true },
+    ).select('_id');
+
+    if (!updatedUser) {
+      res.status(400).json({
+        error: {
+          code: 'PASSWORD_RESET_INVALID',
+          message: 'This password reset link is invalid or has expired. Request a new link.',
+        },
+      });
+      return;
+    }
+
+    // Revoke every existing refresh session after a password reset.
+    await revokeUserRefreshSessions(
+      String(updatedUser._id),
+      'PASSWORD_RESET',
+    );
+
+    clearRefreshCookie(res);
+
+    res.json({
+      data: {
+        success: true,
+        message: 'Your password has been reset. Sign in with your new password.',
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
 
 publicRouter.post('/auth/login', async (req: Request, res: Response, next) => {
   try {
@@ -141,15 +383,18 @@ publicRouter.post('/auth/login', async (req: Request, res: Response, next) => {
     if (!input) return;
     const user = await User.findOne({ email: input.email.toLowerCase() }).select('+passwordHash');
     if (!user || user.status !== 'ACTIVE' || !(await bcrypt.compare(input.password, user.passwordHash))) {
+      await recordLoginAudit(req, { event: 'LOGIN_FAILURE', email: input.email, user, reasonCode: 'INVALID_CREDENTIALS' });
       res.status(401).json({ error: { code: 'INVALID_CREDENTIALS', message: 'Invalid email or password.' } }); return;
     }
     const organization = await Organization.exists({ _id: user.organizationId, status: 'ACTIVE' });
     if (!organization) {
+      await recordLoginAudit(req, { event: 'LOGIN_FAILURE', email: input.email, user, reasonCode: 'ORGANIZATION_INACTIVE' });
       res.status(401).json({ error: { code: 'INVALID_CREDENTIALS', message: 'Invalid email or password.' } }); return;
     }
     const token = issueAccessToken({ userId: user.id, organizationId: String(user.organizationId), roles: user.roles as Role[] });
     const refresh = await createRefreshSession(user);
     setRefreshCookie(res, refresh.rawToken, refresh.session.expiresAt);
+    await recordLoginAudit(req, { event: 'LOGIN_SUCCESS', email: input.email, user });
     void sendLoginNotification({ name: user.name, email: user.email, roles: user.roles, loggedInAt: new Date() }).catch(() => undefined);
     res.json({ data: { accessToken: token, user: { id: user.id, name: user.name, email: user.email, roles: user.roles, mustChangePassword: user.mustChangePassword } } });
   } catch (error) { next(error); }
@@ -176,12 +421,49 @@ publicRouter.post('/auth/logout', async (req: Request, res: Response, next) => {
   } catch (error) { next(error); }
 });
 
+const supportCategorySchema = z.enum(['APPLICATION_BUG', 'AUTHENTICATION', 'PATIENT_REGISTRATION', 'CLINICAL_WORKFLOW', 'LAB_REPORT', 'NOTIFICATIONS', 'FEATURE_REQUEST', 'OTHER']);
+
+protectedRouter.post('/support/tickets', async (req: Request, res, next) => {
+  try {
+    const input = z.object({ category: supportCategorySchema, subject: z.string().trim().min(4).max(160), description: z.string().trim().min(10).max(5000) }).safeParse(req.body);
+    if (!input.success) { res.status(422).json({ error: { code: 'SUPPORT_TICKET_INVALID', message: 'Provide a category, subject and description.' } }); return; }
+    const auth = authContext(req);
+    const user = await User.findById(auth.userId).select('roles').lean();
+    if (!user) { res.status(401).json({ error: { code: 'AUTH_REQUIRED', message: 'Sign in to submit a support request.' } }); return; }
+    const ticket = await SupportTicket.create({ ticketNumber: `APX-${Date.now().toString(36).toUpperCase()}-${randomBytes(2).toString('hex').toUpperCase()}`, reporterUserId: auth.userId, organizationId: auth.organizationId, reporterRole: auth.roles[0] || user.roles[0] || 'UNKNOWN', ...input.data, lastActivityAt: new Date() });
+    res.status(201).json({ data: { id: String(ticket._id), ticketNumber: ticket.ticketNumber, status: ticket.status, createdAt: ticket.createdAt } });
+  } catch (error) { next(error); }
+});
+
+protectedRouter.get('/support/tickets/mine', async (req: Request, res, next) => {
+  try {
+    const auth = authContext(req);
+    const tickets = await SupportTicket.find({ reporterUserId: auth.userId }).select('ticketNumber category subject status priority lastActivityAt createdAt').sort({ lastActivityAt: -1 }).limit(100).lean();
+    res.json({ data: tickets });
+  } catch (error) { next(error); }
+});
+
+protectedRouter.post('/support/tickets/:id/messages', async (req: Request, res, next) => {
+  try {
+    const input = z.object({ body: z.string().trim().min(1).max(5000) }).safeParse(req.body);
+    if (!input.success) { res.status(422).json({ error: { code: 'SUPPORT_MESSAGE_INVALID', message: 'Enter a message.' } }); return; }
+    const auth = authContext(req);
+    const ticket = await SupportTicket.findOne({ _id: req.params.id, reporterUserId: auth.userId });
+    if (!ticket) { res.status(404).json({ error: { code: 'SUPPORT_TICKET_NOT_FOUND', message: 'Support request not found.' } }); return; }
+    ticket.messages.push({ authorUserId: auth.userId, authorRole: auth.roles[0] || 'USER', body: input.data.body, internalNote: false, createdAt: new Date() } as any);
+    ticket.lastActivityAt = new Date();
+    if (ticket.status === 'RESOLVED') ticket.status = 'OPEN';
+    await ticket.save();
+    res.json({ data: { id: String(ticket._id), status: ticket.status, lastActivityAt: ticket.lastActivityAt } });
+  } catch (error) { next(error); }
+});
+
 protectedRouter.get('/me', async (req: Request, res, next) => {
   try {
     const auth = authContext(req);
     const [user, organization] = await Promise.all([
       User.findOne({ _id: auth.userId, organizationId: auth.organizationId }).lean(),
-      Organization.findById(auth.organizationId).select('name adminUserId').lean(),
+      Organization.findById(auth.organizationId).select('name type status phone addressLine1 addressLine2 city district state postalCode adminUserId').lean(),
     ]);
 
     if (!user) {
@@ -199,19 +481,22 @@ protectedRouter.get('/me', async (req: Request, res, next) => {
           _id: organization.adminUserId,
           organizationId: auth.organizationId,
           roles: 'CLINIC_ADMIN',
-        }).select('name email').lean()
+        }).select('name email phone').lean()
       : null;
     res.json({ data: {
       id: String(user._id),
       name: user.name,
       email: user.email,
+      phone: user.phone ?? null,
       roles: user.roles,
       organizationId: String(user.organizationId),
+      organization: organization ? { id: String(auth.organizationId), name: organization.name, type: organization.type, status: organization.status, phone: organization.phone ?? null, addressLine1: organization.addressLine1 ?? null, addressLine2: organization.addressLine2 ?? null, city: organization.city ?? null, district: organization.district ?? null, state: organization.state ?? null, postalCode: organization.postalCode ?? null } : null,
       organizationName: canViewClinicAdmin ? organization?.name ?? null : null,
       clinicAdminUser: clinicAdmin ? {
         id: String(clinicAdmin._id),
         name: clinicAdmin.name,
         username: clinicAdmin.email,
+        phone: clinicAdmin.phone ?? null,
       } : null,
       mustChangePassword: user.mustChangePassword,
     } });

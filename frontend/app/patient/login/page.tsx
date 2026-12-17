@@ -1,5 +1,2 @@
-import LoginExperience from '@/components/LoginExperience';
-
-export default function PatientLoginPage() {
-  return <LoginExperience experience="patient" />;
-}
+import PatientAccessExperience from '@/components/PatientAccessExperience';
+export default function PatientLoginPage() { return <PatientAccessExperience initialFlow="login"/>; }

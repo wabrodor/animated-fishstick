@@ -9,9 +9,9 @@
   overflow: hidden;
   color: var(--color-ink, #0b1220);
   background:
-    radial-gradient(ellipse at 14% 12%, rgba(22, 119, 255, .13), transparent 39%),
+    radial-gradient(ellipse at 14% 12%, rgba(8, 122, 98, .13), transparent 39%),
     radial-gradient(ellipse at 88% 82%, rgba(8, 122, 98, .08), transparent 34%),
-    linear-gradient(145deg, #edf5ff 0%, #f7faff 52%, #eaf2fc 100%);
+    linear-gradient(145deg, #F4F8F7 0%, #FAFCFC 52%, #F1F5F4 100%);
 }
 
 .auth-recovery-page::before,
@@ -30,7 +30,7 @@
 .auth-recovery-page::before {
   top: -150px;
   left: -120px;
-  background: rgba(63, 145, 255, .10);
+  background: rgba(75, 157, 141, .10);
 }
 
 .auth-recovery-page::after {
@@ -80,10 +80,10 @@
 .auth-recovery-brand-label {
   margin-left: auto;
   padding: 6px 9px;
-  border: 1px solid rgba(22, 119, 255, .10);
+  border: 1px solid rgba(8, 122, 98, .10);
   border-radius: 999px;
-  color: var(--color-primary-hover, #0754c2);
-  background: var(--color-primary-soft, #eaf3ff);
+  color: var(--color-primary-hover, #06624F);
+  background: var(--color-primary-soft, #F2F7F6);
   font-size: 9px;
   font-weight: 800;
   letter-spacing: .09em;
@@ -96,11 +96,11 @@
   display: grid;
   place-items: center;
   margin-top: 24px;
-  border: 1px solid rgba(22, 119, 255, .12);
+  border: 1px solid rgba(8, 122, 98, .12);
   border-radius: 16px;
-  color: var(--color-primary-hover, #0754c2);
-  background: linear-gradient(145deg, #f5f9ff, #eaf3ff);
-  box-shadow: inset 0 1px rgba(255, 255, 255, .9), 0 8px 22px rgba(22, 119, 255, .07);
+  color: var(--color-primary-hover, #06624F);
+  background: linear-gradient(145deg, #F9FBFB, #F2F7F6);
+  box-shadow: inset 0 1px rgba(255, 255, 255, .9), 0 8px 22px rgba(8, 122, 98, .07);
 }
 
 .auth-recovery-icon--success {
@@ -116,7 +116,7 @@
 
 .auth-recovery-heading .eyebrow,
 .auth-recovery-result .eyebrow {
-  color: var(--color-primary-hover, #0754c2);
+  color: var(--color-primary-hover, #06624F);
   font-size: 10px;
   font-weight: 800;
   letter-spacing: .11em;
@@ -196,9 +196,9 @@
 }
 
 .auth-recovery-card .field input:focus {
-  border-color: rgba(22, 119, 255, .55);
+  border-color: rgba(8, 122, 98, .55);
   background: #fff;
-  box-shadow: 0 0 0 4px rgba(22, 119, 255, .10);
+  box-shadow: 0 0 0 4px rgba(8, 122, 98, .10);
 }
 
 .auth-recovery-card .field input:disabled {
@@ -217,8 +217,8 @@
   border: 0;
   border-radius: 14px;
   color: #fff;
-  background: linear-gradient(110deg, var(--color-primary, #1677ff), var(--color-primary-hover, #0754c2));
-  box-shadow: 0 10px 24px rgba(22, 119, 255, .20);
+  background: linear-gradient(110deg, var(--color-primary, #087A62), var(--color-primary-hover, #06624F));
+  box-shadow: 0 10px 24px rgba(8, 122, 98, .20);
   font: inherit;
   font-size: 13px;
   font-weight: 780;
@@ -230,7 +230,7 @@
 
 .auth-recovery-submit:hover:not(:disabled) {
   transform: translateY(-1px);
-  box-shadow: 0 13px 28px rgba(22, 119, 255, .24);
+  box-shadow: 0 13px 28px rgba(8, 122, 98, .24);
 }
 
 .auth-recovery-submit:disabled {
@@ -253,7 +253,7 @@
 }
 
 .auth-recovery-secondary:hover {
-  border-color: rgba(22, 119, 255, .28);
+  border-color: rgba(8, 122, 98, .28);
   background: #fff;
 }
 
@@ -281,7 +281,7 @@
 }
 
 .auth-recovery-token-notice a {
-  color: #0754c2;
+  color: #06624F;
   font-weight: 750;
   text-decoration: none;
 }
@@ -302,7 +302,7 @@
   align-items: center;
   gap: 7px;
   margin-top: 21px;
-  color: var(--color-primary-hover, #0754c2);
+  color: var(--color-primary-hover, #06624F);
   font-size: 12px;
   font-weight: 750;
   text-decoration: none;
@@ -360,12 +360,12 @@
 }
 
 .password-visibility-toggle:hover:not(:disabled) {
-  color: var(--color-primary-hover, #0754c2);
-  background: rgba(22, 119, 255, .08);
+  color: var(--color-primary-hover, #06624F);
+  background: rgba(8, 122, 98, .08);
 }
 
 .password-visibility-toggle:focus-visible {
-  outline: 2px solid var(--color-primary, #1677ff);
+  outline: 2px solid var(--color-primary, #087A62);
   outline-offset: 1px;
 }
 
@@ -381,7 +381,7 @@
 }
 
 .login-forgot-password-row a {
-  color: var(--color-primary-hover, #0754c2);
+  color: var(--color-primary-hover, #06624F);
   font-size: 12px;
   font-weight: 750;
   text-decoration: none;

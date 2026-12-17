@@ -15,6 +15,14 @@ export type Role = (typeof roles)[number];
 const organizationSchema = new Schema(
   {
     name: { type: String, required: true, trim: true, maxlength: 160 },
+    // Clinic contact details live on the organization as the single source of truth.
+    addressLine1: { type: String, trim: true, maxlength: 180 },
+    addressLine2: { type: String, trim: true, maxlength: 180 },
+    city: { type: String, trim: true, maxlength: 100 },
+    district: { type: String, trim: true, maxlength: 100 },
+    state: { type: String, trim: true, maxlength: 100 },
+    postalCode: { type: String, trim: true, maxlength: 12 },
+    phone: { type: String, trim: true, maxlength: 25 },
     type: {
       type: String,
       enum: ["CLINIC", "APEXCARE"],
@@ -56,6 +64,7 @@ const userSchema = new Schema(
       index: true,
     },
     name: { type: String, required: true, trim: true, maxlength: 120 },
+    phone: { type: String, trim: true, maxlength: 25 },
     email: {
       type: String,
       required: true,
@@ -119,11 +128,6 @@ const patientSchema = new Schema(
       trim: true,
       maxlength: 20,
     },
-    preferredContactChannel: {
-      type: String,
-      enum: ["PHONE", "SMS", "WHATSAPP", "APP"],
-      default: "PHONE",
-    },
     assignedClinicianId: {
       type: Schema.Types.ObjectId,
       ref: "User",
@@ -163,6 +167,23 @@ const patientSchema = new Schema(
       acceptedByUserId: { type: Schema.Types.ObjectId, ref: "User" },
       communicationConsent: { type: Boolean },
     },
+    communicationPreferences: {
+      phoneCalls: { type: Boolean },
+      whatsappMessages: { type: Boolean },
+      appNotifications: { type: Boolean },
+      updatedAt: Date,
+      updatedByUserId: { type: Schema.Types.ObjectId, ref: "User" },
+      updatedByPatientIdentityId: { type: Schema.Types.ObjectId, ref: "PatientPortalIdentity" },
+      updatedSource: { type: String, enum: ["PATIENT", "STAFF", "SYSTEM"] },
+    },
+    whatsappConsent: {
+      status: { type: String, enum: ["GRANTED", "DECLINED", "OPTED_OUT"] },
+      recordedAt: Date,
+      recordedByUserId: { type: Schema.Types.ObjectId, ref: "User" },
+      recordedByPatientIdentityId: { type: Schema.Types.ObjectId, ref: "PatientPortalIdentity" },
+      source: { type: String, trim: true, maxlength: 80 },
+      purpose: { type: String, enum: ["CARE_REMINDERS"] },
+    },
     labAiProcessingConsent: {
       status: { type: String, enum: ["GRANTED", "DECLINED"] },
       policyVersion: { type: String, trim: true, maxlength: 80 },
@@ -183,6 +204,79 @@ patientSchema.index(
   { unique: true },
 );
 patientSchema.index({ organizationId: 1, phone: 1 });
+
+// Patient portal access is intentionally separate from staff User accounts.
+// Contact phone numbers may be shared by family members; patient identity is
+// established by this unique account record and its own activation/login ID.
+const patientPortalIdentitySchema = new Schema(
+  {
+    organizationId: { type: Schema.Types.ObjectId, ref: "Organization", required: true, index: true },
+    patientId: { type: Schema.Types.ObjectId, ref: "Patient", required: true, index: true },
+    activationId: { type: String, required: true, trim: true, uppercase: true },
+    activationCodeHash: { type: String, select: false },
+    activationCodeExpiresAt: Date,
+    activationCodeFailedAttempts: { type: Number, default: 0, min: 0 },
+    activationLockedUntil: Date,
+    status: { type: String, enum: ["INVITED", "ACTIVE", "SUSPENDED", "REVOKED"], default: "INVITED", index: true },
+    verifiedPhone: { type: String, trim: true, maxlength: 20 },
+    phoneVerifiedAt: Date,
+    pinHash: { type: String, select: false },
+    pinFailedAttempts: { type: Number, default: 0, min: 0 },
+    pinLockedUntil: Date,
+    otpResendAfterAt: Date,
+    activatedAt: Date,
+    lastLoginAt: Date,
+  },
+  { timestamps: true },
+);
+patientPortalIdentitySchema.index({ activationId: 1 }, { unique: true });
+patientPortalIdentitySchema.index({ organizationId: 1, patientId: 1 }, { unique: true });
+
+const patientOtpChallengeSchema = new Schema(
+  {
+    identityId: { type: Schema.Types.ObjectId, ref: "PatientPortalIdentity", required: true, index: true },
+    organizationId: { type: Schema.Types.ObjectId, ref: "Organization", required: true, index: true },
+    patientId: { type: Schema.Types.ObjectId, ref: "Patient", required: true, index: true },
+    phone: { type: String, required: true, trim: true, maxlength: 20 },
+    purpose: { type: String, enum: ["ACTIVATION", "LOGIN", "PIN_RESET"], required: true, index: true },
+    codeHash: { type: String, required: true, select: false },
+    attempts: { type: Number, default: 0, min: 0 },
+    expiresAt: { type: Date, required: true },
+    consumedAt: Date,
+    deliveryStatus: { type: String, enum: ["PENDING", "SENT", "FAILED"], default: "PENDING" },
+    providerMessageId: { type: String, trim: true, maxlength: 160 },
+  },
+  { timestamps: true },
+);
+patientOtpChallengeSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+patientOtpChallengeSchema.index({ identityId: 1, purpose: 1, createdAt: -1 });
+
+const patientPortalSessionSchema = new Schema(
+  {
+    identityId: { type: Schema.Types.ObjectId, ref: "PatientPortalIdentity", required: true, index: true },
+    organizationId: { type: Schema.Types.ObjectId, ref: "Organization", required: true, index: true },
+    tokenHash: { type: String, required: true, unique: true },
+    sessionId: { type: String, required: true, index: true },
+    expiresAt: { type: Date, required: true },
+    absoluteExpiresAt: { type: Date, required: true },
+    revokedAt: Date,
+    revocationReason: { type: String, trim: true, maxlength: 120 },
+    lastUsedAt: Date,
+  },
+  { timestamps: true },
+);
+patientPortalSessionSchema.index({ identityId: 1, revokedAt: 1 });
+patientPortalSessionSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+
+const patientAuthRateLimitSchema = new Schema(
+  {
+    _id: { type: String, required: true },
+    count: { type: Number, required: true, default: 0 },
+    expiresAt: { type: Date, required: true },
+  },
+  { versionKey: false },
+);
+patientAuthRateLimitSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 
 const patientClinicRelationshipSchema = new Schema(
   {
@@ -1874,6 +1968,7 @@ const careTaskSchema = new Schema(
     },
     completedAt: Date,
     completedByUserId: { type: Schema.Types.ObjectId, ref: "User" },
+    completedByPatientIdentityId: { type: Schema.Types.ObjectId, ref: "PatientPortalIdentity" },
     contactStatus: {
       type: String,
       enum: ["NOT_CONTACTED", "CONTACTED", "UNANSWERED", "MESSAGE_QUEUED"],
@@ -2100,7 +2195,7 @@ const patientCommunicationSchema = new Schema(
     message: { type: String, required: true, trim: true, maxlength: 4000 },
     status: {
       type: String,
-      enum: ["PENDING", "READY", "SENT", "FAILED"],
+      enum: ["PENDING", "READY", "QUEUED", "ACCEPTED", "SENT", "DELIVERED", "READ", "FAILED", "CANCELLED"],
       default: "PENDING",
       index: true,
     },
@@ -2112,10 +2207,43 @@ const patientCommunicationSchema = new Schema(
     },
     sentByUserId: { type: Schema.Types.ObjectId, ref: "User" },
     sentAt: Date,
+    providerMessageId: { type: String, trim: true, maxlength: 160, index: true },
+    templateName: { type: String, trim: true, maxlength: 100 },
+    attemptCount: { type: Number, min: 0, default: 0 },
+    deliveredAt: Date,
+    readAt: Date,
+    failedAt: Date,
+    providerErrorCode: { type: String, trim: true, maxlength: 80 },
     failureReason: { type: String, trim: true, maxlength: 1000 },
   },
   { timestamps: true },
 );
+const whatsappWebhookEventSchema = new Schema({
+  eventKey: { type: String, required: true, unique: true, trim: true, maxlength: 300 },
+  eventType: { type: String, enum: ["INBOUND", "STATUS"], required: true, index: true },
+  providerMessageId: { type: String, required: true, trim: true, maxlength: 160, index: true },
+  status: { type: String, trim: true, maxlength: 30 },
+  from: { type: String, trim: true, maxlength: 25 },
+  text: { type: String, trim: true, maxlength: 4000 },
+  timestamp: Date,
+  errorCode: { type: String, trim: true, maxlength: 80 },
+  processedAt: Date,
+}, { timestamps: true });
+const whatsappInboundMessageSchema = new Schema({
+  organizationId: { type: Schema.Types.ObjectId, ref: "Organization", index: true },
+  patientId: { type: Schema.Types.ObjectId, ref: "Patient", index: true },
+  from: { type: String, required: true, trim: true, maxlength: 25 },
+  providerMessageId: { type: String, required: true, unique: true, trim: true, maxlength: 160 },
+  text: { type: String, trim: true, maxlength: 4000 },
+  receivedAt: { type: Date, required: true },
+  matchStatus: { type: String, enum: ["MATCHED", "UNMATCHED", "AMBIGUOUS"], required: true },
+  isOptOut: { type: Boolean, default: false },
+}, { timestamps: true });
+const whatsappOptOutSchema = new Schema({
+  phone: { type: String, required: true, unique: true, trim: true, maxlength: 25 },
+  providerMessageId: { type: String, required: true, trim: true, maxlength: 160 },
+  optedOutAt: { type: Date, required: true },
+}, { timestamps: true });
 patientCommunicationSchema.index(
   { organizationId: 1, idempotencyKey: 1 },
   { unique: true },
@@ -2126,13 +2254,14 @@ patientCommunicationSchema.index({
   createdAt: -1,
 });
 patientCommunicationSchema.index(
-  { organizationId: 1, taskId: 1, purpose: 1 },
+  { organizationId: 1, taskId: 1, purpose: 1, channel: 1 },
   {
     unique: true,
     partialFilterExpression: {
       taskId: { $exists: true },
       purpose: "CARE_TASK_REMINDER",
     },
+    name: "uniq_task_reminder_per_channel",
   },
 );
 
@@ -2178,7 +2307,7 @@ const platformAuditSchema = new Schema(
     targetType: {
       type: String,
       required: true,
-      enum: ["ORGANIZATION", "USER", "SUBSCRIPTION", "SETTINGS", "CARE_PROTOCOL"],
+      enum: ["ORGANIZATION", "USER", "SUBSCRIPTION", "SETTINGS", "CARE_PROTOCOL", "SUPPORT_TICKET"],
     },
     targetId: { type: String, required: true, trim: true, maxlength: 100 },
     summary: { type: String, required: true, trim: true, maxlength: 500 },
@@ -2187,6 +2316,132 @@ const platformAuditSchema = new Schema(
   { timestamps: true },
 );
 platformAuditSchema.index({ createdAt: -1 });
+
+
+
+const aiAnalysisSchema = new Schema(
+  {
+    organizationId: {
+      type: Schema.Types.ObjectId,
+      ref: "Organization",
+      required: true,
+      index: true,
+    },
+    patientId: {
+      type: Schema.Types.ObjectId,
+      ref: "Patient",
+      required: true,
+      index: true,
+    },
+    requestedByUserId: {
+      type: Schema.Types.ObjectId,
+      ref: "User",
+      index: true,
+    },
+    requestedByPatientIdentityId: {
+      type: Schema.Types.ObjectId,
+      ref: "PatientPortalIdentity",
+      index: true,
+    },
+    agentType: {
+      type: String,
+      enum: [
+        "CLINICAL",
+        "COORDINATION",
+        "PATIENT_ENGAGEMENT_LIFESTYLE",
+      ],
+      required: true,
+      index: true,
+    },
+    triggerType: {
+      type: String,
+      enum: ["USER_REQUEST", "EVENT", "SCHEDULED"],
+      required: true,
+    },
+    triggerEvent: {
+      type: String,
+      required: true,
+      trim: true,
+      maxlength: 120,
+    },
+    idempotencyKey: {
+      type: String,
+      required: true,
+      trim: true,
+      maxlength: 180,
+    },
+    status: {
+      type: String,
+      enum: ["PROCESSING", "COMPLETED", "FAILED"],
+      required: true,
+      default: "PROCESSING",
+      index: true,
+    },
+    provider: { type: String, trim: true, maxlength: 80 },
+    model: { type: String, trim: true, maxlength: 160 },
+    orchestratorVersion: { type: String, trim: true, maxlength: 80 },
+    promptVersion: { type: String, trim: true, maxlength: 80 },
+    result: { type: Schema.Types.Mixed },
+    safeErrorCode: { type: String, trim: true, maxlength: 100 },
+    startedAt: { type: Date, required: true, default: Date.now },
+    completedAt: Date,
+  },
+  { timestamps: true },
+);
+
+aiAnalysisSchema.index(
+  { organizationId: 1, idempotencyKey: 1 },
+  { unique: true },
+);
+
+aiAnalysisSchema.index({
+  organizationId: 1,
+  patientId: 1,
+  createdAt: -1,
+});
+
+const authAuditSchema = new Schema(
+  {
+    userId: { type: Schema.Types.ObjectId, ref: "User", index: true },
+    organizationId: { type: Schema.Types.ObjectId, ref: "Organization", index: true },
+    identifierMasked: { type: String, trim: true, maxlength: 254 },
+    identityType: { type: String, enum: ['USER', 'PATIENT'], default: 'USER' },
+    roles: [{ type: String, enum: roles }],
+    event: { type: String, enum: ["LOGIN_SUCCESS", "LOGIN_FAILURE"], required: true, index: true },
+    outcome: { type: String, enum: ["SUCCESS", "FAILURE"], required: true },
+    reasonCode: { type: String, trim: true, maxlength: 80 },
+    ipAddress: { type: String, trim: true, maxlength: 64 },
+    userAgent: { type: String, trim: true, maxlength: 300 },
+  },
+  { timestamps: true },
+);
+authAuditSchema.index({ createdAt: -1 });
+
+const supportTicketSchema = new Schema(
+  {
+    ticketNumber: { type: String, required: true, unique: true, trim: true, maxlength: 40 },
+    reporterUserId: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
+    organizationId: { type: Schema.Types.ObjectId, ref: "Organization", index: true },
+    reporterRole: { type: String, required: true, trim: true, maxlength: 60 },
+    category: { type: String, enum: ["APPLICATION_BUG", "AUTHENTICATION", "PATIENT_REGISTRATION", "CLINICAL_WORKFLOW", "LAB_REPORT", "NOTIFICATIONS", "FEATURE_REQUEST", "OTHER"], required: true },
+    subject: { type: String, required: true, trim: true, maxlength: 160 },
+    description: { type: String, required: true, trim: true, maxlength: 5000 },
+    status: { type: String, enum: ["OPEN", "IN_PROGRESS", "RESOLVED", "CLOSED"], default: "OPEN", index: true },
+    priority: { type: String, enum: ["LOW", "NORMAL", "HIGH", "URGENT"], default: "NORMAL", index: true },
+    assignedToUserId: { type: Schema.Types.ObjectId, ref: "User" },
+    messages: [{
+      authorUserId: { type: Schema.Types.ObjectId, ref: "User", required: true },
+      authorRole: { type: String, required: true, trim: true, maxlength: 60 },
+      body: { type: String, required: true, trim: true, maxlength: 5000 },
+      internalNote: { type: Boolean, default: false },
+      createdAt: { type: Date, default: Date.now },
+    }],
+    lastActivityAt: { type: Date, default: Date.now, index: true },
+  },
+  { timestamps: true },
+);
+supportTicketSchema.index({ status: 1, lastActivityAt: -1 });
+supportTicketSchema.index({ reporterUserId: 1, createdAt: -1 });
 
 const platformSettingsSchema = new Schema(
   {
@@ -2404,6 +2659,7 @@ const patientReviewSchema = new Schema(
     whatsappReplyDeadlineAt: Date,
     whatsappReplyReceivedAt: Date,
     whatsappReplyAppointmentAt: Date,
+    whatsappNoReplyNotifiedAt: Date,
     reviewType: {
       type: String,
       enum: ["CLINIC_REVIEW", "LAB_ONLY"],
@@ -3569,6 +3825,7 @@ const appointmentSchema = new Schema(
     status: {
       type: String,
       enum: [
+        "REQUESTED",
         "SCHEDULED",
         "NEEDS_RESCHEDULE",
         "COMPLETED",
@@ -3603,6 +3860,10 @@ export type UserDocument = InferSchemaType<typeof userSchema> & {
 export const Organization = mongoose.model("Organization", organizationSchema);
 export const User = mongoose.model("User", userSchema);
 export const Patient = mongoose.model("Patient", patientSchema);
+export const PatientPortalIdentity = mongoose.model("PatientPortalIdentity", patientPortalIdentitySchema);
+export const PatientOtpChallenge = mongoose.model("PatientOtpChallenge", patientOtpChallengeSchema);
+export const PatientPortalSession = mongoose.model("PatientPortalSession", patientPortalSessionSchema);
+export const PatientAuthRateLimit = mongoose.model("PatientAuthRateLimit", patientAuthRateLimitSchema);
 export const PatientClinicRelationship = mongoose.model(
   "PatientClinicRelationship",
   patientClinicRelationshipSchema,
@@ -3670,6 +3931,12 @@ export const CarePlanMilestone = mongoose.model(
   "CarePlanMilestone",
   carePlanMilestoneSchema,
 );
+
+export const AIAnalysis = mongoose.model(
+  "AIAnalysis",
+  aiAnalysisSchema,
+);
+
 export const PatientReview = mongoose.model(
   "PatientReview",
   patientReviewSchema,
@@ -3696,6 +3963,8 @@ export const PlatformAudit = mongoose.model(
   "PlatformAudit",
   platformAuditSchema,
 );
+export const AuthAudit = mongoose.model("AuthAudit", authAuditSchema);
+export const SupportTicket = mongoose.model("SupportTicket", supportTicketSchema);
 export const PlatformSetting = mongoose.model(
   "PlatformSetting",
   platformSettingsSchema,
@@ -3722,7 +3991,11 @@ const notificationSchema = new Schema(
     recipientUserId: {
       type: Schema.Types.ObjectId,
       ref: "User",
-      required: true,
+      index: true,
+    },
+    recipientPatientIdentityId: {
+      type: Schema.Types.ObjectId,
+      ref: "PatientPortalIdentity",
       index: true,
     },
     eventType: {
@@ -3749,6 +4022,7 @@ const notificationSchema = new Schema(
   { timestamps: true },
 );
 notificationSchema.index({ recipientUserId: 1, readAt: 1, createdAt: -1 });
+notificationSchema.index({ recipientPatientIdentityId: 1, readAt: 1, createdAt: -1 });
 notificationSchema.index({
   organizationId: 1,
   recipientUserId: 1,
@@ -3789,6 +4063,9 @@ export const PatientCommunication = mongoose.model(
   "PatientCommunication",
   patientCommunicationSchema,
 );
+export const WhatsAppWebhookEvent = mongoose.model("WhatsAppWebhookEvent", whatsappWebhookEventSchema);
+export const WhatsAppInboundMessage = mongoose.model("WhatsAppInboundMessage", whatsappInboundMessageSchema);
+export const WhatsAppOptOut = mongoose.model("WhatsAppOptOut", whatsappOptOutSchema);
 export const ClinicalReviewCase = mongoose.model(
   "ClinicalReviewCase",
   clinicalReviewCaseSchema,

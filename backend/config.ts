@@ -8,6 +8,16 @@ const envSchema = z.object({
   MONGO_URI: z.string().min(1),
   JWT_ACCESS_SECRET: z.string().min(32),
   JWT_ACCESS_TTL: z.string().default('5m'),
+  PATIENT_AUTH_ACCESS_TTL: z.string().default('10m'),
+  PATIENT_AUTH_REFRESH_IDLE_DAYS: z.coerce.number().int().positive().max(90).default(30),
+  PATIENT_AUTH_REFRESH_ABSOLUTE_DAYS: z.coerce.number().int().positive().max(180).default(90),
+  PATIENT_OTP_SMS_PROVIDER: z.enum(['console', 'msg91']).default('console'),
+  PATIENT_OTP_TTL_SECONDS: z.coerce.number().int().min(60).max(600).default(300),
+  PATIENT_OTP_RESEND_COOLDOWN_SECONDS: z.coerce.number().int().min(30).max(600).default(60),
+  PATIENT_OTP_MAX_ATTEMPTS: z.coerce.number().int().min(3).max(10).default(5),
+  MSG91_AUTH_KEY: z.string().trim().min(1).optional(),
+  MSG91_PATIENT_OTP_TEMPLATE_ID: z.string().trim().min(1).optional(),
+  MSG91_PATIENT_OTP_VARIABLE: z.string().trim().min(1).max(40).default('OTP'),
   REFRESH_SESSION_IDLE_DAYS: z.coerce.number().int().positive().max(365).default(30),
   REFRESH_SESSION_ABSOLUTE_DAYS: z.coerce.number().int().positive().max(730).default(90),
   REFRESH_ROTATION_GRACE_SECONDS: z.coerce.number().int().min(1).max(30).default(5),
@@ -66,7 +76,34 @@ const envSchema = z.object({
   APPOINTMENT_DEFAULT_TIME: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/).default('10:00'),
   OPD_HTN_TRIAGE_ENABLED: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
   OPD_HTN_TRIAGE_APPROVAL_REFERENCE: z.string().trim().min(1).optional(),
+  WHATSAPP_ENABLED: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
+  WHATSAPP_GRAPH_API_VERSION: z.string().regex(/^v\d+\.\d+$/).default('v27.0'),
+  WHATSAPP_PHONE_NUMBER_ID: z.string().trim().min(1).optional(),
+  WHATSAPP_BUSINESS_ACCOUNT_ID: z.string().trim().min(1).optional(),
+  WHATSAPP_ACCESS_TOKEN: z.string().min(1).optional(),
+  WHATSAPP_APP_SECRET: z.string().min(1).optional(),
+  WHATSAPP_VERIFY_TOKEN: z.string().min(24).optional(),
+  WHATSAPP_TEST_RECIPIENTS: z.string().default(''),
+  WHATSAPP_TEMPLATE_CARE_PLAN_ACTIVE_EN: z.string().trim().min(1).optional(),
+  WHATSAPP_TEMPLATE_CARE_PLAN_ACTIVE_ML: z.string().trim().min(1).optional(),
+  WHATSAPP_TEMPLATE_CARE_TASK_REMINDER_EN: z.string().trim().min(1).optional(),
+  WHATSAPP_TEMPLATE_CARE_TASK_REMINDER_ML: z.string().trim().min(1).optional(),
+  WHATSAPP_TEMPLATE_PATIENT_REVIEW_EN: z.string().trim().min(1).optional(),
+  WHATSAPP_TEMPLATE_PATIENT_REVIEW_ML: z.string().trim().min(1).optional(),
+  // Backward-compatible generic reminder until all three specific templates are approved.
+  WHATSAPP_TEMPLATE_CARE_REMINDER_EN: z.string().trim().min(1).optional(),
+  WHATSAPP_TEMPLATE_CARE_REMINDER_ML: z.string().trim().min(1).optional(),
 }).superRefine((value, context) => {
+  if (value.WHATSAPP_ENABLED) {
+    for (const key of ['WHATSAPP_PHONE_NUMBER_ID', 'WHATSAPP_BUSINESS_ACCOUNT_ID', 'WHATSAPP_ACCESS_TOKEN', 'WHATSAPP_APP_SECRET', 'WHATSAPP_VERIFY_TOKEN'] as const) {
+      if (!value[key]) context.addIssue({ code: z.ZodIssueCode.custom, path: [key], message: `Required when WhatsApp is enabled: ${key}.` });
+    }
+    const hasSpecificTemplates = value.WHATSAPP_TEMPLATE_CARE_PLAN_ACTIVE_EN && value.WHATSAPP_TEMPLATE_CARE_TASK_REMINDER_EN && value.WHATSAPP_TEMPLATE_PATIENT_REVIEW_EN;
+    if (value.NODE_ENV !== 'development' && !hasSpecificTemplates && !value.WHATSAPP_TEMPLATE_CARE_REMINDER_EN) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ['WHATSAPP_TEMPLATE_CARE_PLAN_ACTIVE_EN'], message: 'Configure all three English event templates or the legacy generic reminder template before enabling WhatsApp.' });
+    }
+    if (value.NODE_ENV === 'development' && !value.WHATSAPP_TEST_RECIPIENTS.trim()) context.addIssue({ code: z.ZodIssueCode.custom, path: ['WHATSAPP_TEST_RECIPIENTS'], message: 'A development recipient allow-list is required when WhatsApp is enabled.' });
+  }
   if (Boolean(value.EMAIL_SMTP_USER) !== Boolean(value.EMAIL_SMTP_PASS ?? value.EMAIL_PASSWORD)) {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ['EMAIL_SMTP_USER'], message: 'Configure the SMTP login and SMTP password together.' });
   }
@@ -102,6 +139,13 @@ const envSchema = z.object({
       context.addIssue({ code: z.ZodIssueCode.custom, path: ['EXTERNAL_AI_PROCESSING_ENABLED'], message: 'A model id is required when external AI processing is enabled.' });
     }
   }
+  if (value.NODE_ENV === 'production' && value.PATIENT_OTP_SMS_PROVIDER === 'console') {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ['PATIENT_OTP_SMS_PROVIDER'], message: 'The console OTP provider is development-only. Configure MSG91 for production.' });
+  }
+  if (value.PATIENT_OTP_SMS_PROVIDER === 'msg91') {
+    if (!value.MSG91_AUTH_KEY) context.addIssue({ code: z.ZodIssueCode.custom, path: ['MSG91_AUTH_KEY'], message: 'MSG91_AUTH_KEY is required when the MSG91 OTP SMS provider is selected.' });
+    if (!value.MSG91_PATIENT_OTP_TEMPLATE_ID) context.addIssue({ code: z.ZodIssueCode.custom, path: ['MSG91_PATIENT_OTP_TEMPLATE_ID'], message: 'MSG91_PATIENT_OTP_TEMPLATE_ID is required when the MSG91 OTP SMS provider is selected.' });
+  }
 });
 
 const parsedEnv = envSchema.parse(process.env);
@@ -130,3 +174,24 @@ export const medicalDocumentStructuring = {
   timeoutMs: env.MEDICAL_DOCUMENT_STRUCTURING_TIMEOUT_MS ?? env.PRESCRIPTION_STRUCTURING_TIMEOUT_MS,
 };
 export const allowedOrigins = env.CORS_ORIGINS.split(',').map((origin) => origin.trim());
+export const whatsappConfig = {
+  enabled: env.WHATSAPP_ENABLED,
+  apiVersion: env.WHATSAPP_GRAPH_API_VERSION,
+  phoneNumberId: env.WHATSAPP_PHONE_NUMBER_ID,
+  businessAccountId: env.WHATSAPP_BUSINESS_ACCOUNT_ID,
+  accessToken: env.WHATSAPP_ACCESS_TOKEN,
+  appSecret: env.WHATSAPP_APP_SECRET,
+  verifyToken: env.WHATSAPP_VERIFY_TOKEN,
+  testRecipients: env.WHATSAPP_TEST_RECIPIENTS.split(',').map((item) => item.trim()).filter(Boolean),
+  templates: {
+    legacy: {
+      en: env.WHATSAPP_TEMPLATE_CARE_REMINDER_EN ?? (env.NODE_ENV === 'development' ? 'hello_world' : undefined),
+      ml: env.WHATSAPP_TEMPLATE_CARE_REMINDER_ML,
+    },
+    byPurpose: {
+      CARE_PLAN_ACTIVATION: { en: env.WHATSAPP_TEMPLATE_CARE_PLAN_ACTIVE_EN, ml: env.WHATSAPP_TEMPLATE_CARE_PLAN_ACTIVE_ML },
+      CARE_TASK_REMINDER: { en: env.WHATSAPP_TEMPLATE_CARE_TASK_REMINDER_EN, ml: env.WHATSAPP_TEMPLATE_CARE_TASK_REMINDER_ML },
+      PATIENT_REVIEW_REMINDER: { en: env.WHATSAPP_TEMPLATE_PATIENT_REVIEW_EN, ml: env.WHATSAPP_TEMPLATE_PATIENT_REVIEW_ML },
+    },
+  },
+};

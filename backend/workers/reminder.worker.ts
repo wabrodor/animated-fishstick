@@ -1,6 +1,6 @@
 import { UnrecoverableError, Worker } from 'bullmq';
-import { redisConnection, scheduleCarePlanReviewSla } from '../queues.js';
-import { ApexCareEnrollment, ApexCareGeneralHistory, ApexCareReferral, CarePlanDraft, CareTask, ClinicalReviewCase, ClinicalReviewEvent, MedicationDraft, NutritionPlan, Patient, PrescriptionDocument, OpdVisit } from '../models.js';
+import { redisConnection, scheduleCarePlanReviewSla, schedulePatientEngagementRefresh } from '../queues.js';
+import { ApexCareEnrollment, ApexCareGeneralHistory, ApexCareReferral, CarePlanDraft, CareTask, ClinicalReviewCase, ClinicalReviewEvent, MedicationDraft, NutritionPlan, Patient, PatientReview, PrescriptionDocument, OpdVisit } from '../models.js';
 import { createHypertensionOpdAmendmentDraft, generateHypertensionCarePlanDraft } from '../ai-care-plan.js';
 import { analyzePrescriptionImage, verifySubmittedMedicationList } from '../prescription-analysis.js';
 import { openMedicationClinicalReview } from '../clinical-review.js';
@@ -10,7 +10,7 @@ import { PRESCRIPTION_STRUCTURING_PROMPT_VERSION, PRESCRIPTION_STRUCTURING_SCHEM
 
 import { connectDatabase, disconnectDatabase } from '../db.js';
 import { processOutboxBatch } from '../outbox-dispatcher.js';
-import { createCareTaskReminderCommunication } from '../patient-communication.js';
+import { createCareTaskReminderCommunication, queuePatientCommunications } from '../patient-communication.js';
 import { processCarePlanMilestone } from '../milestone-orchestrator.js';
 import { processLabDocumentExtraction } from '../lab-pdf-extraction.js';
 import { processLabResultStructuring } from '../lab-result-structuring.js';
@@ -18,6 +18,9 @@ import { processLabInterpretation } from '../lab-interpretation.js';
 import { processOpdTriageAcknowledgementEscalation } from '../opd-triage-escalation.js';
 import { hostname } from 'node:os';
 import { WORKER_HEARTBEAT_KEY, WORKER_HEARTBEAT_TTL_SECONDS } from '../health.js';
+import { processWhatsAppWebhookEvent, sendWhatsAppTemplate, whatsappTraceRef } from '../whatsapp-cloud-api.js';
+import { PatientCommunication } from '../models.js';
+import { runPatientEngagementIntelligence } from '../ai-orchestrator.js';
 
 async function startWorkers() {
   await connectDatabase();
@@ -28,6 +31,39 @@ async function startWorkers() {
   const worker = new Worker(
     'apexcare-reminders',
     async (job) => {
+      if (job.name === 'whatsapp-send') {
+        const communicationId = String(job.data.communicationId);
+        const communicationRef = whatsappTraceRef(communicationId);
+        const writeJobDiagnostic = async (entry: Record<string, string | number | boolean | null | undefined>) => {
+          try { await job.log(JSON.stringify(entry)); } catch { /* A Redis log failure must not change delivery behavior. */ }
+        };
+        try { await sendWhatsAppTemplate(communicationId, writeJobDiagnostic); }
+        catch (error) {
+          const permanent = error instanceof Error && (error as Error & { permanent?: boolean }).permanent === true;
+          const safeErrorCode = error instanceof Error && /^WHATSAPP_[A-Z0-9_-]+$/.test(error.message) ? error.message : 'WHATSAPP_SEND_ERROR';
+          const diagnostic = { type: 'WHATSAPP_SEND_DIAGNOSTIC', stage: 'worker', outcome: permanent ? 'permanent_failure' : 'retryable_failure', reason: safeErrorCode, attempt: job.attemptsMade + 1, maxAttempts: Number(job.opts.attempts ?? 1), communicationRef };
+          console.error(JSON.stringify(diagnostic));
+          await writeJobDiagnostic(diagnostic);
+          if (permanent) throw new UnrecoverableError(safeErrorCode);
+          const communication = await PatientCommunication.findById(job.data.communicationId);
+          if (communication && job.attemptsMade + 1 >= Number(job.opts.attempts ?? 1)) {
+            communication.status = 'FAILED'; communication.failureReason = error instanceof Error ? error.message.slice(0, 1000) : 'WHATSAPP_SEND_FAILED'; await communication.save();
+          }
+          throw error;
+        }
+        return;
+      }
+      if (job.name === 'whatsapp-webhook-event') { await processWhatsAppWebhookEvent(String(job.data.eventId)); return; }
+      if (job.name === 'whatsapp-no-reply-check') {
+        const reviewId = String(job.data.reviewId);
+        const now = new Date();
+        const review = await PatientReview.findOne({ _id: reviewId, status: { $in: ['OPEN', 'IN_PROGRESS'] }, contactStatus: 'MESSAGE_QUEUED', whatsappReplyDeadlineAt: { $lte: now }, whatsappReplyReceivedAt: { $exists: false }, whatsappNoReplyNotifiedAt: { $exists: false } }).lean();
+        if (!review) return;
+        const patient = await Patient.findOne({ _id: review.patientId, organizationId: review.organizationId }).select('name').lean();
+        await enqueueOutboxEvent({ organizationId: String(review.organizationId), eventKey: `patient-review-whatsapp-no-reply:${review._id}`, eventType: 'PATIENT_REVIEW_WHATSAPP_NO_REPLY', aggregateType: 'PatientReview', aggregateId: String(review._id), payload: { patientId: String(review.patientId), patientName: `${patient?.name?.first ?? 'Patient'} ${patient?.name?.last ?? ''}`.trim(), reviewId: String(review._id) } });
+        await PatientReview.updateOne({ _id: review._id, whatsappReplyReceivedAt: { $exists: false } }, { $set: { whatsappNoReplyNotifiedAt: now } });
+        return;
+      }
       if (job.name !== 'care-task-due') return;
 
       const task = await CareTask.findOne({
@@ -44,6 +80,7 @@ async function startWorkers() {
         organizationId: String(task.organizationId),
         taskId: String(task._id),
       });
+      if (communication?.length) await queuePatientCommunications(communication);
 
       console.log(JSON.stringify({
         type: 'CARE_TASK_REMINDER_DUE',
@@ -52,8 +89,8 @@ async function startWorkers() {
         organizationId: String(task.organizationId),
         dueAt: task.dueAt,
         taskType: task.type,
-        communicationId: communication ? String(communication.communication._id) : null,
-        idempotent: communication?.idempotent ?? false,
+        communicationIds: communication?.map((item) => String(item.communication._id)) ?? [],
+        idempotent: communication?.every((item) => item.idempotent) ?? false,
       }));
     },
     { connection: redisConnection },
@@ -353,6 +390,41 @@ async function startWorkers() {
         return result;
       }
 
+      if (job.name === 'patient-engagement-task-due') {
+        const organizationId = String(job.data.organizationId);
+        const patientId = String(job.data.patientId);
+        const task = await CareTask.findOne({
+          _id: String(job.data.taskId),
+          organizationId,
+          patientId,
+          status: 'PENDING',
+          dueAt: new Date(String(job.data.dueAt)),
+        }).select('_id').lean();
+        if (!task) return;
+        await schedulePatientEngagementRefresh({
+          organizationId,
+          patientId,
+          event: 'CARE_TASK_BECAME_OVERDUE',
+        });
+        return;
+      }
+
+      if (job.name === 'patient-engagement-refresh') {
+        const organizationId = String(job.data.organizationId);
+        const patientId = String(job.data.patientId);
+        const bucket = String(job.data.bucket);
+        const event = String(job.data.event ?? 'PATIENT_RECORD_UPDATED');
+        await runPatientEngagementIntelligence({
+          organizationId,
+          patientId,
+          idempotencyKey: `patient-engagement:event:${patientId}:${bucket}`,
+          triggerType: 'EVENT',
+          triggerEvent: event,
+        });
+        console.log(JSON.stringify({ type: 'PATIENT_ENGAGEMENT_REFRESHED', patientId, event, bucket }));
+        return;
+      }
+
       if (job.name === 'nutrition-plan-review-due') {
         const nutritionPlan = await NutritionPlan.findOne({ _id: job.data.planId, status: 'ACTIVE', nextReviewAt: { $lte: new Date() } }).lean();
         if (!nutritionPlan || nutritionPlan.reviewDueNotifiedAt) return;
@@ -434,10 +506,19 @@ async function startWorkers() {
   });
 
   worker.on('completed', (job) => {
+    if (job.name === 'whatsapp-send') {
+      console.info(JSON.stringify({ type: 'WHATSAPP_SEND_JOB_COMPLETED', communicationRef: whatsappTraceRef(String(job.data.communicationId)), attemptsMade: job.attemptsMade, returnValue: job.returnvalue ?? null }));
+      return;
+    }
     console.log(`Reminder job completed: ${job.id}`);
   });
 
   worker.on('failed', (job, error) => {
+    if (job?.name === 'whatsapp-send') {
+      const safeErrorCode = error instanceof Error && /^WHATSAPP_[A-Z0-9_-]+$/.test(error.message) ? error.message : 'WHATSAPP_SEND_ERROR';
+      console.error(JSON.stringify({ type: 'WHATSAPP_SEND_JOB_FAILED', communicationRef: whatsappTraceRef(String(job.data.communicationId)), attemptsMade: job.attemptsMade, maxAttempts: Number(job.opts.attempts ?? 1), reason: safeErrorCode }));
+      return;
+    }
     console.error(`Reminder job failed: ${job?.id}`, error);
   });
 

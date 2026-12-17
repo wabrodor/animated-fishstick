@@ -68,7 +68,7 @@ const [clinics, patients] = referrals.length ? await Promise.all([
       organizationId: item.clinicOrganizationId,
     })),
     status: 'ACTIVE',
-  }).select('name medicalRecordNumber phone preferredContactChannel').lean(),
+  }).select('name medicalRecordNumber phone').lean(),
 ]) : [[], []];
 
 const clinicById = new Map(
@@ -264,7 +264,7 @@ protectedRouter.get('/apexcare/coordinator-queue', requireOrganizationType('APEX
     const enrollments = await ApexCareEnrollment.find(enrollmentFilter).sort({ coordinatorCallDueAt: 1, createdAt: 1 }).limit(limit).lean();
     const [patients, returnedDrafts, clinics] = await Promise.all([
       Patient.find({ $or: enrollments.map((item) => ({ _id: item.patientId, organizationId: item.clinicOrganizationId })), status: 'ACTIVE' })
-        .select('name phone preferredContactChannel preferredLanguage medicalRecordNumber').lean(),
+        .select('name phone preferredLanguage medicalRecordNumber').lean(),
       CarePlanDraft.find({ _id: { $in: enrollments.map((item) => item.returnedCarePlanDraftId).filter(Boolean) }, status: 'REJECTED' }).lean(),
       Organization.find({ _id: { $in: enrollments.map((item) => item.clinicOrganizationId) }, type: 'CLINIC' }).select('name status').lean(),
     ]);

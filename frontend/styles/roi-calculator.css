@@ -19,7 +19,7 @@
 .roi-revenue-source>span b{font-size:10px;line-height:1.4}
 .roi-revenue-source>span small{margin-top:3px;color:var(--muted);font-size:9px;line-height:1.45}
 .roi-revenue-source>a{display:inline-flex;align-items:center;gap:3px;color:var(--color-primary-hover);font-size:9px;font-weight:750;text-decoration:none;white-space:nowrap}
-.roi-results{display:grid;align-content:start;gap:17px;background:linear-gradient(145deg,rgba(255,255,255,.87),rgba(234,243,255,.62))}
+.roi-results{display:grid;align-content:start;gap:17px;background:linear-gradient(145deg,rgba(255,255,255,.87),rgba(242, 247, 246, .62))}
 .roi-result-top{display:grid;gap:4px}
 .roi-result-top>span{color:var(--muted);font-size:10px;font-weight:650}
 .roi-result-top>strong{font-size:32px;line-height:1.1;letter-spacing:-.045em;font-variant-numeric:tabular-nums}
