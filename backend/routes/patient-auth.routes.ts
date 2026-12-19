@@ -185,6 +185,7 @@ protectedRouter.post('/patients/:patientId/patient-app/activation', requireRoles
           const racedIdentity = await PatientPortalIdentity.findOne({ organizationId: auth.organizationId, patientId }).lean();
           if (racedIdentity) {
             identity = racedIdentity as any;
+            if (!identity) throw new Error('PATIENT_ACTIVATION_IDENTITY_NOT_FOUND');
             activationId = identity.activationId;
             await Promise.all([
               PatientPortalIdentity.updateOne({ _id: identity._id }, { $set: { activationCodeHash: hashSecret(activationCode, 'activation'), activationCodeExpiresAt: new Date(now.getTime() + 7 * 86_400_000), activationCodeFailedAttempts: 0, status: 'INVITED' }, $unset: { verifiedPhone: 1, phoneVerifiedAt: 1, pinHash: 1, activationLockedUntil: 1, pinLockedUntil: 1, otpResendAfterAt: 1 } }),

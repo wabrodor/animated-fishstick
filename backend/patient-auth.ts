@@ -52,6 +52,8 @@ function isPatientPortalPath(method: string, path: string): boolean {
   if (upperMethod === 'GET' && ['/patient/me', '/patient/care', '/notifications'].includes(path)) return true;
   if (upperMethod === 'GET' && path === '/patient/engagement-summary') return true;
   if (upperMethod === 'PATCH' && path === '/patient/communication-preferences') return true;
+  if (upperMethod === 'POST' && path === '/patient/medication-documents') return true;
+  if (upperMethod === 'GET' && path === '/patient/medication-document-requests') return true;
   if (upperMethod === 'PATCH' && /^\/patient\/tasks\/[a-f\d]{24}$/i.test(path)) return true;
   if (upperMethod === 'PATCH' && path === '/notifications/read-all') return true;
   if (upperMethod === 'PATCH' && /^\/notifications\/[a-f\d]{24}\/read$/i.test(path)) return true;

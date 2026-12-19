@@ -152,9 +152,34 @@ export const apexGeneralHistoryAnswerSchema = z.object({
   details: z.string().trim().max(2000).optional(),
 });
 
+const coordinatorMedicationHistoryEntrySchema = z.object({
+  name: z.string().trim().min(1).max(160),
+  strength: z.string().trim().max(80).optional(),
+  dose: z.string().trim().max(80).optional(),
+  route: z.string().trim().max(40).optional(),
+  frequency: z.string().trim().max(80).optional(),
+  duration: z.string().trim().max(80).optional(),
+  status: z.enum(["CURRENT", "PREVIOUS", "UNSURE"]),
+  source: z.enum(["CLINICIAN_INTERVIEW", "PATIENT_REPORTED", "PACKAGING_REPORTED", "DOCUMENT_SUPPORTED"]).default("CLINICIAN_INTERVIEW"),
+  verificationStatus: z.enum(["REPORTED_BY_CLINICIAN", "DOCUMENT_REVIEWED", "CLINICIAN_VERIFIED", "NEEDS_CLARIFICATION"]).default("REPORTED_BY_CLINICIAN"),
+  notes: z.string().trim().max(500).optional(),
+});
+const coordinatorAllergyEntrySchema = z.object({
+  substance: z.string().trim().min(1).max(160),
+  reactionType: z.enum(["ALLERGY", "SIDE_EFFECT", "UNKNOWN"]),
+  reaction: z.string().trim().max(500).optional(),
+  severity: z.enum(["MILD", "MODERATE", "SEVERE", "UNKNOWN"]).default("UNKNOWN"),
+  source: z.enum(["CLINICIAN_INTERVIEW", "PATIENT_REPORTED", "DOCUMENT_SUPPORTED"]).default("CLINICIAN_INTERVIEW"),
+  verificationStatus: z.enum(["REPORTED_BY_CLINICIAN", "DOCUMENT_REVIEWED", "CLINICIAN_VERIFIED", "NEEDS_CLARIFICATION"]).default("REPORTED_BY_CLINICIAN"),
+});
+
 export const apexGeneralHistorySaveSchema = z.object({
   questionnaireVersion: z.string().trim().min(1).max(40),
   answers: z.array(apexGeneralHistoryAnswerSchema).max(30),
+  medicationEntries: z.array(coordinatorMedicationHistoryEntrySchema).max(50).optional().default([]),
+  medicationHistoryCompleteness: z.enum(["COMPLETE_AS_REPORTED", "PARTIAL", "PATIENT_UNABLE_TO_RECALL", "DOCUMENT_REQUESTED", "NOT_ASSESSED"]).optional().default("NOT_ASSESSED"),
+  allergyStatus: z.enum(["KNOWN_ALLERGY", "NO_KNOWN_ALLERGIES_REPORTED", "UNKNOWN", "NOT_ASSESSED"]).optional().default("NOT_ASSESSED"),
+  allergyEntries: z.array(coordinatorAllergyEntrySchema).max(30).optional().default([]),
   notes: z.string().trim().max(3000).optional(),
   record: z.boolean().optional().default(false),
   // Compatibility alias for an older frontend build. It now means record,
@@ -185,6 +210,12 @@ export const apexGeneralHistorySaveSchema = z.object({
   }
   if ((value.record || value.submit === true) && seen.size !== APEX_GENERAL_HISTORY_QUESTIONS.length) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['answers'], message: 'Answer every general-history question before recording the history.' });
+  }
+  if (value.allergyStatus === 'KNOWN_ALLERGY' && value.allergyEntries.length === 0) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['allergyEntries'], message: 'Add at least one reported substance or reaction, or change the allergy status.' });
+  }
+  if (value.allergyStatus !== 'KNOWN_ALLERGY' && value.allergyEntries.length > 0) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['allergyStatus'], message: 'Set allergy status to Known allergy when allergy entries are present.' });
   }
 });
 

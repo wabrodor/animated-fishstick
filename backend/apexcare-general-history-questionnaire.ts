@@ -3,7 +3,7 @@
  * Keep the question IDs, sections and prompts aligned with frontend/lib/apex-general-history.ts.
  * Medication history is intentionally excluded and remains in its separate workflow.
  */
-export const APEX_GENERAL_HISTORY_QUESTIONNAIRE_VERSION = 'apex-general-history-v1';
+export const APEX_GENERAL_HISTORY_QUESTIONNAIRE_VERSION = 'apex-general-history-v2';
 
 export const APEX_GENERAL_HISTORY_QUESTIONS = [
   { questionId: 'past-hypertension', section: 'PAST_MEDICAL', question: 'Have you previously been diagnosed with high blood pressure?', detailPrompt: 'Approximate year of diagnosis and any important details.', detailsRequiredOnYes: true },

@@ -651,6 +651,40 @@ export type ApexCareGeneralHistoryAnswer = {
   details?: string;
 };
 
+export type CoordinatorMedicationHistoryEntry = {
+  name: string;
+  strength?: string;
+  dose?: string;
+  route?: string;
+  frequency?: string;
+  duration?: string;
+  status: 'CURRENT' | 'PREVIOUS' | 'UNSURE';
+  source: 'CLINICIAN_INTERVIEW' | 'PATIENT_REPORTED' | 'PACKAGING_REPORTED' | 'DOCUMENT_SUPPORTED';
+  verificationStatus: 'REPORTED_BY_CLINICIAN' | 'DOCUMENT_REVIEWED' | 'CLINICIAN_VERIFIED' | 'NEEDS_CLARIFICATION';
+  notes?: string;
+};
+
+export type CoordinatorAllergyHistoryEntry = {
+  substance: string;
+  reactionType: 'ALLERGY' | 'SIDE_EFFECT' | 'UNKNOWN';
+  reaction?: string;
+  severity: 'MILD' | 'MODERATE' | 'SEVERE' | 'UNKNOWN';
+  source: 'CLINICIAN_INTERVIEW' | 'PATIENT_REPORTED' | 'DOCUMENT_SUPPORTED';
+  verificationStatus: 'REPORTED_BY_CLINICIAN' | 'DOCUMENT_REVIEWED' | 'CLINICIAN_VERIFIED' | 'NEEDS_CLARIFICATION';
+};
+
+export type PatientMedicationDocument = {
+  _id: string;
+  patientId: string;
+  documentType: 'CURRENT_PRESCRIPTION' | 'PREVIOUS_PRESCRIPTION' | 'MEDICINE_PACKAGING';
+  fileName: string;
+  mimeType: string;
+  patientNote?: string;
+  status: 'PENDING_COORDINATOR_REVIEW' | 'REVIEWED' | 'NEEDS_CLARIFICATION';
+  reviewNote?: string;
+  createdAt?: string;
+};
+
 export type ApexCareGeneralHistory = {
   _id: string;
   enrollmentId: string;
@@ -658,6 +692,10 @@ export type ApexCareGeneralHistory = {
   status: 'IN_PROGRESS' | 'RECORDED';
   questionnaireVersion: string;
   answers: ApexCareGeneralHistoryAnswer[];
+  medicationEntries?: CoordinatorMedicationHistoryEntry[];
+  medicationHistoryCompleteness?: 'COMPLETE_AS_REPORTED' | 'PARTIAL' | 'PATIENT_UNABLE_TO_RECALL' | 'DOCUMENT_REQUESTED' | 'NOT_ASSESSED';
+  allergyStatus?: 'KNOWN_ALLERGY' | 'NO_KNOWN_ALLERGIES_REPORTED' | 'UNKNOWN' | 'NOT_ASSESSED';
+  allergyEntries?: CoordinatorAllergyHistoryEntry[];
   notes?: string;
   carePlanReturnReason?: string;
   collectedByUserId?: string;
@@ -681,6 +719,10 @@ export type ApexCareGeneralHistoryPatientSnapshot = {
   source: 'APEXCARE_COORDINATOR';
   questionnaireVersion: string;
   answers: ApexCareGeneralHistoryAnswer[];
+  medicationEntries?: CoordinatorMedicationHistoryEntry[];
+  medicationHistoryCompleteness?: 'COMPLETE_AS_REPORTED' | 'PARTIAL' | 'PATIENT_UNABLE_TO_RECALL' | 'DOCUMENT_REQUESTED' | 'NOT_ASSESSED';
+  allergyStatus?: 'KNOWN_ALLERGY' | 'NO_KNOWN_ALLERGIES_REPORTED' | 'UNKNOWN' | 'NOT_ASSESSED';
+  allergyEntries?: CoordinatorAllergyHistoryEntry[];
   notes?: string;
   collectedAt?: string;
   collectedByName?: string;
@@ -692,6 +734,10 @@ export type ApexCareGeneralHistoryPatientSnapshot = {
 export type SaveApexCareGeneralHistoryInput = {
   questionnaireVersion: string;
   answers: ApexCareGeneralHistoryAnswer[];
+  medicationEntries?: CoordinatorMedicationHistoryEntry[];
+  medicationHistoryCompleteness?: 'COMPLETE_AS_REPORTED' | 'PARTIAL' | 'PATIENT_UNABLE_TO_RECALL' | 'DOCUMENT_REQUESTED' | 'NOT_ASSESSED';
+  allergyStatus?: 'KNOWN_ALLERGY' | 'NO_KNOWN_ALLERGIES_REPORTED' | 'UNKNOWN' | 'NOT_ASSESSED';
+  allergyEntries?: CoordinatorAllergyHistoryEntry[];
   notes?: string;
   /** True when the coordinator is recording the completed intake as history. */
   record?: boolean;

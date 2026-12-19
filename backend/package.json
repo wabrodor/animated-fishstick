@@ -14,7 +14,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "migrate:communication-channel-index": "tsx scripts/migrate-communication-channel-index.ts",
-    "migrate:patient-auth-indexes": "tsx scripts/migrate-patient-auth-indexes.ts"
+    "migrate:patient-auth-indexes": "tsx scripts/migrate-patient-auth-indexes.ts",
+    "medicine-catalogue:import": "tsx scripts/import-medicine-catalogue.ts"
   },
   "engines": {
     "node": ">=20"

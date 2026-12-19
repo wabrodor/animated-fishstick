@@ -728,6 +728,63 @@ export async function saveApexGeneralMedicalHistory(
   );
 }
 
+export async function requestApexCareMedicationDocuments(enrollmentId: string, requestedTypes: Array<'CURRENT_PRESCRIPTION' | 'PREVIOUS_PRESCRIPTION' | 'MEDICINE_PACKAGING'>) {
+  return request<{ requestId: string; channel: 'APP' | 'WHATSAPP' | 'MANUAL'; channelReason?: string; status: string; requestedTypes: string[] }>(
+    `/apexcare/enrollments/${encodeURIComponent(enrollmentId)}/medication-document-requests`,
+    { method: 'POST', body: JSON.stringify({ requestedTypes }) },
+  );
+}
+
+export async function apexCareMedicationDocuments(enrollmentId: string) {
+  return request<import("@/types/api").PatientMedicationDocument[]>(
+    `/apexcare/enrollments/${encodeURIComponent(enrollmentId)}/medication-documents`,
+  );
+}
+
+export async function reviewApexCareMedicationDocument(
+  enrollmentId: string,
+  documentId: string,
+  status: 'REVIEWED' | 'NEEDS_CLARIFICATION',
+  reviewNote?: string,
+) {
+  return request<import("@/types/api").PatientMedicationDocument>(
+    `/apexcare/enrollments/${encodeURIComponent(enrollmentId)}/medication-documents/${encodeURIComponent(documentId)}/review`,
+    { method: 'PATCH', body: JSON.stringify({ status, reviewNote }) },
+  );
+}
+
+export async function fetchApexCareMedicationDocumentImage(enrollmentId: string, documentId: string): Promise<Blob> {
+  const response = await authenticatedFetch(
+    `/apexcare/enrollments/${encodeURIComponent(enrollmentId)}/medication-documents/${encodeURIComponent(documentId)}/image`,
+    { cache: 'no-store' },
+  );
+  if (!response.ok) throw new Error('Unable to open the patient-submitted document.');
+  return response.blob();
+}
+
+export async function uploadPatientMedicationDocument(input: {
+  documentType: 'CURRENT_PRESCRIPTION' | 'PREVIOUS_PRESCRIPTION' | 'MEDICINE_PACKAGING';
+  file: File;
+  patientNote?: string;
+}) {
+  const imageBase64 = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error('Unable to read the selected image.'));
+    reader.readAsDataURL(input.file);
+  });
+  return request<import('@/types/api').PatientMedicationDocument>('/patient/medication-documents', {
+    method: 'POST',
+    body: JSON.stringify({
+      documentType: input.documentType,
+      fileName: input.file.name || 'medication-document.jpg',
+      mimeType: input.file.type,
+      imageBase64,
+      patientNote: input.patientNote,
+    }),
+  });
+}
+
 /** Read the latest recorded coordinator-collected history in Patient 360. */
 export async function patientApexGeneralHistory(patientId: string) {
   return request<ApexCareGeneralHistoryPatientSnapshot | null>(

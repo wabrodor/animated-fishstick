@@ -10,6 +10,7 @@ export type MedicationClinicalReviewReason =
   | 'AI_DISCREPANCY'
   | 'AI_ANALYSIS_FAILURE'
   | 'AI_VERIFICATION_FAILURE'
+  | 'OCR_REUPLOAD_VERIFICATION'
   | 'STAFF_REJECTED';
 
 export async function openMedicationClinicalReview(params: {
@@ -160,13 +161,16 @@ export async function rejectMedicationClinicalReview(reviewCaseId: string, actor
   else reviewCase.apexcareReviewedAt = new Date();
   await reviewCase.save();
 
+  const isOcrCorrectionCase = reviewCase.reasonCode === 'OCR_REUPLOAD_VERIFICATION';
   await MedicationDraft.updateOne(
     { _id: reviewCase.medicationDraftId, prescriptionDocumentId: reviewCase.prescriptionDocumentId },
-    { $set: { status: 'REJECTED', clinicalReviewRequired: true, clinicalReviewReason: reason, rejectionReason: reason } },
+    isOcrCorrectionCase
+      ? { $set: { status: 'REJECTED', clinicalReviewRequired: false, rejectionReason: reason }, $unset: { clinicalReviewReason: 1 } }
+      : { $set: { status: 'REJECTED', clinicalReviewRequired: true, clinicalReviewReason: reason, rejectionReason: reason } },
   );
   await PrescriptionDocument.updateOne(
     { _id: reviewCase.prescriptionDocumentId, patientId: reviewCase.patientId },
-    { $set: { status: 'NEEDS_CLINICAL_REVIEW', clinicalReviewReason: reason } },
+    { $set: { status: isOcrCorrectionCase ? 'REUPLOAD_REQUIRED' : 'NEEDS_CLINICAL_REVIEW', clinicalReviewReason: reason } },
   );
 
   await ClinicalReviewEvent.create({
@@ -190,6 +194,7 @@ export async function rejectMedicationClinicalReview(reviewCaseId: string, actor
 export async function escalateMedicationClinicalReview(reviewCaseId: string, actorUserId: string, actorType: 'CLINICIAN', reason: string) {
   const reviewCase = await ClinicalReviewCase.findOne({ _id: reviewCaseId, status: 'CLINICIAN_REVIEW' });
   if (!reviewCase) return null;
+  if (reviewCase.reasonCode === 'OCR_REUPLOAD_VERIFICATION') return { error: 'OCR_REUPLOAD_REQUIRED' as const };
 
   reviewCase.status = 'APEXCARE_REVIEW';
   reviewCase.decision = 'ESCALATED';

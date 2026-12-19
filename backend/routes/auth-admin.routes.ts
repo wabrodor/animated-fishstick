@@ -81,7 +81,7 @@ protectedRouter.post('/clinic-team', requireRoles('CLINIC_ADMIN'), async (req: R
       roles: user.roles,
       temporaryPassword: input.temporaryPassword,
     });
-    const emailNotificationSent = invitation.sent;
+    const emailNotificationSent = invitation;
     res.status(201).json({
       data: {
         id: user.id,
@@ -91,7 +91,7 @@ protectedRouter.post('/clinic-team', requireRoles('CLINIC_ADMIN'), async (req: R
         status: user.status,
         mustChangePassword: true,
         emailNotificationSent,
-        message: invitation.message,
+        message: emailNotificationSent ? 'Invitation email sent.' : 'Account created, but the invitation email could not be sent. Verify email configuration and resend the invitation.',
       },
     });
   } catch (error) {

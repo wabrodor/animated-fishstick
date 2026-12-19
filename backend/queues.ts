@@ -127,12 +127,12 @@ export async function scheduleNutritionPlanReview(planId: string, dueAt: Date): 
 
 
 
-export async function schedulePrescriptionAnalysis(documentId: string): Promise<string> {
+export async function schedulePrescriptionAnalysis(documentId: string, processingVersion = 1): Promise<string> {
   const job = await prescriptionAnalysisQueue.add(
     'analyze-prescription-image',
     { documentId },
     {
-      jobId: `prescription-analysis-${documentId}`,
+      jobId: `prescription-analysis-${documentId}-${processingVersion}`,
       removeOnComplete: 1000,
       removeOnFail: 5000,
       attempts: 3,

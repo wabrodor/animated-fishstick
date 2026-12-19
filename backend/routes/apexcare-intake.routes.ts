@@ -4,11 +4,11 @@ import { ensureCarePlanExecution, attachCarePlanTasksToExecution, getCarePlanExe
 import { createHash } from 'node:crypto';
 import { Router, raw, type NextFunction, type Request, type Response } from 'express';
 import { z, ZodError } from 'zod';
-import { env } from '../config.js';
+import { env, whatsappConfig } from '../config.js';
 import { issueAccessToken, requireOrganizationType, requireRoles, type AuthenticatedRequest } from '../auth.js';
 import { enqueueOutboxEvent } from '../outbox.js';
-import { listNotifications, markAllNotificationsRead, markNotificationRead } from '../notifications.js';
-import { scheduleApexCareReferralEscalation, scheduleCarePlanReviewSla, scheduleCareTaskReminder, scheduleCoordinatorCallSla, scheduleHypertensionDraftGeneration, hypertensionDraftGenerationJobId, schedulePrescriptionAnalysis, schedulePrescriptionVerification } from '../queues.js';
+import { listNotifications, markAllNotificationsRead, markNotificationRead, createPatientAppNotification } from '../notifications.js';
+import { scheduleApexCareReferralEscalation, scheduleCarePlanReviewSla, scheduleCareTaskReminder, scheduleCoordinatorCallSla, scheduleHypertensionDraftGeneration, hypertensionDraftGenerationJobId, schedulePrescriptionAnalysis, schedulePrescriptionVerification, scheduleWhatsAppSend } from '../queues.js';
 import { buildHypertensionProgressSummary } from '../ai.js';
 import { generateHypertensionVisitAssist } from '../visit-assist.js';
 import { approveHypertensionCarePlanDraft, approveHypertensionCarePlanDraftAsApexCare, generateHypertensionCarePlanDraft } from '../ai-care-plan.js';
@@ -20,7 +20,7 @@ import { listCoordinatorEscalations, resolveCoordinatorEscalation } from '../coo
 import { ensureLabClinicalSignals, listClinicalSignals, reviewClinicalSignal } from '../clinical-signal.js';
 import { readPrescriptionImage, savePrescriptionImage } from '../storage.js';
 import { createLabDocument } from '../lab-document.js';
-import { ApexCareEnrollment, ApexCareGeneralHistory, ApexCareReferral, CarePlan, CarePlanDraft, NutritionPlan, CarePlanMilestone, CareTask, PatientCommunication, Diagnosis, DietitianAssessment, Organization, Patient, PatientClinicRelationship, PrescriptionDocument, MedicationDraft, MedicationRecord, MedicationHistory, ClinicalReviewCase, ClinicalReviewEvent, LabResult, ProgramConsent, Subscription, User, VitalRecord, OpdVisit, ServiceCase, VisitReview, PatientReview, LabDocument, LabInterpretation, type Role } from '../models.js';
+import { ApexCareEnrollment, ApexCareGeneralHistory, ApexCareReferral, CarePlan, CarePlanDraft, NutritionPlan, CarePlanMilestone, CareTask, PatientCommunication, Diagnosis, DietitianAssessment, Organization, Patient, PatientClinicRelationship, PrescriptionDocument, PatientMedicationDocument, PatientMedicationDocumentRequest, PatientPortalIdentity, WhatsAppOptOut, MedicationDraft, MedicationRecord, MedicationHistory, ClinicalReviewCase, ClinicalReviewEvent, LabResult, ProgramConsent, Subscription, User, VitalRecord, OpdVisit, ServiceCase, VisitReview, PatientReview, LabDocument, LabInterpretation, type Role } from '../models.js';
 import { APEX_GENERAL_HISTORY_QUESTIONNAIRE_VERSION, APEX_GENERAL_HISTORY_QUESTIONS } from '../apexcare-general-history-questionnaire.js';
 
 import * as Common from './shared.js';
@@ -518,6 +518,164 @@ protectedRouter.get('/apexcare/dietitian-active-plans', requireOrganizationType(
   } catch (error) { next(error); }
 });
 
+
+
+protectedRouter.post('/apexcare/enrollments/:enrollmentId/medication-document-requests', requireOrganizationType('APEXCARE'), requireRoles('APEXCARE_COORDINATOR'), async (req: Request, res, next) => {
+  try {
+    const auth = authContext(req);
+    const enrollmentId = routeParam(req.params.enrollmentId, 'enrollmentId');
+    const parsed = z.object({
+      requestedTypes: z.array(z.enum(['CURRENT_PRESCRIPTION', 'PREVIOUS_PRESCRIPTION', 'MEDICINE_PACKAGING'])).min(1).max(3),
+    }).strict().safeParse(req.body);
+    if (!parsed.success) { res.status(422).json({ error: { code: 'INVALID_DOCUMENT_REQUEST', message: 'Choose at least one document type.' } }); return; }
+    const enrollment = await ApexCareEnrollment.findOne({ _id: enrollmentId, apexcareOrganizationId: auth.organizationId, status: 'ACTIVE' }).select('patientId clinicOrganizationId').lean();
+    if (!enrollment) { res.status(404).json({ error: { code: 'APEXCARE_ENROLLMENT_NOT_FOUND', message: 'Active ApexCare enrollment not found.' } }); return; }
+    const patient = await Patient.findOne({ _id: enrollment.patientId, organizationId: enrollment.clinicOrganizationId, status: 'ACTIVE' })
+      .select('name phone whatsapp preferredLanguage communicationPreferences whatsappConsent').lean();
+    if (!patient) { res.status(404).json({ error: { code: 'PATIENT_NOT_FOUND', message: 'Patient record not found.' } }); return; }
+
+    const activeRequest = await PatientMedicationDocumentRequest.findOne({
+      patientId: enrollment.patientId, enrollmentId, status: { $in: ['REQUESTED', 'NOTIFIED'] },
+    }).sort({ createdAt: -1 }).lean();
+    if (activeRequest) { res.status(409).json({ error: { code: 'DOCUMENT_REQUEST_ALREADY_ACTIVE', message: 'An active medication document request already exists.', requestId: String(activeRequest._id), channel: activeRequest.channel } }); return; }
+
+    // An activation ID is created when an invitation is issued, so its mere
+    // presence does not prove that the patient activated the app. Require the
+    // identity to be ACTIVE, activated, and phone-verified.
+    const identity = await PatientPortalIdentity.findOne({
+      patientId: enrollment.patientId, organizationId: enrollment.clinicOrganizationId,
+      status: 'ACTIVE', activatedAt: { $exists: true }, phoneVerifiedAt: { $exists: true },
+    }).select('_id activationId status activatedAt phoneVerifiedAt').lean();
+    const appActivated = Boolean(identity?._id && identity.activationId && identity.activatedAt && identity.phoneVerifiedAt);
+    const whatsappConsent = patient.communicationPreferences?.whatsappMessages === true
+      && patient.whatsappConsent?.status === 'GRANTED'
+      && patient.whatsappConsent?.purpose === 'CARE_REMINDERS';
+    const whatsappTemplate = whatsappConfig.templates.byPurpose.MEDICATION_DOCUMENT_REQUEST;
+    const whatsappTemplateAvailable = Boolean(whatsappTemplate?.en || whatsappTemplate?.ml);
+    let channel: 'APP' | 'WHATSAPP' | 'MANUAL' = 'MANUAL';
+    let channelReason = 'APP_NOT_ACTIVATED_AND_WHATSAPP_UNAVAILABLE';
+    if (appActivated) {
+      // App upload is available to an activated account even if routine app
+      // notifications are disabled. The request is visible in the Medicine tab.
+      channel = 'APP';
+      channelReason = 'ACTIVE_PATIENT_APP';
+    } else {
+      const rawPhone = patient.whatsapp || patient.phone || '';
+      const normalizedPhone = rawPhone.trim().replace(/[\s().-]/g, '');
+      const validPhone = /^\+[1-9]\d{7,14}$/.test(normalizedPhone);
+      const optedOut = validPhone ? await WhatsAppOptOut.exists({ phone: normalizedPhone }) : false;
+      if (optedOut) channelReason = 'WHATSAPP_OPTED_OUT';
+      else if (!whatsappConsent) channelReason = 'WHATSAPP_CONSENT_NOT_GRANTED';
+      else if (!validPhone) channelReason = 'WHATSAPP_NUMBER_MISSING_OR_INVALID';
+      else if (!whatsappConfig.enabled) channelReason = 'WHATSAPP_PROVIDER_DISABLED';
+      else if (!whatsappTemplateAvailable) channelReason = 'WHATSAPP_TEMPLATE_NOT_CONFIGURED';
+      else {
+        channel = 'WHATSAPP';
+        channelReason = 'WHATSAPP_FALLBACK';
+      }
+    }
+
+    const request = await PatientMedicationDocumentRequest.create({
+      organizationId: auth.organizationId, clinicOrganizationId: enrollment.clinicOrganizationId,
+      patientId: enrollment.patientId, enrollmentId, requestedByUserId: auth.userId,
+      requestedTypes: [...new Set(parsed.data.requestedTypes)], channel, channelReason,
+      status: channel === 'MANUAL' ? 'MANUAL_FOLLOW_UP' : 'REQUESTED',
+      ...(channel === 'MANUAL' ? { failureReason: channelReason } : {}),
+    });
+
+    if (channel === 'WHATSAPP') {
+      const message = 'Your ApexCare care team has requested medication documents. Please upload them in the ApexCare app or contact your care team for help. Reply STOP to stop WhatsApp reminders.';
+      const communication = await PatientCommunication.create({
+        organizationId: enrollment.clinicOrganizationId, patientId: enrollment.patientId,
+        purpose: 'MEDICATION_DOCUMENT_REQUEST', channel: 'WHATSAPP',
+        language: patient.preferredLanguage || 'en', message, status: 'READY',
+        idempotencyKey: `medication-document-request:${request._id}:whatsapp`,
+        sentByUserId: auth.userId,
+      });
+      request.communicationId = communication._id;
+      await request.save();
+      await PatientMedicationDocumentRequest.updateOne({ _id: request._id }, { $set: { status: 'NOTIFIED' } });
+      await scheduleWhatsAppSend(String(communication._id));
+    } else if (channel === 'APP') {
+      const communication = await PatientCommunication.create({
+        organizationId: enrollment.clinicOrganizationId, patientId: enrollment.patientId,
+        purpose: 'MEDICATION_DOCUMENT_REQUEST', channel: 'APP',
+        language: patient.preferredLanguage || 'en',
+        message: 'Your ApexCare care team has requested medication documents. Open the Medicine section to upload them.',
+        status: 'DELIVERED',
+        idempotencyKey: `medication-document-request:${request._id}:app`,
+        sentByUserId: auth.userId, deliveredAt: new Date(),
+      });
+      request.communicationId = communication._id;
+      await request.save();
+      await createPatientAppNotification({
+        organizationId: enrollment.clinicOrganizationId, patientId: String(enrollment.patientId),
+        communicationId: String(communication._id), eventType: 'MEDICATION_DOCUMENT_REQUEST',
+        title: 'Medication documents requested',
+        body: 'Your care team has requested medication documents. Open the Medicine section to upload them.',
+        href: '/medicine',
+      });
+      await PatientMedicationDocumentRequest.updateOne({ _id: request._id }, { $set: { status: 'NOTIFIED' } });
+    }
+
+    res.status(201).json({ data: { requestId: String(request._id), channel, channelReason, status: channel === 'MANUAL' ? 'MANUAL_FOLLOW_UP' : 'NOTIFIED', requestedTypes: request.requestedTypes } });
+  } catch (error) { next(error); }
+});
+
+protectedRouter.get('/apexcare/enrollments/:enrollmentId/medication-documents', requireOrganizationType('APEXCARE'), requireRoles('APEXCARE_COORDINATOR'), async (req: Request, res, next) => {
+  try {
+    const auth = authContext(req);
+    const enrollmentId = routeParam(req.params.enrollmentId, 'enrollmentId');
+    const enrollment = await ApexCareEnrollment.findOne({ _id: enrollmentId, apexcareOrganizationId: auth.organizationId, status: 'ACTIVE' }).select('patientId clinicOrganizationId').lean();
+    if (!enrollment) { res.status(404).json({ error: { code: 'APEXCARE_ENROLLMENT_NOT_FOUND', message: 'Active ApexCare enrollment not found.' } }); return; }
+    const documents = await PatientMedicationDocument.find({
+      patientId: enrollment.patientId,
+      clinicOrganizationId: enrollment.clinicOrganizationId,
+      apexcareOrganizationId: auth.organizationId,
+    }).sort({ createdAt: -1 }).limit(50).select('-storageKey -storageProvider').lean();
+    res.json({ data: documents });
+  } catch (error) { next(error); }
+});
+
+protectedRouter.get('/apexcare/enrollments/:enrollmentId/medication-documents/:documentId/image', requireOrganizationType('APEXCARE'), requireRoles('APEXCARE_COORDINATOR'), async (req: Request, res, next) => {
+  try {
+    const auth = authContext(req);
+    const enrollmentId = routeParam(req.params.enrollmentId, 'enrollmentId');
+    const documentId = routeParam(req.params.documentId, 'documentId');
+    const enrollment = await ApexCareEnrollment.findOne({ _id: enrollmentId, apexcareOrganizationId: auth.organizationId, status: 'ACTIVE' }).select('patientId clinicOrganizationId').lean();
+    if (!enrollment) { res.status(404).json({ error: { code: 'APEXCARE_ENROLLMENT_NOT_FOUND', message: 'Active ApexCare enrollment not found.' } }); return; }
+    const document = await PatientMedicationDocument.findOne({ _id: documentId, patientId: enrollment.patientId, clinicOrganizationId: enrollment.clinicOrganizationId, apexcareOrganizationId: auth.organizationId }).select('storageKey storageProvider mimeType fileName').lean();
+    if (!document) { res.status(404).json({ error: { code: 'MEDICATION_DOCUMENT_NOT_FOUND', message: 'Medication document not found.' } }); return; }
+    const image = await readPrescriptionImage(document.storageKey, document.storageProvider);
+    res.setHeader('Content-Type', document.mimeType);
+    res.setHeader('Content-Disposition', `inline; filename="${document.fileName.replace(/["\\r\\n]/g, '')}"`);
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(image);
+  } catch (error) { next(error); }
+});
+
+protectedRouter.patch('/apexcare/enrollments/:enrollmentId/medication-documents/:documentId/review', requireOrganizationType('APEXCARE'), requireRoles('APEXCARE_COORDINATOR'), async (req: Request, res, next) => {
+  try {
+    const auth = authContext(req);
+    const parsed = z.object({
+      status: z.enum(['REVIEWED', 'NEEDS_CLARIFICATION']),
+      reviewNote: z.string().trim().max(500).optional(),
+    }).strict().safeParse(req.body);
+    if (!parsed.success) { res.status(422).json({ error: { code: 'INVALID_DOCUMENT_REVIEW', message: 'Choose a review status.' } }); return; }
+    const enrollmentId = routeParam(req.params.enrollmentId, 'enrollmentId');
+    const documentId = routeParam(req.params.documentId, 'documentId');
+    const enrollment = await ApexCareEnrollment.findOne({ _id: enrollmentId, apexcareOrganizationId: auth.organizationId, status: 'ACTIVE' }).select('patientId clinicOrganizationId').lean();
+    if (!enrollment) { res.status(404).json({ error: { code: 'APEXCARE_ENROLLMENT_NOT_FOUND', message: 'Active ApexCare enrollment not found.' } }); return; }
+    const document = await PatientMedicationDocument.findOneAndUpdate(
+      { _id: documentId, patientId: enrollment.patientId, clinicOrganizationId: enrollment.clinicOrganizationId, apexcareOrganizationId: auth.organizationId, status: { $in: ['PENDING_COORDINATOR_REVIEW', 'NEEDS_CLARIFICATION'] } },
+      { $set: { status: parsed.data.status, reviewNote: parsed.data.reviewNote, reviewedByUserId: auth.userId, reviewedAt: new Date() } },
+      { new: true },
+    ).select('-storageKey -storageProvider').lean();
+    if (!document) { res.status(409).json({ error: { code: 'MEDICATION_DOCUMENT_NOT_REVIEWABLE', message: 'This document is unavailable or has already been reviewed.' } }); return; }
+    res.json({ data: document });
+  } catch (error) { next(error); }
+});
+
 protectedRouter.get('/apexcare/enrollments/:enrollmentId/general-history', requireOrganizationType('APEXCARE'), requireRoles('APEXCARE_COORDINATOR'), async (req: Request, res, next) => {
   try {
     const auth = authContext(req);
@@ -563,6 +721,10 @@ protectedRouter.put('/apexcare/enrollments/:enrollmentId/general-history', requi
         status: nextStatus,
         questionnaireVersion: APEX_GENERAL_HISTORY_QUESTIONNAIRE_VERSION,
         answers: canonicalAnswers,
+        medicationEntries: input.medicationEntries,
+        medicationHistoryCompleteness: input.medicationHistoryCompleteness,
+        allergyStatus: input.allergyStatus,
+        allergyEntries: input.allergyEntries,
         notes: input.notes,
         collectedByUserId: auth.userId,
         lastUpdatedByUserId: auth.userId,
@@ -572,6 +734,10 @@ protectedRouter.put('/apexcare/enrollments/:enrollmentId/general-history', requi
       });
     } else {
       history.set('answers', canonicalAnswers);
+      history.set('medicationEntries', input.medicationEntries);
+      history.medicationHistoryCompleteness = input.medicationHistoryCompleteness;
+      history.allergyStatus = input.allergyStatus;
+      history.set('allergyEntries', input.allergyEntries);
       history.questionnaireVersion = APEX_GENERAL_HISTORY_QUESTIONNAIRE_VERSION;
       history.notes = input.notes;
       history.lastUpdatedByUserId = new mongoose.Types.ObjectId(auth.userId);
@@ -701,7 +867,7 @@ protectedRouter.get('/patients/:patientId/apexcare/general-history', requireRole
       clinicOrganizationId: auth.organizationId,
       status: { $in: ['RECORDED', 'PENDING_REVIEW', 'COMPLETED', 'DECLINED'] },
     })
-      .select('_id patientId status questionnaireVersion answers notes collectedByUserId collectedAt recordedAt submittedAt createdAt updatedAt')
+      .select('_id patientId status questionnaireVersion answers medicationEntries medicationHistoryCompleteness allergyStatus allergyEntries notes collectedByUserId collectedAt recordedAt submittedAt createdAt updatedAt')
       .sort({ recordedAt: -1, submittedAt: -1, updatedAt: -1, createdAt: -1 })
       .lean();
 
@@ -716,6 +882,10 @@ protectedRouter.get('/patients/:patientId/apexcare/general-history', requireRole
       source: 'APEXCARE_COORDINATOR',
       questionnaireVersion: history.questionnaireVersion,
       answers: history.answers,
+      medicationEntries: history.medicationEntries ?? [],
+      medicationHistoryCompleteness: history.medicationHistoryCompleteness ?? 'NOT_ASSESSED',
+      allergyStatus: history.allergyStatus ?? 'NOT_ASSESSED',
+      allergyEntries: history.allergyEntries ?? [],
       notes: history.notes,
       collectedAt: history.collectedAt,
       collectedByName: collector?.name || 'ApexCare coordinator',

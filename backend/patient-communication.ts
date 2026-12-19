@@ -8,7 +8,18 @@ import { scheduleWhatsAppSend } from './queues.js';
 export type PatientCommunicationResult = { communication: Record<string, unknown>; idempotent: boolean };
 
 
-type ChannelPatient = { _id?: unknown; organizationId?: unknown; communicationPreferences?: { phoneCalls?: boolean; whatsappMessages?: boolean; appNotifications?: boolean; updatedSource?: 'PATIENT' | 'STAFF' | 'SYSTEM' } | null; whatsapp?: string | null; whatsappConsent?: { status?: string | null; purpose?: string | null } | null };
+type ChannelPatient = {
+  _id?: unknown;
+  organizationId?: unknown;
+  communicationPreferences?: {
+    phoneCalls?: boolean | null;
+    whatsappMessages?: boolean | null;
+    appNotifications?: boolean | null;
+    updatedSource?: 'PATIENT' | 'STAFF' | 'SYSTEM' | null;
+  } | null;
+  whatsapp?: string | null;
+  whatsappConsent?: { status?: string | null; purpose?: string | null } | null;
+};
 
 async function eligibleChannels(patient: ChannelPatient, organizationId: string, patientId: string): Promise<PatientCommunicationChannel[]> {
   const appAccountActive = Boolean(await PatientPortalIdentity.exists({ organizationId, patientId, status: 'ACTIVE', phoneVerifiedAt: { $exists: true } })) || Boolean(await User.exists({ organizationId, patientId, status: 'ACTIVE', roles: 'PATIENT' }));

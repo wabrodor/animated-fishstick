@@ -119,6 +119,10 @@ protectedRouter.patch('/clinical-review-cases/:caseId/decision', requireRoles('C
     if (!reviewCase) { res.status(404).json({ error: { code: 'CLINICAL_REVIEW_CASE_NOT_FOUND', message: 'Clinical review case not found or is no longer awaiting clinic review.' } }); return; }
     if (input.decision === 'REJECT' && !input.reason) { res.status(422).json({ error: { code: 'REVIEW_REASON_REQUIRED', message: 'A reason is required when rejecting a clinical review case.' } }); return; }
     if (input.decision === 'ESCALATE_TO_APEXCARE' && !input.reason) { res.status(422).json({ error: { code: 'REVIEW_REASON_REQUIRED', message: 'A reason is required when escalating a clinical review case.' } }); return; }
+    if (input.decision === 'ESCALATE_TO_APEXCARE' && reviewCase.reasonCode === 'OCR_REUPLOAD_VERIFICATION') {
+      res.status(409).json({ error: { code: 'OCR_REUPLOAD_REQUIRED', message: 'OCR rejection must be returned to the clinic coordinator for corrected document upload. ApexCare escalation is not available for this scenario.' } });
+      return;
+    }
 
     if (input.decision === 'APPROVE') {
       const result = await approveMedicationClinicalReview(caseId, auth.userId, 'CLINICIAN');
@@ -144,7 +148,7 @@ protectedRouter.patch('/clinical-review-cases/:caseId/decision', requireRoles('C
 protectedRouter.get('/apexcare/clinical-review-queue', requireOrganizationType('APEXCARE'), requireRoles('APEXCARE_COORDINATOR'), async (req: Request, res: Response, next) => {
   try {
     const auth = authContext(req);
-    const cases = await ClinicalReviewCase.find({ apexcareOrganizationId: auth.organizationId, status: 'APEXCARE_REVIEW' })
+    const cases = await ClinicalReviewCase.find({ apexcareOrganizationId: auth.organizationId, status: 'APEXCARE_REVIEW', reasonCode: { $ne: 'OCR_REUPLOAD_VERIFICATION' } })
       .sort({ clinicReviewDueAt: 1, createdAt: 1 }).limit(200).lean();
     res.json({ data: cases });
   } catch (error) { next(error); }
@@ -155,7 +159,7 @@ protectedRouter.patch('/apexcare/clinical-review-cases/:caseId/claim', requireOr
     const auth = authContext(req);
     const caseId = routeParam(req.params.caseId, 'caseId');
     const reviewCase = await ClinicalReviewCase.findOneAndUpdate(
-      { _id: caseId, apexcareOrganizationId: auth.organizationId, status: 'APEXCARE_REVIEW', $or: [{ apexcareAssignedUserId: { $exists: false } }, { apexcareAssignedUserId: null }] },
+      { _id: caseId, apexcareOrganizationId: auth.organizationId, status: 'APEXCARE_REVIEW', reasonCode: { $ne: 'OCR_REUPLOAD_VERIFICATION' }, $or: [{ apexcareAssignedUserId: { $exists: false } }, { apexcareAssignedUserId: null }] },
       { $set: { apexcareAssignedUserId: auth.userId } },
       { new: true },
     ).lean();
@@ -182,7 +186,7 @@ protectedRouter.patch('/apexcare/clinical-review-cases/:caseId/decision', requir
     const input = parseOrReply(apexCareClinicalReviewDecisionSchema, req.body, res);
     if (!input) return;
     const caseId = routeParam(req.params.caseId, 'caseId');
-    const reviewCase = await ClinicalReviewCase.findOne({ _id: caseId, apexcareOrganizationId: auth.organizationId, status: 'APEXCARE_REVIEW' });
+    const reviewCase = await ClinicalReviewCase.findOne({ _id: caseId, apexcareOrganizationId: auth.organizationId, status: 'APEXCARE_REVIEW', reasonCode: { $ne: 'OCR_REUPLOAD_VERIFICATION' } });
     if (!reviewCase) { res.status(404).json({ error: { code: 'CLINICAL_REVIEW_CASE_NOT_FOUND', message: 'Clinical review case not found or is no longer awaiting ApexCare review.' } }); return; }
     if (!reviewCase.apexcareAssignedUserId || String(reviewCase.apexcareAssignedUserId) !== auth.userId) { res.status(403).json({ error: { code: 'CLINICAL_REVIEW_NOT_ASSIGNED', message: 'This clinical review case is not assigned to you.' } }); return; }
     if (input.decision === 'REJECT' && !input.reason) { res.status(422).json({ error: { code: 'REVIEW_REASON_REQUIRED', message: 'A reason is required when rejecting a clinical review case.' } }); return; }
@@ -204,7 +208,7 @@ protectedRouter.patch('/apexcare/clinical-review-cases/:caseId/decision', requir
 protectedRouter.get('/apexcare/clinical-review-cases/:caseId', requireOrganizationType('APEXCARE'), requireRoles('APEXCARE_COORDINATOR'), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const auth = authContext(req);
-    const reviewCase = await ClinicalReviewCase.findOne({ _id: routeParam(req.params.caseId, 'caseId'), apexcareOrganizationId: auth.organizationId }).lean();
+    const reviewCase = await ClinicalReviewCase.findOne({ _id: routeParam(req.params.caseId, 'caseId'), apexcareOrganizationId: auth.organizationId, reasonCode: { $ne: 'OCR_REUPLOAD_VERIFICATION' } }).lean();
     if (!reviewCase) { res.status(404).json({ error: { code: 'CLINICAL_REVIEW_CASE_NOT_FOUND', message: 'Clinical review case not found.' } }); return; }
     const [events, draft, document] = await Promise.all([
       ClinicalReviewEvent.find({ clinicalReviewCaseId: reviewCase._id }).sort({ createdAt: 1 }).lean(),
@@ -335,26 +339,35 @@ protectedRouter.patch('/patients/:patientId/prescription-documents/:documentId/m
     if (!draft) { res.status(404).json({ error: { code: 'MEDICATION_DRAFT_NOT_FOUND', message: 'Medication draft not found or already reviewed.' } }); return; }
     if (input.status !== 'REJECTED') { res.status(409).json({ error: { code: 'SUBMIT_REQUIRED', message: 'Medication drafts must be submitted through the prescription verification workflow.' } }); return; }
     if (!input.rejectionReason) { res.status(422).json({ error: { code: 'REJECTION_REASON_REQUIRED', message: 'A rejection reason is required.' } }); return; }
+    const isOcrRejection = draft.extractionSource === 'OCR';
     draft.status = 'REJECTED';
-    draft.clinicalReviewRequired = true;
-    draft.clinicalReviewReason = input.rejectionReason;
+    draft.clinicalReviewRequired = !isOcrRejection;
+    draft.clinicalReviewReason = isOcrRejection ? undefined : input.rejectionReason;
     draft.rejectionReason = input.rejectionReason;
     await draft.save();
-    await PrescriptionDocument.updateOne({ _id: documentId, clinicOrganizationId: auth.organizationId }, { $set: { status: 'NEEDS_CLINICAL_REVIEW', clinicalReviewReason: input.rejectionReason } });
-    const patient = await Patient.findOne({ _id: patientId, organizationId: auth.organizationId, status: 'ACTIVE' }).select('assignedClinicianId').lean();
-    if (patient?.assignedClinicianId) {
-      await openMedicationClinicalReview({
-        patientId,
-        clinicOrganizationId: auth.organizationId,
-        apexcareOrganizationId: String(draft.apexcareOrganizationId),
-        prescriptionDocumentId: documentId,
-        medicationDraftId: draftId,
-        clinicClinicianId: String(patient.assignedClinicianId),
-        reasonCode: 'STAFF_REJECTED',
-        reason: input.rejectionReason,
-      });
+    await PrescriptionDocument.updateOne(
+      { _id: documentId, clinicOrganizationId: auth.organizationId },
+      { $set: { status: isOcrRejection ? 'REUPLOAD_REQUIRED' : 'NEEDS_CLINICAL_REVIEW', clinicalReviewReason: input.rejectionReason } },
+    );
+
+    if (!isOcrRejection) {
+      const patient = await Patient.findOne({ _id: patientId, organizationId: auth.organizationId, status: 'ACTIVE' }).select('assignedClinicianId').lean();
+      if (patient?.assignedClinicianId) {
+        await openMedicationClinicalReview({
+          patientId,
+          clinicOrganizationId: auth.organizationId,
+          apexcareOrganizationId: String(draft.apexcareOrganizationId),
+          prescriptionDocumentId: documentId,
+          medicationDraftId: draftId,
+          clinicClinicianId: String(patient.assignedClinicianId),
+          reasonCode: 'STAFF_REJECTED',
+          reason: input.rejectionReason,
+        });
+      }
     }
-    res.json({ data: draft });
+
+    // Only OCR extraction rejection returns to the clinic coordinator. Other clinical-review escalation paths remain unchanged.
+    res.json({ data: { draft, prescriptionStatus: isOcrRejection ? 'REUPLOAD_REQUIRED' : 'NEEDS_CLINICAL_REVIEW', nextAction: isOcrRejection ? 'CLINIC_COORDINATOR_REUPLOAD' : 'CLINICIAN_REVIEW' } });
   } catch (error) { next(error); }
 });
 

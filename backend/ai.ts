@@ -1,5 +1,6 @@
 import { CarePlan, CareTask, ClinicalSignal, LabInterpretation, OpdVisit, Patient, VitalRecord } from './models.js';
 import { env } from './config.js';
+import { z } from 'zod';
 
 export type HypertensionProgressSummary = {
   patientId: string;
@@ -198,6 +199,176 @@ export async function buildPatientEngagementNarrative(input: Record<string, unkn
     });
     if (!response.ok) return null;
     const body = await response.json() as { choices?: Array<{ message?: { content?: string } }> };
+    return body.choices?.[0]?.message?.content?.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+
+/**
+ * Structured AI interpretation of deterministic medication-safety findings.
+ * The model cannot create, remove, or modify screening findings.
+ */
+const medicationFindingAssessmentSchema = z.object({
+  findingId: z.string().min(1).max(512),
+  assessment: z.enum([
+    'CLINICALLY_RELEVANT',
+    'POSSIBLY_RELEVANT',
+    'NOT_APPLICABLE',
+    'INSUFFICIENT_EVIDENCE',
+  ]),
+  reasoningSummary: z.string().min(1).max(1200),
+  supportingEvidenceIds: z.array(z.string().min(1).max(512)).max(20),
+  missingInformation: z.array(z.string().min(1).max(300)).max(10),
+  requiresClinicianReview: z.literal(true),
+}).strict();
+
+const medicationSafetyInterpretationSchema = z.object({
+  interpretations: z.array(medicationFindingAssessmentSchema),
+  overallLimitations: z.array(z.string().min(1).max(500)).max(10),
+}).strict();
+
+export type MedicationSafetyInterpretation = z.infer<typeof medicationSafetyInterpretationSchema>;
+
+export async function interpretMedicationSafetyFindings(input: {
+  findings: Array<Record<string, unknown>>;
+  evidenceIds: string[];
+  context: Record<string, unknown>;
+}): Promise<MedicationSafetyInterpretation | null> {
+  if (!input.findings.length) return { interpretations: [], overallLimitations: [] };
+  if (!env.AI_ENABLED || !env.EXTERNAL_AI_PROCESSING_ENABLED || !env.AI_API_KEY || !env.AI_BASE_URL || !env.AI_MODEL) return null;
+
+  const expectedFindingIds = input.findings.map((finding) => String(finding.id ?? ''));
+  if (expectedFindingIds.some((id) => !id) || new Set(expectedFindingIds).size !== expectedFindingIds.length) return null;
+  const allowedEvidenceIds = new Set(input.evidenceIds);
+
+  try {
+    const response = await fetch(`${env.AI_BASE_URL.replace(/\/+$/, '')}/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${env.AI_API_KEY}` },
+      body: JSON.stringify({
+        model: env.AI_MODEL,
+        temperature: 0,
+        response_format: { type: 'json_object' },
+        messages: [
+          {
+            role: 'system',
+            content: [
+              'You are the interpretation capability of ApexCare Clinical Intelligence.',
+              'Assess each supplied deterministic finding for applicability using ONLY the supplied context and evidence.',
+              'Return JSON only, matching: { "interpretations": [{ "findingId": string, "assessment": "CLINICALLY_RELEVANT"|"POSSIBLY_RELEVANT"|"NOT_APPLICABLE"|"INSUFFICIENT_EVIDENCE", "reasoningSummary": string, "supportingEvidenceIds": string[], "missingInformation": string[], "requiresClinicianReview": true }], "overallLimitations": string[] }.',
+              'Return exactly one interpretation for every findingId; do not add, omit, merge, or rewrite findings.',
+              'Supporting evidence IDs must be selected only from the supplied evidenceIds.',
+              'NOT_APPLICABLE means the supplied warning may not apply to the supplied patient context; it does NOT mean the medicine combination is safe and does NOT erase the screening finding.',
+              'Do not infer absent risks from missing evidence. Do not invent interactions, contraindications, allergies, severity, urgency, diagnoses, or causal relationships.',
+              'Do not recommend starting, stopping, or changing medication. requiresClinicianReview must always be true.',
+              'If evidence is insufficient, use INSUFFICIENT_EVIDENCE and state what is missing.',
+            ].join(' '),
+          },
+          { role: 'user', content: JSON.stringify(input) },
+        ],
+      }),
+      signal: AbortSignal.timeout(20000),
+    });
+    if (!response.ok) return null;
+    const body = await response.json() as { choices?: Array<{ message?: { content?: string } }> };
+    const raw = body.choices?.[0]?.message?.content?.trim();
+    if (!raw) return null;
+    const parsed = medicationSafetyInterpretationSchema.safeParse(JSON.parse(raw));
+    if (!parsed.success) return null;
+
+    const receivedIds = parsed.data.interpretations.map((item) => item.findingId);
+    if (receivedIds.length !== expectedFindingIds.length ||
+        new Set(receivedIds).size !== receivedIds.length ||
+        expectedFindingIds.some((id) => !receivedIds.includes(id))) return null;
+
+    if (parsed.data.interpretations.some((item) =>
+      item.supportingEvidenceIds.some((id) => !allowedEvidenceIds.has(id)))) return null;
+
+    return parsed.data;
+  } catch {
+    return null;
+  }
+}
+
+
+/**
+ * Clinician-facing explanation of deterministic medication safety findings.
+ * AI may explain supplied evidence but must not invent clinical conclusions.
+ */
+export async function buildMedicationSafetyNarrative(
+  input: Record<string, unknown>
+): Promise<string | null> {
+  if (
+    !env.AI_ENABLED ||
+    !env.EXTERNAL_AI_PROCESSING_ENABLED ||
+    !env.AI_API_KEY ||
+    !env.AI_BASE_URL ||
+    !env.AI_MODEL
+  ) {
+    return null;
+  }
+
+  try {
+    const response = await fetch(
+      `${env.AI_BASE_URL.replace(/\/$/, '')}/chat/completions`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${env.AI_API_KEY}`,
+        },
+        body: JSON.stringify({
+          model: env.AI_MODEL,
+          temperature: 0.1,
+          messages: [
+            {
+              role: 'system',
+              content: `
+You are ApexCare Clinical Intelligence, assisting clinicians with
+medication safety evidence review.
+
+Explain only the deterministic findings and source excerpts supplied
+in the input.
+
+Rules:
+- Never invent drug interactions or contraindications.
+- Never infer severity, urgency or causality.
+- Distinguish label-text mentions from confirmed clinical interactions.
+- Missing FDA evidence does not mean a medicine is safe.
+- Clearly identify incomplete evidence.
+- Do not diagnose or prescribe.
+- Never recommend starting, stopping or changing medication.
+- Do not override clinician judgement.
+- Do not use laboratory information when consent is not granted.
+- Preserve the source identifiers of all findings.
+
+Return a concise clinician-facing explanation.
+`,
+            },
+            {
+              role: 'user',
+              content: JSON.stringify(input),
+            },
+          ],
+        }),
+        signal: AbortSignal.timeout(15000),
+      }
+    );
+
+    if (!response.ok) {
+      return null;
+    }
+
+    const body = await response.json() as {
+      choices?: Array<{
+        message?: {
+          content?: string;
+        };
+      }>;
+    };
+
     return body.choices?.[0]?.message?.content?.trim() || null;
   } catch {
     return null;

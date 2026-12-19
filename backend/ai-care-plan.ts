@@ -55,6 +55,8 @@ type PatientSnapshot = {
   nutritionInput: string | null;
   recentLabResults: Array<{ name: string; value: string; unit?: string; referenceRange?: string; flag: string; reviewStatus: string; recordedAt: string }>;
   currentMedicationSummary: string;
+  reportedMedicationHistory: string | null;
+  reportedAllergyHistory: string | null;
   ageYears: number | null;
   sexAtBirth: string | null;
   hypertensionStatus: string;
@@ -310,6 +312,33 @@ export async function generateHypertensionCarePlanDraft(
       ? summarizeGeneralHistory(generalHistory.answers)
       : null,
     currentMedicationSummary: summarizeActiveMedicines(activeMedicines),
+    reportedMedicationHistory: generalHistory?.medicationEntries?.length
+      ? JSON.stringify({
+          source: 'CLINICIAN_RECORDED_COORDINATOR_INTAKE',
+          collectedByRole: 'APEXCARE_COORDINATOR_DOCTOR',
+          completeness: generalHistory.medicationHistoryCompleteness ?? 'NOT_ASSESSED',
+          entries: generalHistory.medicationEntries.map((entry) => ({
+            name: entry.name,
+            strength: entry.strength ?? null,
+            dose: entry.dose ?? null,
+            route: entry.route ?? null,
+            frequency: entry.frequency ?? null,
+            duration: entry.duration ?? null,
+            status: entry.status,
+            source: entry.source,
+            verificationStatus: entry.verificationStatus,
+            notes: entry.notes ?? null,
+          })),
+        })
+      : null,
+    reportedAllergyHistory: generalHistory
+      ? JSON.stringify({
+          status: generalHistory.allergyStatus ?? 'NOT_ASSESSED',
+          entries: generalHistory.allergyEntries ?? [],
+          source: 'CLINICIAN_RECORDED_COORDINATOR_INTAKE',
+          collectedByRole: 'APEXCARE_COORDINATOR_DOCTOR',
+        })
+      : null,
     ageYears,
     sexAtBirth: patient.sexAtBirth ?? null,
     hypertensionStatus:
@@ -787,6 +816,7 @@ async function generateWithProvider(
   const system = [
     "You generate a draft, non-prescriptive hypertension care plan for clinician review.",
     "Use only the supplied structured facts and the supplied versioned protocol. Do not diagnose, prescribe, recommend medication changes, or invent laboratory values.",
+    "currentMedicationSummary contains existing active medication records. reportedMedicationHistory and reportedAllergyHistory come from a doctor-led ApexCare Coordinator intake. Treat them as clinician-recorded history, not automatically as independently clinician-verified facts or active prescriptions. Preserve each entry source and verificationStatus. Do not downgrade doctor-recorded history to unverified patient-only data; do not infer missing strengths or doses. Allergy entries must retain the distinction between allergy and side effect/intolerance.",
     "Do not create medication tasks that imply a medication or dose. Use VITALS, LAB, OPD_VISIT, FOLLOW_UP, or DIETITIAN_SESSION tasks only when justified.",
     "Goals must be measurable where possible. Tasks use dueDay: day 0 means the plan start date; day 90 is allowed.",
     "Use protocol milestones as the default timing framework while tailoring goals and task content to the patient's documented condition and context. The first OPD_VISIT appointment must be due on day 3 or later; day 0 is for baseline/non-appointment tasks. Deviate from milestone timing only when patient-specific facts justify it, and explain the reason in the task rationale or safetyNotes.",

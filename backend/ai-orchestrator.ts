@@ -317,7 +317,7 @@ export async function runCareCoordinationIntelligence(input: ClinicalIntelligenc
     summary.ai = {
       enabled: Boolean(narrative),
       provider: narrative ? env.AI_PROVIDER : null,
-      model: narrative ? env.AI_MODEL : null,
+      model: narrative ? (env.AI_MODEL ?? null) : null,
       narrative,
     };
 
@@ -497,7 +497,11 @@ export async function runPatientEngagementIntelligence(input: {
         latestApprovedLabSummary: latestApprovedLab?.patientApprovedSummary ?? null,
       },
       focusItems,
-      ai: { enabled: Boolean(narrative), provider: narrative ? env.AI_PROVIDER : null, model: narrative ? env.AI_MODEL : null },
+  ai: {
+  enabled: Boolean(narrative),
+  provider: narrative ? (env.AI_PROVIDER ?? null) : null,
+  model: narrative ? (env.AI_MODEL ?? null) : null
+},
       limitations: [
         'This is a care-engagement summary, not a medical diagnosis.',
         'Medication records do not confirm whether a dose was taken.',

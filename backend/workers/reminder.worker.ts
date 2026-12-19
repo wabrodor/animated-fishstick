@@ -148,7 +148,7 @@ async function startWorkers() {
         if (analyzedPatient?.assignedClinicianId) {
           await enqueueOutboxEvent({
             organizationId: String(document.clinicOrganizationId),
-            eventKey: `prescription-ocr-completed:${document._id}`,
+            eventKey: `prescription-ocr-completed:${document._id}:${document.processingVersion ?? 1}`,
             eventType: 'PRESCRIPTION_OCR_COMPLETED',
             aggregateType: 'PrescriptionDocument',
             aggregateId: String(document._id),
@@ -165,7 +165,7 @@ async function startWorkers() {
               prescriptionDocumentId: String(document._id),
               medicationDraftId: String(draft._id),
               clinicClinicianId: String(patient.assignedClinicianId),
-              reasonCode: analysis.clinicalReviewRequired ? 'AI_DISCREPANCY' : 'AI_VERIFICATION_REQUIRED',
+              reasonCode: draft.reuploadAfterRejection ? 'OCR_REUPLOAD_VERIFICATION' : analysis.clinicalReviewRequired ? 'AI_DISCREPANCY' : 'AI_VERIFICATION_REQUIRED',
               reason: analysis.clinicalReviewReason || 'OCR extraction completed. Clinician verification is required before this prescription can become an active medication record.',
             });
           }

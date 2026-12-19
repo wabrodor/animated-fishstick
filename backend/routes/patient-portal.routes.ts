@@ -21,9 +21,9 @@ import { completePatientReview, getPatientReview } from '../patient-review.js';
 import { createCareTaskReminderCommunication } from '../patient-communication.js';
 import { listCoordinatorEscalations, resolveCoordinatorEscalation } from '../coordinator-escalation.js';
 import { ensureLabClinicalSignals, listClinicalSignals, reviewClinicalSignal } from '../clinical-signal.js';
-import { readPrescriptionImage, savePrescriptionImage } from '../storage.js';
+import { deletePrescriptionImage, readPrescriptionImage, savePrescriptionImage } from '../storage.js';
 import { createLabDocument } from '../lab-document.js';
-import { ApexCareEnrollment, ApexCareGeneralHistory, ApexCareReferral, Appointment, CarePlan, CarePlanDraft, CarePlanMilestone, CareTask, PatientCommunication, WhatsAppInboundMessage, WhatsAppOptOut, Diagnosis, DietitianAssessment, Organization, Patient, PatientClinicRelationship, PrescriptionDocument, MedicationDraft, MedicationRecord, MedicationHistory, ClinicalReviewCase, ClinicalReviewEvent, LabResult, ProgramConsent, Subscription, User, PatientPortalIdentity, VitalRecord, OpdVisit, LabOrder, ServiceCase, VisitReview, PatientReview, LabDocument, LabInterpretation, AIAnalysis, type Role } from '../models.js';
+import { ApexCareEnrollment, ApexCareGeneralHistory, ApexCareReferral, Appointment, CarePlan, CarePlanDraft, CarePlanMilestone, CareTask, PatientCommunication, WhatsAppInboundMessage, WhatsAppOptOut, Diagnosis, DietitianAssessment, Organization, Patient, PatientClinicRelationship, PrescriptionDocument, MedicationDraft, MedicationRecord, MedicationHistory, ClinicalReviewCase, ClinicalReviewEvent, LabResult, ProgramConsent, Subscription, User, PatientPortalIdentity, PatientMedicationDocument, PatientMedicationDocumentRequest, VitalRecord, OpdVisit, LabOrder, ServiceCase, VisitReview, PatientReview, LabDocument, LabInterpretation, AIAnalysis, type Role } from '../models.js';
 import { normalizeE164 } from '../whatsapp-cloud-api.js';
 import { APEX_GENERAL_HISTORY_QUESTIONNAIRE_VERSION, APEX_GENERAL_HISTORY_QUESTIONS } from '../apexcare-general-history-questionnaire.js';
 
@@ -46,8 +46,10 @@ protectedRouter.get('/patient/me', requireRoles('PATIENT'), async (req: Request,
     if (!patient) { res.status(404).json({ error: { code: 'PATIENT_NOT_FOUND', message: 'Patient record not found.' } }); return; }
     const identity = auth.principalType === 'PATIENT' ? await PatientPortalIdentity.findOne({ _id: auth.patientIdentityId, status: 'ACTIVE' }).select('activationId').lean() : null;
     const legacyUser = auth.principalType === 'STAFF' ? await User.findOne({ _id: auth.userId, organizationId: auth.organizationId, status: 'ACTIVE', roles: 'PATIENT' }).select('name email').lean() : null;
+    const whatsappPhone = normalizeE164(patient.whatsapp || patient.phone || '');
+    const whatsappGloballyOptedOut = whatsappPhone ? Boolean(await WhatsAppOptOut.exists({ phone: whatsappPhone })) : false;
     const fullName = `${patient.name?.first ?? ''} ${patient.name?.last ?? ''}`.trim();
-    res.json({ data: { patient: { ...patient, communicationPreferences: resolvePatientCommunicationPreferences(patient, { appAccountActive: true }) }, account: { id: String(auth.patientIdentityId ?? auth.userId), name: fullName || legacyUser?.name || 'Patient', email: legacyUser?.email ?? '', loginId: identity?.activationId ?? undefined } } });
+    res.json({ data: { patient: { ...patient, communicationPreferences: resolvePatientCommunicationPreferences(patient, { appAccountActive: true, whatsappGloballyOptedOut }) }, account: { id: String(auth.patientIdentityId ?? auth.userId), name: fullName || legacyUser?.name || 'Patient', email: legacyUser?.email ?? '', loginId: identity?.activationId ?? undefined } } });
   } catch (error) { next(error); }
 });
 
@@ -61,16 +63,19 @@ protectedRouter.patch('/patient/communication-preferences', requireRoles('PATIEN
     const patient = await Patient.findOne({ _id: patientId, organizationId: auth.organizationId, status: 'ACTIVE' }).select('phone whatsapp').lean();
     if (!patient) { res.status(404).json({ error: { code: 'PATIENT_NOT_FOUND', message: 'Patient record not found.' } }); return; }
     let consentStatus: 'GRANTED' | 'OPTED_OUT' = 'OPTED_OUT';
+    let whatsappBlockedReason: 'WHATSAPP_NUMBER_REQUIRED' | 'WHATSAPP_NUMBER_INVALID' | 'WHATSAPP_NUMBER_OPTED_OUT' | undefined;
+    let effectivePreferences = { ...parsed.data };
     if (parsed.data.whatsappMessages) {
       const whatsappRecipient = patient.whatsapp || patient.phone;
-      if (!whatsappRecipient) { res.status(422).json({ error: { code: 'WHATSAPP_NUMBER_REQUIRED', message: 'Ask your clinic to add a contact number before enabling WhatsApp reminders.' } }); return; }
-      const phone = normalizeE164(whatsappRecipient);
-      if (!phone) { res.status(422).json({ error: { code: 'WHATSAPP_NUMBER_INVALID', message: 'The WhatsApp number on your record is invalid. Contact your clinic.' } }); return; }
-      if (await WhatsAppOptOut.exists({ phone })) { res.status(409).json({ error: { code: 'WHATSAPP_NUMBER_OPTED_OUT', message: 'This phone number has opted out of WhatsApp messages. Contact your clinic before enabling WhatsApp reminders.' } }); return; }
-      consentStatus = 'GRANTED';
+      const phone = whatsappRecipient ? normalizeE164(whatsappRecipient) : null;
+      if (!whatsappRecipient) whatsappBlockedReason = 'WHATSAPP_NUMBER_REQUIRED';
+      else if (!phone) whatsappBlockedReason = 'WHATSAPP_NUMBER_INVALID';
+      else if (await WhatsAppOptOut.exists({ phone })) whatsappBlockedReason = 'WHATSAPP_NUMBER_OPTED_OUT';
+      if (whatsappBlockedReason) effectivePreferences.whatsappMessages = false;
+      else consentStatus = 'GRANTED';
     }
     const now = new Date();
-    const communicationPreferences: Record<string, unknown> = { ...parsed.data, updatedAt: now, updatedSource: 'PATIENT' };
+    const communicationPreferences: Record<string, unknown> = { ...effectivePreferences, updatedAt: now, updatedSource: 'PATIENT' };
     const whatsappConsent: Record<string, unknown> = { status: consentStatus, recordedAt: now, source: 'DIGITAL', purpose: 'CARE_REMINDERS' };
     if (auth.principalType === 'PATIENT') {
       communicationPreferences.updatedByPatientIdentityId = auth.patientIdentityId;
@@ -81,8 +86,123 @@ protectedRouter.patch('/patient/communication-preferences', requireRoles('PATIEN
       whatsappConsent.recordedByUserId = auth.userId;
       await Patient.updateOne({ _id: patientId, organizationId: auth.organizationId, status: 'ACTIVE' }, { $set: { communicationPreferences, whatsappConsent } });
     }
-    res.json({ data: { patientId, communicationPreferences: { ...parsed.data, updatedSource: 'PATIENT' as const }, whatsappConsentStatus: consentStatus } });
+    res.json({ data: { patientId, communicationPreferences: { ...effectivePreferences, updatedSource: 'PATIENT' as const }, whatsappConsentStatus: consentStatus, ...(whatsappBlockedReason ? { whatsappBlockedReason } : {}) } });
   } catch (error) { next(error); }
+});
+
+
+/**
+ * Patient-submitted medication documents are stored for coordinator review.
+ * This route deliberately does not run OCR or create active medication records.
+ */
+
+protectedRouter.get('/patient/medication-document-requests', requireRoles('PATIENT'), async (req: Request, res, next) => {
+  try {
+    const auth = authContext(req);
+    if (auth.principalType !== 'PATIENT' || !auth.patientIdentityId) {
+      res.status(403).json({ error: { code: 'PATIENT_IDENTITY_REQUIRED', message: 'A verified patient app account is required.' } }); return;
+    }
+    const patientId = await patientIdForPortalAuth(auth);
+    if (!patientId) { res.status(404).json({ error: { code: 'PATIENT_ACCOUNT_NOT_LINKED', message: 'This patient account is not linked to a patient record.' } }); return; }
+    const requests = await PatientMedicationDocumentRequest.find({
+      patientId, clinicOrganizationId: auth.organizationId, channel: 'APP', status: { $in: ['REQUESTED', 'NOTIFIED', 'COMPLETED'] },
+    }).sort({ createdAt: -1 }).limit(20).select('requestedTypes status createdAt completedAt').lean();
+    const data = await Promise.all(requests.map(async (item) => {
+      const receivedTypes = item._id ? await PatientMedicationDocument.find({ requestId: item._id }).distinct('documentType') : [];
+      return {
+        id: String(item._id),
+        requestedTypes: item.requestedTypes.filter((type: string) => !receivedTypes.includes(type)),
+        status: item.status,
+        createdAt: item.createdAt,
+        completedAt: item.completedAt,
+      };
+    }));
+    res.json({ data });
+  } catch (error) { next(error); }
+});
+
+protectedRouter.post('/patient/medication-documents', requireRoles('PATIENT'), async (req: Request, res: Response, next) => {
+  try {
+    const auth = authContext(req);
+    if (auth.principalType !== 'PATIENT' || !auth.patientIdentityId) {
+      res.status(403).json({ error: { code: 'PATIENT_IDENTITY_REQUIRED', message: 'A verified patient app account is required to upload medication documents.' } });
+      return;
+    }
+    const patientId = await patientIdForPortalAuth(auth);
+    if (!patientId) { res.status(404).json({ error: { code: 'PATIENT_ACCOUNT_NOT_LINKED', message: 'This patient account is not linked to a patient record.' } }); return; }
+    const parsed = z.object({
+      documentType: z.enum(['CURRENT_PRESCRIPTION', 'PREVIOUS_PRESCRIPTION', 'MEDICINE_PACKAGING']),
+      fileName: z.string().trim().min(1).max(255),
+      mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp']),
+      imageBase64: z.string().min(1).max(8_000_000),
+      patientNote: z.string().trim().max(500).optional(),
+      requestId: z.string().regex(/^[a-f\d]{24}$/i).optional(),
+    }).strict().safeParse(req.body);
+    if (!parsed.success) { res.status(422).json({ error: { code: 'INVALID_MEDICATION_DOCUMENT', message: 'Choose a supported image and document type.', details: parsed.error.flatten() } }); return; }
+
+    const enrollment = await ApexCareEnrollment.findOne({
+      patientId,
+      clinicOrganizationId: auth.organizationId,
+      status: 'ACTIVE',
+    }).select('apexcareOrganizationId').sort({ createdAt: -1 }).lean();
+    if (!enrollment) { res.status(409).json({ error: { code: 'ACTIVE_APEXCARE_ENROLLMENT_REQUIRED', message: 'Medication documents can be uploaded after ApexCare enrolment is active.' } }); return; }
+
+    const encoded = parsed.data.imageBase64.replace(/^data:[^;]+;base64,/, '');
+    const buffer = Buffer.from(encoded, 'base64');
+    if (!buffer.length || buffer.length > env.PRESCRIPTION_MAX_UPLOAD_BYTES) {
+      res.status(422).json({ error: { code: 'INVALID_MEDICATION_DOCUMENT_SIZE', message: 'The image is empty or exceeds the upload size limit.' } });
+      return;
+    }
+    if (parsed.data.requestId) {
+      const eligibleRequest = await PatientMedicationDocumentRequest.findOne({
+        _id: parsed.data.requestId, patientId, clinicOrganizationId: auth.organizationId,
+        channel: 'APP', status: { $in: ['REQUESTED', 'NOTIFIED'] }, requestedTypes: parsed.data.documentType,
+      }).select('_id').lean();
+      if (!eligibleRequest) { res.status(409).json({ error: { code: 'DOCUMENT_REQUEST_NOT_ACTIVE', message: 'This document request is no longer active or does not include this document type.' } }); return; }
+    }
+    const stored = await savePrescriptionImage(buffer, parsed.data.mimeType, auth.organizationId, patientId);
+    try {
+      const document = await PatientMedicationDocument.create({
+        patientId,
+        clinicOrganizationId: auth.organizationId,
+        apexcareOrganizationId: enrollment.apexcareOrganizationId,
+        uploadedByPatientIdentityId: auth.patientIdentityId,
+        ...(parsed.data.requestId ? { requestId: parsed.data.requestId } : {}),
+        documentType: parsed.data.documentType,
+        fileName: parsed.data.fileName,
+        mimeType: parsed.data.mimeType,
+        storageKey: stored.storageKey,
+        storageProvider: stored.storageProvider,
+        sizeBytes: stored.sizeBytes,
+        sha256: stored.sha256,
+        patientNote: parsed.data.patientNote,
+        status: 'PENDING_COORDINATOR_REVIEW',
+      });
+      if (parsed.data.requestId) {
+        await PatientMedicationDocumentRequest.updateOne(
+          { _id: parsed.data.requestId, patientId, status: { $in: ['REQUESTED', 'NOTIFIED'] } },
+          { $addToSet: { completedDocumentIds: document._id } },
+        );
+        const linkedRequest = await PatientMedicationDocumentRequest.findById(parsed.data.requestId).select('requestedTypes').lean();
+        const receivedTypes = await PatientMedicationDocument.find({ requestId: parsed.data.requestId }).distinct('documentType');
+        const allRequestedTypesReceived = Boolean(linkedRequest?.requestedTypes.every((type: string) => receivedTypes.includes(type)));
+        if (allRequestedTypesReceived) {
+          await PatientMedicationDocumentRequest.updateOne({ _id: parsed.data.requestId }, { $set: { status: 'COMPLETED', completedAt: new Date() } });
+        }
+      }
+      const { storageKey: _storageKey, storageProvider: _storageProvider, ...safeDocument } = document.toObject();
+      res.status(201).json({ data: safeDocument });
+    } catch (error) {
+      await deletePrescriptionImage(stored.storageKey, stored.storageProvider).catch(() => undefined);
+      throw error;
+    }
+  } catch (error) {
+    if (error instanceof Error && /Unsupported prescription image|Prescription image|Invalid storage path|storage/i.test(error.message)) {
+      res.status(422).json({ error: { code: 'INVALID_MEDICATION_DOCUMENT', message: error.message } });
+      return;
+    }
+    next(error);
+  }
 });
 
 protectedRouter.get('/patient/care', requireRoles('PATIENT'), async (req: Request, res, next) => {

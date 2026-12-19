@@ -418,6 +418,45 @@ const apexCareGeneralHistorySchema = new Schema(
       maxlength: 40,
     },
     answers: { type: [apexCareGeneralHistoryAnswerSchema], default: [] },
+    // Doctor-led coordinator intake records the source and clinical verification state separately; history is not automatically an active prescription.
+    medicationEntries: {
+      type: [{
+        name: { type: String, required: true, trim: true, maxlength: 160 },
+        strength: { type: String, trim: true, maxlength: 80 },
+        dose: { type: String, trim: true, maxlength: 80 },
+        route: { type: String, trim: true, maxlength: 40 },
+        frequency: { type: String, trim: true, maxlength: 80 },
+        duration: { type: String, trim: true, maxlength: 80 },
+        status: { type: String, enum: ["CURRENT", "PREVIOUS", "UNSURE"], required: true },
+        source: { type: String, enum: ["CLINICIAN_INTERVIEW", "PATIENT_REPORTED", "PACKAGING_REPORTED", "DOCUMENT_SUPPORTED"], required: true, default: "CLINICIAN_INTERVIEW" },
+        verificationStatus: { type: String, enum: ["REPORTED_BY_CLINICIAN", "DOCUMENT_REVIEWED", "CLINICIAN_VERIFIED", "NEEDS_CLARIFICATION"], required: true, default: "REPORTED_BY_CLINICIAN" },
+        notes: { type: String, trim: true, maxlength: 500 },
+      }],
+      default: [],
+      validate: [(entries: unknown[]) => entries.length <= 50, "Too many medication history entries."],
+    },
+    medicationHistoryCompleteness: {
+      type: String,
+      enum: ["COMPLETE_AS_REPORTED", "PARTIAL", "PATIENT_UNABLE_TO_RECALL", "DOCUMENT_REQUESTED", "NOT_ASSESSED"],
+      default: "NOT_ASSESSED",
+    },
+    allergyStatus: {
+      type: String,
+      enum: ["KNOWN_ALLERGY", "NO_KNOWN_ALLERGIES_REPORTED", "UNKNOWN", "NOT_ASSESSED"],
+      default: "NOT_ASSESSED",
+    },
+    allergyEntries: {
+      type: [{
+        substance: { type: String, required: true, trim: true, maxlength: 160 },
+        reactionType: { type: String, enum: ["ALLERGY", "SIDE_EFFECT", "UNKNOWN"], required: true },
+        reaction: { type: String, trim: true, maxlength: 500 },
+        severity: { type: String, enum: ["MILD", "MODERATE", "SEVERE", "UNKNOWN"], default: "UNKNOWN" },
+        source: { type: String, enum: ["CLINICIAN_INTERVIEW", "PATIENT_REPORTED", "DOCUMENT_SUPPORTED"], required: true, default: "CLINICIAN_INTERVIEW" },
+        verificationStatus: { type: String, enum: ["REPORTED_BY_CLINICIAN", "DOCUMENT_REVIEWED", "CLINICIAN_VERIFIED", "NEEDS_CLARIFICATION"], required: true, default: "REPORTED_BY_CLINICIAN" },
+      }],
+      default: [],
+      validate: [(entries: unknown[]) => entries.length <= 30, "Too many allergy history entries."],
+    },
     notes: { type: String, trim: true, maxlength: 3000 },
     collectedByUserId: {
       type: Schema.Types.ObjectId,
@@ -701,6 +740,7 @@ const prescriptionDocumentSchema = new Schema(
         "VERIFICATION_REQUIRED",
         "VERIFIED",
         "NEEDS_CLINICAL_REVIEW",
+        "REUPLOAD_REQUIRED",
       ],
       default: "CAPTURED",
       index: true,
@@ -745,6 +785,24 @@ const prescriptionDocumentSchema = new Schema(
       index: true,
     },
     processingAttempts: { type: Number, min: 0, default: 0 },
+    currentUploadVersion: { type: Number, min: 1, default: 1 },
+    uploadVersions: {
+      type: [{
+        version: { type: Number, min: 1, required: true },
+        fileName: { type: String, trim: true, maxlength: 255, required: true },
+        mimeType: { type: String, trim: true, maxlength: 100, required: true },
+        storageKey: { type: String, trim: true, maxlength: 500, required: true },
+        storageProvider: { type: String, enum: ["local", "s3"] },
+        sizeBytes: { type: Number, min: 1 },
+        sha256: { type: String, trim: true, match: /^[a-f0-9]{64}$/i },
+        uploadedByUserId: { type: Schema.Types.ObjectId, ref: "User", required: true },
+        uploadedAt: { type: Date, required: true },
+        rejectedDraftId: { type: Schema.Types.ObjectId, ref: "MedicationDraft" },
+        rejectionReason: { type: String, trim: true, maxlength: 1000 },
+      }],
+      default: [],
+      validate: [(versions: unknown[]) => versions.length <= 20, "Too many prescription upload versions."],
+    },
     safeLastErrorCode: { type: String, trim: true, maxlength: 100 },
     structuringProvider: { type: String, enum: ["DEEPSEEK"] },
     structuringModel: { type: String, trim: true, maxlength: 120 },
@@ -1172,6 +1230,49 @@ const medicationDraftItemSchema = new Schema(
   { _id: true },
 );
 
+const patientMedicationDocumentSchema = new Schema(
+  {
+    patientId: { type: Schema.Types.ObjectId, ref: "Patient", required: true, index: true },
+    clinicOrganizationId: { type: Schema.Types.ObjectId, ref: "Organization", required: true, index: true },
+    apexcareOrganizationId: { type: Schema.Types.ObjectId, ref: "Organization", required: true, index: true },
+    uploadedByPatientIdentityId: { type: Schema.Types.ObjectId, ref: "PatientPortalIdentity" },
+    uploadSource: { type: String, enum: ["PATIENT_APP", "WHATSAPP"], default: "PATIENT_APP", required: true },
+    requestId: { type: Schema.Types.ObjectId, ref: "PatientMedicationDocumentRequest", index: true },
+    sourceProviderMessageId: { type: String, trim: true, maxlength: 160, unique: true, sparse: true },
+    documentType: { type: String, enum: ["CURRENT_PRESCRIPTION", "PREVIOUS_PRESCRIPTION", "MEDICINE_PACKAGING"], required: true },
+    fileName: { type: String, trim: true, maxlength: 255, required: true },
+    mimeType: { type: String, enum: ["image/jpeg", "image/png", "image/webp"], required: true },
+    storageKey: { type: String, trim: true, maxlength: 500, required: true },
+    storageProvider: { type: String, enum: ["local", "s3"] },
+    sizeBytes: { type: Number, min: 1, required: true },
+    sha256: { type: String, trim: true, match: /^[a-f0-9]{64}$/i, required: true },
+    patientNote: { type: String, trim: true, maxlength: 500 },
+    status: { type: String, enum: ["PENDING_COORDINATOR_REVIEW", "REVIEWED", "NEEDS_CLARIFICATION"], default: "PENDING_COORDINATOR_REVIEW", index: true },
+    reviewedByUserId: { type: Schema.Types.ObjectId, ref: "User" },
+    reviewedAt: Date,
+    reviewNote: { type: String, trim: true, maxlength: 500 },
+  },
+  { timestamps: true },
+);
+patientMedicationDocumentSchema.index({ clinicOrganizationId: 1, patientId: 1, status: 1, createdAt: -1 });
+
+const patientMedicationDocumentRequestSchema = new Schema({
+  organizationId: { type: Schema.Types.ObjectId, ref: "Organization", required: true, index: true },
+  clinicOrganizationId: { type: Schema.Types.ObjectId, ref: "Organization", required: true, index: true },
+  patientId: { type: Schema.Types.ObjectId, ref: "Patient", required: true, index: true },
+  enrollmentId: { type: Schema.Types.ObjectId, ref: "ApexCareEnrollment", required: true, index: true },
+  requestedByUserId: { type: Schema.Types.ObjectId, ref: "User", required: true },
+  requestedTypes: [{ type: String, enum: ["CURRENT_PRESCRIPTION", "PREVIOUS_PRESCRIPTION", "MEDICINE_PACKAGING"] }],
+  channel: { type: String, enum: ["APP", "WHATSAPP", "MANUAL"], required: true },
+  status: { type: String, enum: ["REQUESTED", "NOTIFIED", "COMPLETED", "MANUAL_FOLLOW_UP", "FAILED", "CANCELLED"], default: "REQUESTED", index: true },
+  channelReason: { type: String, trim: true, maxlength: 100 },
+  communicationId: { type: Schema.Types.ObjectId, ref: "PatientCommunication" },
+  completedDocumentIds: [{ type: Schema.Types.ObjectId, ref: "PatientMedicationDocument" }],
+  completedAt: Date,
+  failureReason: { type: String, trim: true, maxlength: 300 },
+}, { timestamps: true });
+patientMedicationDocumentRequestSchema.index({ patientId: 1, status: 1, createdAt: -1 });
+
 const medicationDraftSchema = new Schema(
   {
     patientId: {
@@ -1228,6 +1329,7 @@ const medicationDraftSchema = new Schema(
     clinicalReviewRequired: { type: Boolean, default: false, index: true },
     clinicalReviewReason: { type: String, trim: true, maxlength: 1000 },
     analysisVersion: { type: Number, default: 1 },
+    reuploadAfterRejection: { type: Boolean, default: false, index: true },
     staffSubmittedByUserId: { type: Schema.Types.ObjectId, ref: "User" },
     staffSubmittedAt: { type: Date },
   },
@@ -1251,6 +1353,42 @@ medicationDraftSchema.index({
   status: 1,
   createdAt: -1,
 });
+
+const medicineCatalogueIngredientSchema = new Schema(
+  {
+    sourceText: { type: String, trim: true, maxlength: 180 },
+    ingredientName: { type: String, required: true, trim: true, maxlength: 140 },
+    normalizedIngredient: { type: String, required: true, trim: true, maxlength: 160 },
+    strengthValue: { type: Number, min: 0 },
+    strengthUnit: { type: String, trim: true, maxlength: 48 },
+    strengthText: { type: String, trim: true, maxlength: 64 },
+  },
+  { _id: false },
+);
+
+const medicineCatalogueSchema = new Schema(
+  {
+    source: { type: String, required: true, default: "INDIAN_MEDICINE_DATASET", index: true },
+    sourceDatasetVersion: { type: String, required: true, trim: true, maxlength: 80 },
+    sourceId: { type: String, required: true, trim: true, maxlength: 80 },
+    brandName: { type: String, required: true, trim: true, maxlength: 240 },
+    normalizedBrandName: { type: String, required: true, trim: true, maxlength: 260 },
+    manufacturerName: { type: String, trim: true, maxlength: 240 },
+    productType: { type: String, trim: true, maxlength: 80 },
+    packSizeLabel: { type: String, trim: true, maxlength: 160 },
+    sourceComposition1: { type: String, trim: true, maxlength: 240 },
+    sourceComposition2: { type: String, trim: true, maxlength: 240 },
+    ingredients: { type: [medicineCatalogueIngredientSchema], default: [] },
+    discontinued: { type: Boolean, default: false, index: true },
+    matchText: { type: String, trim: true, maxlength: 1200 },
+    importedAt: { type: Date, required: true, default: Date.now },
+  },
+  { timestamps: true },
+);
+medicineCatalogueSchema.index({ source: 1, sourceId: 1 }, { unique: true });
+medicineCatalogueSchema.index({ normalizedBrandName: 1 });
+medicineCatalogueSchema.index({ "ingredients.normalizedIngredient": 1 });
+medicineCatalogueSchema.index({ brandName: "text", matchText: "text" });
 
 const medicationRecordSchema = new Schema(
   {
@@ -1311,6 +1449,16 @@ const medicationRecordSchema = new Schema(
       required: true,
     },
     medicationKey: { type: String, required: true, trim: true, maxlength: 300 },
+    catalogueMatch: {
+      status: { type: String, enum: ["NOT_MATCHED", "PENDING_CONFIRMATION", "CONFIRMED", "REJECTED"], default: "NOT_MATCHED", index: true },
+      medicineCatalogueId: { type: Schema.Types.ObjectId, ref: "MedicineCatalogue" },
+      sourceId: { type: String, trim: true, maxlength: 80 },
+      brandName: { type: String, trim: true, maxlength: 240 },
+      ingredients: { type: [medicineCatalogueIngredientSchema], default: [] },
+      confirmedByUserId: { type: Schema.Types.ObjectId, ref: "User" },
+      confirmedAt: Date,
+      confirmationNote: { type: String, trim: true, maxlength: 500 },
+    },
   },
   { timestamps: true },
 );
@@ -1372,7 +1520,7 @@ const medicationHistorySchema = new Schema(
     version: { type: Number, required: true, min: 1 },
     action: {
       type: String,
-      enum: ["CREATED", "UPDATED", "DISCONTINUED"],
+      enum: ["CREATED", "UPDATED", "DISCONTINUED", "CATALOGUE_MATCH_CONFIRMED", "CATALOGUE_MATCH_REJECTED"],
       required: true,
     },
     snapshot: {
@@ -1387,6 +1535,12 @@ const medicationHistorySchema = new Schema(
         type: String,
         enum: ["ACTIVE", "DISCONTINUED"],
         required: true,
+      },
+      catalogueMatch: {
+        status: { type: String, enum: ["NOT_MATCHED", "PENDING_CONFIRMATION", "CONFIRMED", "REJECTED"] },
+        medicineCatalogueId: { type: Schema.Types.ObjectId, ref: "MedicineCatalogue" },
+        brandName: { type: String, trim: true, maxlength: 240 },
+        ingredients: { type: [medicineCatalogueIngredientSchema], default: [] },
       },
     },
     reason: { type: String, trim: true, maxlength: 1000 },
@@ -2175,7 +2329,6 @@ const patientCommunicationSchema = new Schema(
     carePlanId: {
       type: Schema.Types.ObjectId,
       ref: "CarePlan",
-      required: true,
       index: true,
     },
     taskId: { type: Schema.Types.ObjectId, ref: "CareTask", index: true },
@@ -2185,6 +2338,7 @@ const patientCommunicationSchema = new Schema(
         "CARE_PLAN_ACTIVATION",
         "CARE_TASK_REMINDER",
         "PATIENT_REVIEW_REMINDER",
+        "MEDICATION_DOCUMENT_REQUEST",
       ],
       required: true,
       default: "CARE_PLAN_ACTIVATION",
@@ -2225,6 +2379,10 @@ const whatsappWebhookEventSchema = new Schema({
   status: { type: String, trim: true, maxlength: 30 },
   from: { type: String, trim: true, maxlength: 25 },
   text: { type: String, trim: true, maxlength: 4000 },
+  mediaId: { type: String, trim: true, maxlength: 200 },
+  mediaMimeType: { type: String, trim: true, maxlength: 100 },
+  mediaCaption: { type: String, trim: true, maxlength: 1000 },
+  mediaFileName: { type: String, trim: true, maxlength: 255 },
   timestamp: Date,
   errorCode: { type: String, trim: true, maxlength: 80 },
   processedAt: Date,
@@ -3091,6 +3249,7 @@ const clinicalReviewCaseSchema = new Schema(
         "AI_DISCREPANCY",
         "AI_ANALYSIS_FAILURE",
         "AI_VERIFICATION_FAILURE",
+        "OCR_REUPLOAD_VERIFICATION",
         "STAFF_REJECTED",
       ],
       required: true,
@@ -3884,6 +4043,8 @@ export const PrescriptionDocument = mongoose.model(
   "PrescriptionDocument",
   prescriptionDocumentSchema,
 );
+export const PatientMedicationDocument = mongoose.model("PatientMedicationDocument", patientMedicationDocumentSchema);
+export const PatientMedicationDocumentRequest = mongoose.model("PatientMedicationDocumentRequest", patientMedicationDocumentRequestSchema);
 export const LabDocument = mongoose.model("LabDocument", labDocumentSchema);
 export const LabOrder = mongoose.model("LabOrder", labOrderSchema);
 export const LabResult = mongoose.model("LabResult", labResultSchema);
@@ -3891,6 +4052,7 @@ export const LabInterpretation = mongoose.model(
   "LabInterpretation",
   labInterpretationSchema,
 );
+export const MedicineCatalogue = mongoose.model("MedicineCatalogue", medicineCatalogueSchema);
 export const MedicationDraft = mongoose.model(
   "MedicationDraft",
   medicationDraftSchema,

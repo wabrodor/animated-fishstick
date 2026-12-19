@@ -1,4 +1,4 @@
-export const APEX_GENERAL_HISTORY_QUESTIONNAIRE_VERSION = 'apex-general-history-v1';
+export const APEX_GENERAL_HISTORY_QUESTIONNAIRE_VERSION = 'apex-general-history-v2';
 
 export const APEX_GENERAL_HISTORY_SECTIONS = [
   { id: 'PAST_MEDICAL', title: 'Past medical history', description: 'Previous diagnoses, procedures and hospital stays.' },

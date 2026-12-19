@@ -43,3 +43,16 @@ Expose the local API through a temporary HTTPS tunnel for development. In the Me
 ## Current scope and production prerequisites
 
 The webhook handles batched inbound text and message statuses; it deduplicates by provider event identity, stores matched patient messages for coordinator review, and does not provide an automated clinical response. Messages matching zero or multiple active patient contacts are not linked. Before production, provision a permanent sender/token, approve the neutral utility template(s), use a stable HTTPS domain, review consent and retention wording with privacy/legal stakeholders, and add operational monitoring for webhook/queue failures. Existing lab notification and S3 storage flows are not part of this feature.
+
+
+## Medication-document request template
+
+The medication-document collection workflow uses the existing WhatsApp sender, `apexcare-reminders` queue, delivery webhook and opt-out suppression. Add and obtain approval for this additional static Utility template in the same WABA:
+
+- Name: `apexcare_medication_document_request`
+- English environment variable: `WHATSAPP_TEMPLATE_MEDICATION_DOCUMENT_REQUEST_EN`
+- Malayalam environment variable: `WHATSAPP_TEMPLATE_MEDICATION_DOCUMENT_REQUEST_ML`
+- English (`en_US`): "Your ApexCare care team needs supporting medication documents. Please contact your care team to arrange secure submission. Do not send medical documents in this chat. Reply STOP to stop WhatsApp reminders."
+- Malayalam (`ml`): "നിങ്ങളുടെ ApexCare പരിചരണ സംഘത്തിന് മരുന്നുകളുമായി ബന്ധപ്പെട്ട രേഖകൾ ആവശ്യമാണ്. സുരക്ഷിതമായി രേഖകൾ കൈമാറുന്നതിനായി നിങ്ങളുടെ പരിചരണ സംഘവുമായി ബന്ധപ്പെടുക. ഈ ചാറ്റിൽ മെഡിക്കൽ രേഖകൾ അയക്കരുത്. WhatsApp ഓർമ്മപ്പെടുത്തലുകൾ നിർത്താൻ STOP എന്ന് മറുപടി നൽകുക."
+
+Submit a BODY-only template without variables. Configure only language variants that Meta has approved. WhatsApp is selected only when the patient has no activated app identity (ACTIVE status, activation ID, activation timestamp and verified phone), WhatsApp is enabled, the patient's WhatsApp preference and existing WhatsApp consent are granted, the number is valid, and the number is not opted out. If those checks fail, the request is stored as `MANUAL_FOLLOW_UP` and the coordinator sees the specific reason. The app is preferred and WhatsApp is not sent in parallel. The current webhook processes inbound text and message status events; it does not ingest inbound WhatsApp media. Therefore this template asks the patient to arrange secure submission with the care team rather than implying that a photo sent in WhatsApp will be attached automatically. The app is preferred and WhatsApp is not sent in parallel.

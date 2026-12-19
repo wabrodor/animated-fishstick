@@ -6,8 +6,13 @@ export type PatientCommunicationPreferences = {
 };
 
 type PreferenceSource = {
-  communicationPreferences?: Partial<PatientCommunicationPreferences> | null;
-  whatsappConsent?: { status?: 'GRANTED' | 'DECLINED' | 'OPTED_OUT' | null } | null;
+  communicationPreferences?: {
+    phoneCalls?: boolean | null;
+    whatsappMessages?: boolean | null;
+    appNotifications?: boolean | null;
+    updatedSource?: 'PATIENT' | 'STAFF' | 'SYSTEM' | null;
+  } | null;
+  whatsappConsent?: { status?: string | null } | null;
 };
 
 /**
@@ -18,7 +23,7 @@ type PreferenceSource = {
  */
 export function resolvePatientCommunicationPreferences(
   patient: PreferenceSource,
-  options: { appAccountActive?: boolean } = {},
+  options: { appAccountActive?: boolean; whatsappGloballyOptedOut?: boolean } = {},
 ): PatientCommunicationPreferences {
   const saved = patient.communicationPreferences ?? {};
   const patientSelected = saved.updatedSource === 'PATIENT';
@@ -28,7 +33,7 @@ export function resolvePatientCommunicationPreferences(
     // A coordinator-recorded, explicit WhatsApp opt-in enables WhatsApp for
     // patients who have not yet activated the app. A later patient choice can
     // disable it without requiring a database migration.
-    whatsappMessages: patientSelected ? saved.whatsappMessages === true : consentBasedWhatsApp,
+    whatsappMessages: !options.whatsappGloballyOptedOut && (patientSelected ? saved.whatsappMessages === true : consentBasedWhatsApp),
     appNotifications: patientSelected && saved.appNotifications === true && options.appAccountActive === true,
     updatedSource: patientSelected ? 'PATIENT' : (saved.updatedSource ?? 'SYSTEM'),
   };

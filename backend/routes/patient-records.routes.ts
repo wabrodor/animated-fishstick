@@ -330,7 +330,7 @@ protectedRouter.post('/patients/:patientId/prescription-documents/upload', requi
     });
     let jobId: string;
     try {
-      jobId = await schedulePrescriptionAnalysis(String(document._id));
+      jobId = await schedulePrescriptionAnalysis(String(document._id), document.processingVersion ?? 1);
     } catch (queueError) {
       console.error('Prescription analysis job could not be scheduled.', queueError);
       document.analysisStatus = 'FAILED';
@@ -357,6 +357,137 @@ protectedRouter.post('/patients/:patientId/prescription-documents/upload', requi
       res.status(202).json({ data: { prescriptionDocument: publicDocument, medicationDraft: draft, analysisStatus: 'PENDING', jobId } });
   } catch (error) {
     if (error instanceof Error && /Unsupported prescription image|Prescription image|Invalid storage path|storage/i.test(error.message)) { res.status(422).json({ error: { code: 'INVALID_PRESCRIPTION_IMAGE', message: error.message } }); return; }
+    next(error);
+  }
+});
+
+// Corrected prescription upload after clinician rejects OCR extraction.
+// Keeps the previous image and rejected MedicationDraft as immutable audit history,
+// then creates a new draft and queues a fresh OCR run against the replacement image.
+protectedRouter.post('/patients/:patientId/prescription-documents/:documentId/reupload', requireRoles('CLINIC_COORDINATOR'), async (req: Request, res: Response, next: NextFunction) => {
+  let newlyStored: { storageKey: string; storageProvider?: 'local' | 's3'; sizeBytes: number; sha256: string } | null = null;
+  try {
+    const auth = authContext(req);
+    const patientId = routeParam(req.params.patientId, 'patientId');
+    const documentId = routeParam(req.params.documentId, 'documentId');
+    const patient = await Patient.findOne({ _id: patientId, organizationId: auth.organizationId, status: 'ACTIVE' }).select('_id').lean();
+    if (!patient) { res.status(404).json({ error: { code: 'PATIENT_NOT_FOUND', message: 'Patient not found.' } }); return; }
+
+    const input = parseOrReply(prescriptionDocumentSchema.omit({ source: true, opdVisitId: true }), req.body, res);
+    if (!input) return;
+
+    const document = await PrescriptionDocument.findOne({
+      _id: documentId,
+      patientId,
+      clinicOrganizationId: auth.organizationId,
+      status: 'REUPLOAD_REQUIRED',
+      source: 'IMAGE',
+    });
+    if (!document) {
+      res.status(409).json({ error: { code: 'PRESCRIPTION_NOT_AWAITING_REUPLOAD', message: 'This prescription is not awaiting a corrected upload.' } });
+      return;
+    }
+
+    const rejectedDraft = await MedicationDraft.findOne({
+      prescriptionDocumentId: document._id,
+      patientId,
+      clinicOrganizationId: auth.organizationId,
+      status: 'REJECTED',
+      extractionSource: 'OCR',
+    }).sort({ createdAt: -1 });
+    if (!rejectedDraft) {
+      res.status(409).json({ error: { code: 'REJECTED_OCR_DRAFT_NOT_FOUND', message: 'A rejected OCR extraction is required before re-upload.' } });
+      return;
+    }
+
+    const encodedImage = input.imageBase64.replace(/^data:[^;]+;base64,/, '');
+    const buffer = Buffer.from(encodedImage, 'base64');
+    newlyStored = await savePrescriptionImage(buffer, input.mimeType, auth.organizationId, patientId);
+
+    const previousVersion = document.currentUploadVersion ?? 1;
+    document.uploadVersions.push({
+      version: previousVersion,
+      fileName: document.fileName,
+      mimeType: document.mimeType,
+      storageKey: document.storageKey,
+      storageProvider: document.storageProvider,
+      sizeBytes: document.sizeBytes,
+      sha256: document.sha256,
+      uploadedByUserId: document.capturedByUserId,
+      uploadedAt: document.capturedAt ?? document.createdAt ?? new Date(),
+      rejectedDraftId: rejectedDraft._id,
+      rejectionReason: rejectedDraft.rejectionReason,
+    } as never);
+
+    document.fileName = input.fileName;
+    document.originalFileName = input.fileName;
+    document.mimeType = input.mimeType;
+    document.storageKey = newlyStored.storageKey;
+    document.storageProvider = newlyStored.storageProvider;
+    document.sizeBytes = newlyStored.sizeBytes;
+    document.sha256 = newlyStored.sha256;
+    document.capturedByUserId = new mongoose.Types.ObjectId(auth.userId);
+    document.capturedAt = new Date();
+    document.currentUploadVersion = previousVersion + 1;
+    document.processingVersion = (document.processingVersion ?? 1) + 1;
+    document.processingAttempts = 0;
+    document.analysisStatus = 'PENDING';
+    document.status = 'ANALYZING';
+    document.processingStage = 'QUEUED';
+    document.clinicalReviewReason = undefined;
+    document.safeLastErrorCode = undefined;
+    document.ocrLines = [];
+    document.ocrFullText = undefined;
+    document.ocrEngine = undefined;
+    document.ocrEngineVersion = undefined;
+    document.ocrProcessedAt = undefined;
+    document.ocrWarningCode = undefined;
+    await document.save();
+    // From this point the new object is the document's active source; do not delete it in a later catch.
+    newlyStored = null;
+
+    const previousDrafts = await MedicationDraft.find({ prescriptionDocumentId: document._id }).sort({ analysisVersion: -1, createdAt: -1 }).select('analysisVersion').limit(1).lean();
+    const nextAnalysisVersion = (previousDrafts[0]?.analysisVersion ?? 0) + 1;
+    const newDraft = await MedicationDraft.create({
+      patientId,
+      clinicOrganizationId: auth.organizationId,
+      apexcareOrganizationId: document.apexcareOrganizationId,
+      prescriptionDocumentId: document._id,
+      extractionSource: 'OCR',
+      status: 'DRAFT',
+      medications: [],
+      extractedByUserId: auth.userId,
+      clinicalReviewRequired: false,
+      analysisVersion: nextAnalysisVersion,
+      reuploadAfterRejection: true,
+    });
+
+    let jobId: string;
+    try {
+      jobId = await schedulePrescriptionAnalysis(String(document._id), document.processingVersion ?? 1);
+    } catch (queueError) {
+      console.error('Prescription re-upload OCR job could not be scheduled.', queueError);
+      document.analysisStatus = 'FAILED';
+      document.status = 'REUPLOAD_REQUIRED';
+      document.processingStage = 'FAILED';
+      document.safeLastErrorCode = 'QUEUE_UNAVAILABLE';
+      document.clinicalReviewReason = 'Corrected prescription was saved, but OCR could not be queued. Re-upload after the queue service is available.';
+      await document.save();
+      res.status(503).json({ error: { code: 'PRESCRIPTION_REUPLOAD_QUEUE_UNAVAILABLE', message: 'The corrected prescription was saved, but OCR could not be queued.', prescriptionDocumentId: String(document._id), medicationDraftId: String(newDraft._id) } });
+      return;
+    }
+
+    const { storageKey: _storageKey, storageProvider: _storageProvider, uploadVersions: _uploadVersions, ...publicDocument } = document.toObject();
+    res.status(202).json({ data: { prescriptionDocument: publicDocument, medicationDraft: newDraft, analysisStatus: 'PENDING', uploadVersion: document.currentUploadVersion, jobId } });
+  } catch (error) {
+    if (newlyStored) {
+      try { await deletePrescriptionImage(newlyStored.storageKey, newlyStored.storageProvider); }
+      catch (cleanupError) { console.error('Prescription re-upload orphan cleanup failed.', cleanupError); }
+    }
+    if (error instanceof Error && /Unsupported prescription image|Prescription image|Invalid storage path|storage/i.test(error.message)) {
+      res.status(422).json({ error: { code: 'INVALID_PRESCRIPTION_IMAGE', message: error.message } });
+      return;
+    }
     next(error);
   }
 });
@@ -392,13 +523,32 @@ protectedRouter.get('/patients/:patientId/prescription-documents/:documentId/ima
   } catch (error) { next(error); }
 });
 
+protectedRouter.get('/patients/:patientId/prescription-documents/:documentId/versions/:version/image', requireRoles('CLINIC_ADMIN', 'CLINIC_COORDINATOR', 'CLINICIAN'), async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const auth = authContext(req);
+    const patientId = routeParam(req.params.patientId, 'patientId');
+    const documentId = routeParam(req.params.documentId, 'documentId');
+    const version = Number(req.params.version);
+    if (!Number.isInteger(version) || version < 1) { res.status(422).json({ error: { code: 'INVALID_PRESCRIPTION_VERSION', message: 'A valid positive upload version is required.' } }); return; }
+    const document = await PrescriptionDocument.findOne({ _id: documentId, patientId, clinicOrganizationId: auth.organizationId }).select('uploadVersions').lean();
+    if (!document) { res.status(404).json({ error: { code: 'PRESCRIPTION_DOCUMENT_NOT_FOUND', message: 'Prescription document not found.' } }); return; }
+    const previous = document.uploadVersions?.find((item: any) => item.version === version);
+    if (!previous) { res.status(404).json({ error: { code: 'PRESCRIPTION_VERSION_NOT_FOUND', message: 'The requested previous upload version was not found.' } }); return; }
+    const image = await readPrescriptionImage(previous.storageKey, previous.storageProvider);
+    res.setHeader('Content-Type', previous.mimeType);
+    res.setHeader('Content-Disposition', `inline; filename="${String(previous.fileName).replace(/[^a-zA-Z0-9._-]/g, '_')}"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.send(image);
+  } catch (error) { next(error); }
+});
+
 protectedRouter.get('/patients/:patientId/prescription-documents', requireRoles('CLINIC_ADMIN', 'CLINIC_COORDINATOR', 'CLINICIAN'), async (req: Request, res, next) => {
   try {
     const auth = authContext(req);
     const patient = await findAccessiblePatient(routeParam(req.params.patientId, 'patientId'), auth.organizationId, auth.roles, auth.userId);
     if (!patient) { res.status(404).json({ error: { code: 'PATIENT_NOT_FOUND', message: 'Patient not found.' } }); return; }
     const documents = await PrescriptionDocument.find({ clinicOrganizationId: auth.organizationId, patientId: patient._id })
-      .select('_id fileName originalFileName mimeType sizeBytes sha256 source status analysisStatus processingVersion processingStage processingAttempts safeLastErrorCode clinicalReviewReason capturedAt createdAt')
+      .select('_id fileName originalFileName mimeType sizeBytes sha256 source status analysisStatus processingVersion currentUploadVersion uploadVersions.version uploadVersions.fileName uploadVersions.mimeType uploadVersions.sizeBytes uploadVersions.uploadedAt uploadVersions.rejectedDraftId uploadVersions.rejectionReason processingStage processingAttempts safeLastErrorCode clinicalReviewReason capturedAt createdAt')
       .sort({ createdAt: -1 }).limit(20).lean();
     res.json({ data: documents });
   } catch (error) { next(error); }

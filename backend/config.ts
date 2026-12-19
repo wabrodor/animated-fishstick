@@ -90,6 +90,8 @@ const envSchema = z.object({
   WHATSAPP_TEMPLATE_CARE_TASK_REMINDER_ML: z.string().trim().min(1).optional(),
   WHATSAPP_TEMPLATE_PATIENT_REVIEW_EN: z.string().trim().min(1).optional(),
   WHATSAPP_TEMPLATE_PATIENT_REVIEW_ML: z.string().trim().min(1).optional(),
+  WHATSAPP_TEMPLATE_MEDICATION_DOCUMENT_REQUEST_EN: z.string().trim().min(1).optional(),
+  WHATSAPP_TEMPLATE_MEDICATION_DOCUMENT_REQUEST_ML: z.string().trim().min(1).optional(),
   // Backward-compatible generic reminder until all three specific templates are approved.
   WHATSAPP_TEMPLATE_CARE_REMINDER_EN: z.string().trim().min(1).optional(),
   WHATSAPP_TEMPLATE_CARE_REMINDER_ML: z.string().trim().min(1).optional(),
@@ -192,6 +194,7 @@ export const whatsappConfig = {
       CARE_PLAN_ACTIVATION: { en: env.WHATSAPP_TEMPLATE_CARE_PLAN_ACTIVE_EN, ml: env.WHATSAPP_TEMPLATE_CARE_PLAN_ACTIVE_ML },
       CARE_TASK_REMINDER: { en: env.WHATSAPP_TEMPLATE_CARE_TASK_REMINDER_EN, ml: env.WHATSAPP_TEMPLATE_CARE_TASK_REMINDER_ML },
       PATIENT_REVIEW_REMINDER: { en: env.WHATSAPP_TEMPLATE_PATIENT_REVIEW_EN, ml: env.WHATSAPP_TEMPLATE_PATIENT_REVIEW_ML },
+      MEDICATION_DOCUMENT_REQUEST: { en: env.WHATSAPP_TEMPLATE_MEDICATION_DOCUMENT_REQUEST_EN, ml: env.WHATSAPP_TEMPLATE_MEDICATION_DOCUMENT_REQUEST_ML },
     },
   },
 };

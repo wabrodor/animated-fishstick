@@ -23,7 +23,21 @@ export async function sendPatientOtpSms(input: { phoneE164: string; otp: string;
   });
   const responseText = await response.text();
   let parsed: { type?: string; request_id?: string; message?: string; data?: { message_id?: string } } | null = null;
-  try { parsed = JSON.parse(responseText) as typeof parsed; } catch { /* Some provider accounts return a plain success message. */ }
+  try {
+    const value: unknown = JSON.parse(responseText);
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      const record = value as Record<string, unknown>;
+      const data = record.data && typeof record.data === 'object' && !Array.isArray(record.data)
+        ? record.data as Record<string, unknown>
+        : undefined;
+      parsed = {
+        ...(typeof record.type === 'string' ? { type: record.type } : {}),
+        ...(typeof record.request_id === 'string' ? { request_id: record.request_id } : {}),
+        ...(typeof record.message === 'string' ? { message: record.message } : {}),
+        ...(data && typeof data.message_id === 'string' ? { data: { message_id: data.message_id } } : {}),
+      };
+    }
+  } catch { /* Some provider accounts return a plain success message. */ }
   if (!response.ok || parsed?.type?.toLowerCase() === 'error') {
     // Do not log request payload because it contains the OTP.
     console.error('MSG91 patient OTP delivery failed.', { status: response.status, response: responseText.slice(0, 500) });
