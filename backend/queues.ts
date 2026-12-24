@@ -130,7 +130,7 @@ export async function scheduleNutritionPlanReview(planId: string, dueAt: Date): 
 export async function schedulePrescriptionAnalysis(documentId: string, processingVersion = 1): Promise<string> {
   const job = await prescriptionAnalysisQueue.add(
     'analyze-prescription-image',
-    { documentId },
+    { documentId, processingVersion },
     {
       jobId: `prescription-analysis-${documentId}-${processingVersion}`,
       removeOnComplete: 1000,

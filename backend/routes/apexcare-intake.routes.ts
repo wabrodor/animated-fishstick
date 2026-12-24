@@ -20,7 +20,8 @@ import { listCoordinatorEscalations, resolveCoordinatorEscalation } from '../coo
 import { ensureLabClinicalSignals, listClinicalSignals, reviewClinicalSignal } from '../clinical-signal.js';
 import { readPrescriptionImage, savePrescriptionImage } from '../storage.js';
 import { createLabDocument } from '../lab-document.js';
-import { ApexCareEnrollment, ApexCareGeneralHistory, ApexCareReferral, CarePlan, CarePlanDraft, NutritionPlan, CarePlanMilestone, CareTask, PatientCommunication, Diagnosis, DietitianAssessment, Organization, Patient, PatientClinicRelationship, PrescriptionDocument, PatientMedicationDocument, PatientMedicationDocumentRequest, PatientPortalIdentity, WhatsAppOptOut, MedicationDraft, MedicationRecord, MedicationHistory, ClinicalReviewCase, ClinicalReviewEvent, LabResult, ProgramConsent, Subscription, User, VitalRecord, OpdVisit, ServiceCase, VisitReview, PatientReview, LabDocument, LabInterpretation, type Role } from '../models.js';
+import { buildMedicationReconciliation } from '../medication-reconciliation.js';
+import { ApexCareEnrollment, ApexCareGeneralHistory, ApexCareReferral, CarePlan, CarePlanDraft, NutritionPlan, CarePlanMilestone, CareTask, PatientCommunication, Diagnosis, DietitianAssessment, Organization, Patient, PatientClinicRelationship, PrescriptionDocument, PatientMedicationDocument, PatientMedicationDocumentRequest, PatientPortalIdentity, WhatsAppOptOut, MedicationDraft, MedicationRecord, MedicationHistory, MedicineCatalogue, ClinicalReviewCase, ClinicalReviewEvent, LabResult, ProgramConsent, Subscription, User, VitalRecord, OpdVisit, ServiceCase, VisitReview, PatientReview, LabDocument, LabInterpretation, type Role } from '../models.js';
 import { APEX_GENERAL_HISTORY_QUESTIONNAIRE_VERSION, APEX_GENERAL_HISTORY_QUESTIONS } from '../apexcare-general-history-questionnaire.js';
 
 import * as Common from './shared.js';
@@ -609,7 +610,7 @@ protectedRouter.post('/apexcare/enrollments/:enrollmentId/medication-document-re
       request.communicationId = communication._id;
       await request.save();
       await createPatientAppNotification({
-        organizationId: enrollment.clinicOrganizationId, patientId: String(enrollment.patientId),
+        organizationId: String(enrollment.clinicOrganizationId), patientId: String(enrollment.patientId),
         communicationId: String(communication._id), eventType: 'MEDICATION_DOCUMENT_REQUEST',
         title: 'Medication documents requested',
         body: 'Your care team has requested medication documents. Open the Medicine section to upload them.',
@@ -689,6 +690,57 @@ protectedRouter.get('/apexcare/enrollments/:enrollmentId/general-history', requi
   } catch (error) { next(error); }
 });
 
+/**
+ * A doctor-level ApexCare coordinator confirms the catalogue identity of a
+ * reported history entry. Similarity search is never accepted as confirmation:
+ * this endpoint binds only an explicitly selected catalogue record and stores
+ * an audit event on the immutable intake record.
+ */
+protectedRouter.patch('/apexcare/enrollments/:enrollmentId/general-history/medications/:entryIndex/catalogue-match', requireOrganizationType('APEXCARE'), requireRoles('APEXCARE_COORDINATOR'), async (req: Request, res, next) => {
+  try {
+    const auth = authContext(req);
+    const enrollmentId = routeParam(req.params.enrollmentId, 'enrollmentId');
+    const rawIndex = String(req.params.entryIndex ?? '');
+    const entryIndex = Number(rawIndex);
+    const catalogueId = typeof req.body?.catalogueId === 'string' ? req.body.catalogueId : '';
+    if (!Number.isInteger(entryIndex) || entryIndex < 0 || entryIndex > 49 || !mongoose.isValidObjectId(catalogueId)) {
+      res.status(422).json({ error: { code: 'INVALID_HISTORY_CATALOGUE_MATCH', message: 'A valid medication entry index and catalogueId are required.' } }); return;
+    }
+    const [enrollment, catalogue] = await Promise.all([
+      ApexCareEnrollment.findOne({ _id: enrollmentId, apexcareOrganizationId: auth.organizationId, status: 'ACTIVE' }).lean(),
+      MedicineCatalogue.findById(catalogueId).select('sourceId brandName dosageForm releaseType ingredients discontinued').lean(),
+    ]);
+    if (!enrollment) { res.status(404).json({ error: { code: 'APEXCARE_ENROLLMENT_NOT_FOUND', message: 'Active ApexCare enrollment not found.' } }); return; }
+    if (!catalogue || !catalogue.ingredients?.length || catalogue.discontinued) {
+      res.status(422).json({ error: { code: 'CATALOGUE_PRODUCT_NOT_USABLE', message: 'Select a non-discontinued catalogue product with parsed active ingredients.' } }); return;
+    }
+    const history = await ApexCareGeneralHistory.findOne({ enrollmentId: enrollment._id, apexcareOrganizationId: auth.organizationId, status: 'RECORDED' });
+    if (!history) { res.status(404).json({ error: { code: 'RECORDED_HISTORY_NOT_FOUND', message: 'Recorded medication history not found.' } }); return; }
+    const entries = history.medicationEntries as any[];
+    if (!entries?.[entryIndex]) { res.status(404).json({ error: { code: 'MEDICATION_HISTORY_ENTRY_NOT_FOUND', message: 'Medication history entry not found.' } }); return; }
+    const ingredients = catalogue.ingredients.map((item: any) => ({
+      sourceText: item.sourceText, ingredientName: item.ingredientName, normalizedIngredient: item.normalizedIngredient,
+      ...(item.strengthValue !== undefined ? { strengthValue: item.strengthValue } : {}),
+      ...(item.strengthUnit ? { strengthUnit: item.strengthUnit } : {}),
+      ...(item.strengthText ? { strengthText: item.strengthText } : {}),
+    }));
+    const existingMatch = entries[entryIndex].catalogueMatch;
+    if (existingMatch?.status === 'CONFIRMED' && String(existingMatch.medicineCatalogueId) === String(catalogue._id)) {
+      res.json({ data: { entryIndex, catalogueMatch: { status: 'CONFIRMED', medicineCatalogueId: String(catalogue._id), brandName: catalogue.brandName, ingredients: existingMatch.ingredients ?? [] }, idempotentReplay: true } }); return;
+    }
+    entries[entryIndex].catalogueMatch = {
+      status: 'CONFIRMED', medicineCatalogueId: catalogue._id, sourceId: catalogue.sourceId,
+      brandName: catalogue.brandName, dosageForm: catalogue.dosageForm, releaseType: catalogue.releaseType,
+      ingredients, confirmedByUserId: new mongoose.Types.ObjectId(auth.userId), confirmedAt: new Date(),
+    };
+    history.markModified('medicationEntries');
+    history.lastUpdatedByUserId = new mongoose.Types.ObjectId(auth.userId);
+    history.events.push({ eventType: 'MEDICATION_CATALOGUE_MATCH_CONFIRMED', actorUserId: new mongoose.Types.ObjectId(auth.userId), actorRole: 'APEXCARE_COORDINATOR', notes: `Confirmed catalogue identity for medication history entry ${entryIndex}.`, createdAt: new Date() } as never);
+    await history.save();
+    res.json({ data: { entryIndex, catalogueMatch: { status: 'CONFIRMED', medicineCatalogueId: String(catalogue._id), brandName: catalogue.brandName, dosageForm: catalogue.dosageForm ?? null, releaseType: catalogue.releaseType ?? null, ingredients }, message: 'Catalogue identity recorded. This confirms product identification only, not actual use or clinical safety.' } });
+  } catch (error) { next(error); }
+});
+
 protectedRouter.put('/apexcare/enrollments/:enrollmentId/general-history', requireOrganizationType('APEXCARE'), requireRoles('APEXCARE_COORDINATOR'), async (req: Request, res, next) => {
   try {
     const auth = authContext(req);
@@ -722,8 +774,8 @@ protectedRouter.put('/apexcare/enrollments/:enrollmentId/general-history', requi
         questionnaireVersion: APEX_GENERAL_HISTORY_QUESTIONNAIRE_VERSION,
         answers: canonicalAnswers,
         medicationEntries: input.medicationEntries,
-        medicationHistoryCompleteness: input.medicationHistoryCompleteness,
-        allergyStatus: input.allergyStatus,
+        medicationHistoryCompleteness: input.medicationHistoryCompleteness ?? 'NOT_ASSESSED',
+        allergyStatus: input.allergyStatus ?? 'NOT_ASSESSED',
         allergyEntries: input.allergyEntries,
         notes: input.notes,
         collectedByUserId: auth.userId,
@@ -735,8 +787,8 @@ protectedRouter.put('/apexcare/enrollments/:enrollmentId/general-history', requi
     } else {
       history.set('answers', canonicalAnswers);
       history.set('medicationEntries', input.medicationEntries);
-      history.medicationHistoryCompleteness = input.medicationHistoryCompleteness;
-      history.allergyStatus = input.allergyStatus;
+      history.medicationHistoryCompleteness = input.medicationHistoryCompleteness ?? 'NOT_ASSESSED';
+      history.allergyStatus = input.allergyStatus ?? 'NOT_ASSESSED';
       history.set('allergyEntries', input.allergyEntries);
       history.questionnaireVersion = APEX_GENERAL_HISTORY_QUESTIONNAIRE_VERSION;
       history.notes = input.notes;
@@ -768,6 +820,14 @@ protectedRouter.put('/apexcare/enrollments/:enrollmentId/general-history', requi
       enrollment.coordinatorCalledAt = now;
     }
     await enrollment.save();
+    let medicationReconciliation: unknown = null;
+    if (shouldRecord) {
+      try {
+        medicationReconciliation = await buildMedicationReconciliation(String(enrollment.patientId), String(enrollment.clinicOrganizationId));
+      } catch (reconciliationError) {
+        console.error(JSON.stringify({ type: 'MEDICATION_RECONCILIATION_BUILD_FAILED', patientId: String(enrollment.patientId), reason: reconciliationError instanceof Error ? reconciliationError.message : 'UNKNOWN' }));
+      }
+    }
     if (shouldRecord && ['NOT_STARTED', 'FAILED'].includes(enrollment.carePlanGenerationStatus)) {
       const clinician = await Patient.findOne({ _id: enrollment.patientId, organizationId: enrollment.clinicOrganizationId, status: 'ACTIVE' }).select('assignedClinicianId').lean();
       if (clinician?.assignedClinicianId) {
@@ -792,7 +852,7 @@ protectedRouter.put('/apexcare/enrollments/:enrollmentId/general-history', requi
         );
       }
     }
-    res.json({ data: history.toObject() });
+    res.json({ data: { ...history.toObject(), medicationReconciliation } });
   } catch (error) { next(error); }
 });
 

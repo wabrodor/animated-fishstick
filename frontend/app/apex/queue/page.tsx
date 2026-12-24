@@ -19,8 +19,8 @@ function historyLabel(status?: ApexCareEnrollment['generalHistoryStatus']) {
 }
 
 function historyAction(status?: ApexCareEnrollment['generalHistoryStatus']) {
-  if (status === 'RECORDED') return 'View recorded history';
-  return status === 'IN_PROGRESS' ? 'Continue history' : 'Start history';
+  if (status === 'RECORDED') return 'View recorded Stage 1 & 2 history';
+  return status === 'IN_PROGRESS' ? 'Continue Stage 1 & 2 history' : 'Start Stage 1 & 2 history';
 }
 
 export default function ApexQueue() {
@@ -280,7 +280,7 @@ function QueueContent() {
                   <b>{item.patient ? `${item.patient.name.first} ${item.patient.name.last || ''}`.trim() : 'Patient'}</b>
                   <span>MRN: {item.patient?.medicalRecordNumber || 'Not recorded'} · {item.patient?.phone || 'Phone not recorded'} · {item.clinic?.name || 'Partner clinic'} · {patientCommunicationPreferenceSummary(item.patient?.communicationPreferences)}</span>
                   <span>Call: {String(item.coordinatorCallStatus || 'PENDING').replaceAll('_', ' ')}</span>
-                  <span>General history: {historyLabel(historyStatus)}</span>
+                  <span>Medical history collection: {historyLabel(historyStatus)}</span>
                   {historyLocked && item.carePlanGenerationStatus && item.carePlanGenerationStatus !== 'NOT_STARTED' && <span>Care-plan draft: {item.carePlanGenerationStatus.replaceAll('_', ' ')}</span>}
                   {item.carePlanGenerationStatus === 'FAILED' && item.carePlanGenerationError && <small className="muted">Draft generation failed: {item.carePlanGenerationError}</small>}
                   <small>Due: {item.coordinatorCallDueAt ? new Date(item.coordinatorCallDueAt).toLocaleString() : 'Today'}</small>

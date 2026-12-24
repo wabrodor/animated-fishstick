@@ -108,10 +108,10 @@ protectedRouter.get('/patient/medication-document-requests', requireRoles('PATIE
       patientId, clinicOrganizationId: auth.organizationId, channel: 'APP', status: { $in: ['REQUESTED', 'NOTIFIED', 'COMPLETED'] },
     }).sort({ createdAt: -1 }).limit(20).select('requestedTypes status createdAt completedAt').lean();
     const data = await Promise.all(requests.map(async (item) => {
-      const receivedTypes = item._id ? await PatientMedicationDocument.find({ requestId: item._id }).distinct('documentType') : [];
+      const receivedTypes: string[] = item._id ? await PatientMedicationDocument.find({ requestId: item._id }).distinct('documentType') : [];
       return {
         id: String(item._id),
-        requestedTypes: item.requestedTypes.filter((type: string) => !receivedTypes.includes(type)),
+        requestedTypes: item.requestedTypes.filter((type) => !receivedTypes.includes(String(type))),
         status: item.status,
         createdAt: item.createdAt,
         completedAt: item.completedAt,
@@ -184,8 +184,8 @@ protectedRouter.post('/patient/medication-documents', requireRoles('PATIENT'), a
           { $addToSet: { completedDocumentIds: document._id } },
         );
         const linkedRequest = await PatientMedicationDocumentRequest.findById(parsed.data.requestId).select('requestedTypes').lean();
-        const receivedTypes = await PatientMedicationDocument.find({ requestId: parsed.data.requestId }).distinct('documentType');
-        const allRequestedTypesReceived = Boolean(linkedRequest?.requestedTypes.every((type: string) => receivedTypes.includes(type)));
+        const receivedTypes: string[] = await PatientMedicationDocument.find({ requestId: parsed.data.requestId }).distinct('documentType');
+        const allRequestedTypesReceived = Boolean(linkedRequest?.requestedTypes.every((type) => receivedTypes.includes(String(type))));
         if (allRequestedTypesReceived) {
           await PatientMedicationDocumentRequest.updateOne({ _id: parsed.data.requestId }, { $set: { status: 'COMPLETED', completedAt: new Date() } });
         }

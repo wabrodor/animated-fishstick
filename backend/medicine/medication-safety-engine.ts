@@ -1,5 +1,6 @@
 import { normalizeMedicineText } from './normalization.js';
 import { getFdaLabelEvidence, type FdaEvidenceResult } from './fda-evidence.js';
+import { medicationPipelineDebug } from './diagnostics.js';
 
 type Ingredient = {
   ingredientName: string;
@@ -18,6 +19,7 @@ type VerifiedMedication = {
   catalogueMatch: {
     status: string;
     medicineCatalogueId?: string;
+    confirmationSource?: 'CLINICIAN' | 'SYSTEM_AUTO_MATCH';
     brandName?: string;
     ingredients: Ingredient[];
   };
@@ -35,7 +37,7 @@ type Lab = {
   createdAt: Date | string;
 };
 
-type Allergy = { state: string; answers: Array<{ answer?: string; details?: string; question?: string }> };
+type Allergy = { state: string; answers: Array<{ answer?: string; details?: string; question?: string }>; entries?: Array<{ substance?: string; reaction?: string | null; reactionType?: string; severity?: string; source?: string; verificationStatus?: string }> };
 
 const CONDITION_TERMS: Record<string, string[]> = {
   HYPERTENSION: ['hypertension', 'high blood pressure'],
@@ -68,6 +70,7 @@ function sectionText(evidence: FdaEvidenceResult): Array<{ section: string; text
     ...record.sections.drugInteractions.map((text) => ({ section: 'DRUG_INTERACTIONS', text, setId: record.setId, sourceUrl: record.sourceUrl })),
     ...record.sections.contraindications.map((text) => ({ section: 'CONTRAINDICATIONS', text, setId: record.setId, sourceUrl: record.sourceUrl })),
     ...record.sections.warnings.map((text) => ({ section: 'WARNINGS', text, setId: record.setId, sourceUrl: record.sourceUrl })),
+    ...record.sections.adverseReactions.map((text) => ({ section: 'ADVERSE_REACTIONS', text, setId: record.setId, sourceUrl: record.sourceUrl })),
     ...record.sections.boxedWarning.map((text) => ({ section: 'BOXED_WARNING', text, setId: record.setId, sourceUrl: record.sourceUrl })),
     ...record.sections.useInSpecificPopulations.map((text) => ({ section: 'SPECIAL_POPULATIONS', text, setId: record.setId, sourceUrl: record.sourceUrl })),
   ]);
@@ -90,10 +93,12 @@ export async function runMedicationSafetyScreening(input: {
 }) {
   const confirmed = input.medications.filter((med) =>
     med.catalogueMatch.status === 'CONFIRMED' &&
+    med.catalogueMatch.confirmationSource === 'CLINICIAN' &&
     med.catalogueMatch.medicineCatalogueId &&
     med.catalogueMatch.ingredients.length > 0,
   );
   const unconfirmed = input.medications.filter((med) => !confirmed.includes(med));
+  medicationPipelineDebug('safety.screen.start', { medicationCount: input.medications.length, confirmedMedicationCount: confirmed.length, unconfirmedMedicationCount: unconfirmed.length });
 
   const uniqueIngredients = new Map<string, { name: string; medicationRecordIds: string[]; aliases: string[] }>();
   for (const medication of confirmed) {
@@ -110,7 +115,9 @@ export async function runMedicationSafetyScreening(input: {
     }
   }
 
-  const ingredientEntries = [...uniqueIngredients.entries()];
+  const allIngredientEntries = [...uniqueIngredients.entries()];
+  const MAX_SCREENED_INGREDIENTS = 20;
+  const ingredientEntries = allIngredientEntries.slice(0, MAX_SCREENED_INGREDIENTS);
   const evidenceByIngredient = new Map<string, FdaEvidenceResult>();
   // Bounded concurrency and bounded ingredient count prevent uncontrolled FDA calls.
   for (let index = 0; index < ingredientEntries.length; index += 4) {
@@ -118,6 +125,8 @@ export async function runMedicationSafetyScreening(input: {
     const results = await Promise.all(batch.map(([, item]) => getFdaLabelEvidence([item.name])));
     batch.forEach(([key], batchIndex) => evidenceByIngredient.set(key, results[batchIndex]));
   }
+
+  medicationPipelineDebug('safety.fda.complete', { ingredientCount: ingredientEntries.length, evidenceFoundCount: [...evidenceByIngredient.values()].filter((item) => item.status === 'EVIDENCE_FOUND').length, unavailableCount: [...evidenceByIngredient.values()].filter((item) => item.status === 'UNAVAILABLE').length });
 
   const findings: Array<Record<string, unknown>> = [];
   const incompleteChecks: Array<Record<string, unknown>> = [];
@@ -136,6 +145,14 @@ export async function runMedicationSafetyScreening(input: {
         interpretationBoundary: 'The same active ingredient appears in more than one active medication record. Confirm whether this is intentional, duplicate documentation or overlapping therapy.',
       });
     }
+  }
+
+  if (allIngredientEntries.length > MAX_SCREENED_INGREDIENTS) {
+    incompleteChecks.push({
+      code: 'INGREDIENT_SCREENING_LIMIT_REACHED',
+      omittedIngredientCount: allIngredientEntries.length - MAX_SCREENED_INGREDIENTS,
+      message: `Screening is limited to ${MAX_SCREENED_INGREDIENTS} confirmed ingredients per assessment to bound external evidence requests. Remaining ingredients require a subsequent review.`,
+    });
   }
 
   if (unconfirmed.length) {
@@ -228,10 +245,12 @@ export async function runMedicationSafetyScreening(input: {
   }
 
   // Allergy/reaction: do not equate any reported reaction with a confirmed allergy.
-  const reportedAllergyText = input.allergy.answers
-    .filter((answer) => answer.answer?.toUpperCase() === 'YES')
-    .map((answer) => [answer.question, answer.details].filter(Boolean).join(' '))
-    .join(' ');
+  const reportedAllergyText = [
+    ...input.allergy.answers
+      .filter((answer) => answer.answer?.toUpperCase() === 'YES')
+      .map((answer) => [answer.question, answer.details].filter(Boolean).join(' ')),
+    ...(input.allergy.entries ?? []).map((entry) => [entry.substance, entry.reaction, entry.reactionType].filter(Boolean).join(' ')),
+  ].join(' ');
   if (input.allergy.state === 'REACTION_REPORTED_REQUIRES_CLINICIAN_REVIEW') {
     let matchedAllergy = false;
     for (const [key, ingredient] of ingredientEntries) {
@@ -324,9 +343,10 @@ export async function runMedicationSafetyScreening(input: {
       ? 'FDA_LABELS_RETRIEVED_FOR_ALL_CONFIRMED_INGREDIENTS'
       : 'PARTIAL';
 
+  medicationPipelineDebug('safety.screen.complete', { findingCount: findings.length, incompleteCheckCount: incompleteChecks.length, evidenceCoverage });
   return {
     generatedAt: new Date().toISOString(),
-    engineVersion: 'apexcare-medication-safety-v1',
+    engineVersion: 'apexcare-medication-safety-v2',
     screeningStatus: incompleteChecks.length ? 'PARTIAL' : 'COMPLETED_WITH_AVAILABLE_EVIDENCE',
     evidenceCoverage,
     confirmedMedicationCount: confirmed.length,
@@ -342,6 +362,18 @@ export async function runMedicationSafetyScreening(input: {
       retrievedAt: evidenceByIngredient.get(key)?.retrievedAt ?? null,
       limitations: evidenceByIngredient.get(key)?.limitations ?? ['No FDA evidence result was available.'],
     })),
+    adverseReactionEvidence: ingredientEntries.flatMap(([key, ingredient]) => {
+      const evidence = evidenceByIngredient.get(key);
+      return (evidence?.records ?? []).flatMap((record) => record.sections.adverseReactions.map((excerpt) => ({
+        ingredient: ingredient.name,
+        source: 'openFDA_DRUG_LABEL',
+        sourceSetId: record.setId ?? null,
+        sourceUrl: record.sourceUrl,
+        effectiveTime: record.effectiveTime ?? null,
+        excerpt,
+        interpretationBoundary: 'This is general label adverse-reaction information. It does not establish that this patient experienced the reaction or that a medicine caused a symptom.',
+      })));
+    }),
     labAiConsentGranted: input.labAiConsentGranted,
     safetyBoundary: [
       'This is a conservative evidence-screening aid, not a complete drug-interaction database or medication safety clearance.',

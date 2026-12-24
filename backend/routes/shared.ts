@@ -132,6 +132,35 @@ export const medicationFinalizeSchema = z.object({
 export const clinicalReviewDecisionSchema = z.object({
   decision: z.enum(['APPROVE', 'REJECT', 'ESCALATE_TO_APEXCARE']),
   reason: z.string().trim().min(1).max(1000).optional(),
+  // Only applied on clinician approval; these are the clinician's final edited prescription fields.
+  medications: z.array(medicationDraftItemSchema).max(50).optional(),
+}).superRefine((value, context) => {
+  if (value.medications && value.decision !== 'APPROVE') context.addIssue({ code: z.ZodIssueCode.custom, message: 'Medication edits can only be submitted with approval.', path: ['medications'] });
+  if (value.decision === 'APPROVE' && value.medications && value.medications.length === 0) context.addIssue({ code: z.ZodIssueCode.custom, message: 'At least one medication is required when replacing the extracted medication list.', path: ['medications'] });
+});
+
+export const identityMedicationEditSchema = z.object({
+  name: z.string().trim().min(1).max(160).optional(),
+  strength: z.string().trim().max(80).optional(),
+  dose: z.string().trim().max(80).optional(),
+  route: z.string().trim().max(40).optional(),
+  frequency: z.string().trim().max(80).optional(),
+  duration: z.string().trim().max(80).optional(),
+  instructions: z.string().trim().max(500).optional(),
+}).strict();
+
+export const catalogueIdentityConfirmSchema = z.object({
+  catalogueId: objectIdSchema,
+  acknowledgeWarnings: z.boolean().optional().default(false),
+  note: z.string().trim().max(500).optional(),
+});
+
+export const catalogueResearchRequestSchema = z.object({
+  reason: z.string().trim().min(10).max(1000),
+});
+
+export const returnPrescriptionForCorrectionSchema = z.object({
+  reason: z.string().trim().min(10).max(1000),
 });
 
 export const apexCareClinicalReviewDecisionSchema = z.object({

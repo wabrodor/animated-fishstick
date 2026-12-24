@@ -10,6 +10,7 @@ import './routes/apexcare-intake.routes.js';
 import './routes/apexcare-coordinator-dashboard.routes.js';
 import './routes/medication-review.routes.js';
 import './routes/medicine-catalogue.routes.js';
+import './routes/medicine-catalogue-research.routes.js';
 import './routes/medicine-safety-review.routes.js';
 import './routes/apexcare-team.routes.js';
 import './routes/appointments.routes.js';

@@ -23,6 +23,22 @@ export function normalizeMedicineText(value: unknown): string {
     .trim();
 }
 
+/**
+ * Build compact character trigrams for typo-tolerant catalogue retrieval.
+ * These are retrieval features only; they must never be used as identity proof.
+ */
+export function buildMedicineSearchTrigrams(value: unknown): string[] {
+  const normalized = normalizeMedicineText(value).replace(/\s+/g, ' ');
+  if (normalized.length < 3) return [];
+  const padded = `  ${normalized}  `;
+  const grams = new Set<string>();
+  for (let index = 0; index <= padded.length - 3; index += 1) {
+    const gram = padded.slice(index, index + 3);
+    if (gram.trim().length >= 2) grams.add(gram);
+  }
+  return [...grams];
+}
+
 function parseStrength(value: string): { name: string; strengthValue?: number; strengthUnit?: string; strengthText?: string } {
   const match = value.match(/^(.*?)\s*\(\s*(\d+(?:\.\d+)?)\s*(mcg|µg|ug|mg|g|ml|iu|%)(?:\s*\/\s*(\d+(?:\.\d+)?)\s*(mcg|µg|ug|mg|g|ml|iu|%))?\s*\)\s*$/i);
   if (!match) return { name: value.trim() };

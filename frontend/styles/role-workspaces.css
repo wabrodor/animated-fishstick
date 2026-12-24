@@ -1336,3 +1336,64 @@
     justify-content: flex-start;
   }
 }
+
+/* Prescription verification — Step 2 medicine identity workspace */
+.clinical-identity-step { display: grid; gap: 14px; margin-top: 14px; }
+.clinical-identity-heading { display:flex; justify-content:space-between; align-items:flex-start; gap:16px; padding:14px; border:1px solid var(--line); border-radius:12px; background:color-mix(in srgb, var(--accent, #087e80) 5%, var(--surface, white)); }
+.clinical-identity-heading h3 { margin:3px 0 5px; font-size:18px; }
+.clinical-identity-heading p { margin:0; color:var(--muted); font-size:12px; line-height:1.5; max-width:720px; }
+.clinical-identity-progress { min-width:80px; display:grid; justify-items:end; }
+.clinical-identity-progress b { font-size:21px; font-variant-numeric:tabular-nums; }
+.clinical-identity-progress span { color:var(--muted); font-size:10px; }
+.clinical-identity-card { display:grid; gap:12px; padding:14px; border:1px solid var(--line); border-radius:12px; background:var(--surface, #fff); min-width:0; }
+.clinical-identity-card > header { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+.clinical-identity-card > header > div { display:flex; align-items:center; gap:10px; min-width:0; }
+.clinical-identity-card > header > div > div { display:grid; gap:3px; }
+.clinical-identity-card > header small { color:var(--muted); font-size:11px; }
+.clinical-identity-index { display:grid; place-items:center; width:27px; height:27px; border-radius:9px; background:color-mix(in srgb, var(--accent, #087e80) 12%, white); color:var(--accent, #087e80); font-weight:700; }
+.clinical-identity-status { border-radius:999px; padding:5px 9px; font-size:10px; font-weight:700; white-space:nowrap; background:#f1f5f9; color:#475569; }
+.clinical-identity-status.confirmed { background:#e7f7ef; color:#16734c; }
+.clinical-identity-status.research_requested { background:#fff6df; color:#99640a; }
+.clinical-identity-edit-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; }
+.clinical-identity-toolbar { display:flex; align-items:center; flex-wrap:wrap; gap:10px; }
+.clinical-identity-toolbar .muted { font-size:10px; overflow-wrap:anywhere; }
+.clinical-identity-loading,.clinical-identity-no-match,.clinical-identity-resolved { display:flex; align-items:center; gap:8px; padding:10px 12px; border-radius:9px; background:var(--surface-muted, #f7fafb); font-size:12px; color:var(--muted); }
+.clinical-identity-resolved { color:#16734c; background:#edf8f2; }
+.clinical-identity-suggestions { display:grid; gap:8px; padding:11px; border:1px solid #d6e8ed; border-radius:10px; background:#f5fbfc; }
+.clinical-identity-suggestions > div > b { display:flex; align-items:center; gap:6px; font-size:12px; }
+.clinical-identity-suggestions p { margin:3px 0 0; color:var(--muted); font-size:10px; }
+.clinical-identity-suggestion { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:9px 10px; border:1px solid var(--line); border-radius:8px; background:#fff; text-align:left; }
+.clinical-identity-suggestion span:first-child { display:grid; gap:3px; }
+.clinical-identity-suggestion small { color:var(--muted); font-size:10px; }
+.clinical-identity-suggestion span:last-child { font-size:11px; font-weight:700; color:var(--accent, #087e80); }
+.clinical-identity-candidates { display:grid; gap:8px; }
+.clinical-identity-candidates > b { font-size:12px; }
+.clinical-identity-candidate { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:10px; border:1px solid var(--line); border-radius:9px; }
+.clinical-identity-candidate > div { display:grid; gap:3px; min-width:0; }
+.clinical-identity-candidate small { color:var(--muted); font-size:10px; overflow-wrap:anywhere; }
+.clinical-identity-warning { display:flex; align-items:center; gap:5px; color:#a35b10; font-size:10px; }
+.clinical-identity-warning-panel { display:grid; gap:8px; padding:12px; border:1px solid #efcf8d; border-radius:10px; background:#fffaf0; }
+.clinical-identity-warning-panel > b { display:flex; align-items:center; gap:6px; color:#915b0b; font-size:12px; }
+.clinical-identity-warning-panel p { margin:0; color:#805b25; font-size:11px; }
+.clinical-identity-research { display:grid; gap:9px; }
+.clinical-identity-research-form { display:grid; gap:9px; padding:11px; border:1px dashed var(--line); border-radius:9px; }
+.clinical-identity-footer { display:flex; align-items:center; justify-content:space-between; gap:14px; padding:14px; border:1px solid var(--line); border-radius:12px; background:var(--surface, #fff); }
+.clinical-identity-footer > div { display:grid; gap:4px; }
+.clinical-identity-footer small { color:var(--muted); font-size:10px; max-width:540px; }
+.apex-medicine-research-form,.apex-medicine-research-evidence { flex:1 0 100%; display:grid; gap:10px; padding:12px; border:1px solid var(--line); border-radius:10px; background:var(--surface-muted, #f8fafb); }
+.apex-medicine-research-evidence { font-size:11px; color:var(--muted); overflow-wrap:anywhere; }
+.apex-medicine-research-evidence b { color:var(--text); }
+.apex-medicine-research-evidence span,.apex-medicine-research-evidence small { line-height:1.5; }
+@media(max-width:760px) {
+  .clinical-identity-heading,.clinical-identity-footer { flex-direction:column; align-items:stretch; }
+  .clinical-identity-progress { justify-items:start; }
+  .clinical-identity-edit-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .clinical-identity-candidate { align-items:flex-start; flex-direction:column; }
+  .clinical-identity-candidate button { width:100%; }
+}
+@media(max-width:460px) { .clinical-identity-edit-grid { grid-template-columns:1fr; } }
+.clinical-identity-return { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:11px 13px; border:1px solid #efcf8d; border-radius:10px; background:#fffbf1; }
+.clinical-identity-return > div { display:grid; gap:3px; }
+.clinical-identity-return b { color:#86570d; font-size:12px; }
+.clinical-identity-return small { color:#806d4a; font-size:10px; line-height:1.45; }
+@media(max-width:560px) { .clinical-identity-return { align-items:stretch; flex-direction:column; } }

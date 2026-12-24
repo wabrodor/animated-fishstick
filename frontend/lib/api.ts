@@ -225,9 +225,13 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
     const err = new Error(error?.message || "Request failed.") as Error & {
       code?: string;
       status?: number;
+      warnings?: string[];
+      details?: unknown;
     };
     err.code = error?.code;
     err.status = response.status;
+    if (Array.isArray(error?.warnings)) err.warnings = error.warnings.filter((item: unknown): item is string => typeof item === "string");
+    if (error?.details !== undefined) err.details = error.details;
     throw err;
   }
   notify(true);
@@ -314,7 +318,7 @@ export async function enrolPatient(
   });
 }
 
-export type PatientAuthOtpResponse = { challengeId?: string; maskedPhone?: string; expiresInSeconds?: number; resendAfterSeconds?: number; accepted?: boolean };
+export type PatientAuthOtpResponse = { challengeId: string; maskedPhone: string; expiresInSeconds: number; resendAfterSeconds: number; accepted?: boolean };
 export type PatientAuthSessionResponse = { accessToken: string; patient: { activationId: string; patientId: string } };
 
 export async function getPatientAppActivationStatus(patientId: string) {
@@ -2090,6 +2094,53 @@ export async function fetchApexCareExpertOpinionFile(
   return response.blob();
 }
 
+export async function fetchMedicationSafetyReview(id: string) {
+  return request<Record<string, unknown>>(`/patients/${encodeURIComponent(id)}/medication-safety-review`);
+}
+
+export async function runMedicationSafetyAssessment(id: string) {
+  return request<Record<string, unknown>>(`/patients/${encodeURIComponent(id)}/medication-safety-review/analyze`, { method: "POST" });
+}
+
+export async function recordMedicationClinicalDecision(id: string, analysisId: string, findingId: string, input: {
+  clinicalAction: string; findingAssessment: string; rationale: string; monitoringPlan?: string; reviewDueAt?: string;
+  requestedInformation?: string; specialistType?: string; referralReason?: string; intendedMedicationChange?: string;
+}) {
+  return request<Record<string, unknown>>(`/patients/${encodeURIComponent(id)}/medication-safety-review/${encodeURIComponent(analysisId)}/findings/${encodeURIComponent(findingId)}/verdict`, {
+    method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input),
+  });
+}
+
+export type MedicineCatalogueCandidate = {
+  catalogueId: string;
+  sourceId: string;
+  brandName: string;
+  manufacturerName?: string;
+  productType?: string;
+  dosageForm?: string;
+  releaseType?: string;
+  discontinued: boolean;
+  ingredients: Array<{ ingredientName: string; normalizedIngredient?: string; strengthText?: string; strengthValue?: number; strengthUnit?: string }>;
+  score: number;
+  matchLevel: "EXACT" | "HIGH" | "POSSIBLE" | "LOW";
+  matchReasons: string[];
+  requiresHumanVerification: true;
+  autoConfirmEligible: false;
+};
+
+export async function searchMedicineCatalogue(input: { medicineName: string; strength?: string; limit?: number }) {
+  return request<{ candidates: MedicineCatalogueCandidate[]; result: string; notice: string }>("/medicine-catalogue/match", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input),
+  });
+}
+
+export async function confirmMedicationCatalogueMatch(patientId: string, medicationRecordId: string, input: { catalogueId: string; acknowledgeWarnings?: boolean; note?: string }) {
+  return request<{ medicationRecordId: string; catalogueMatch: { status: "CONFIRMED"; brandName: string; ingredients: MedicineCatalogueCandidate["ingredients"]; identityWarnings: string[]; confirmedAt: string }; message: string }>(
+    `/patients/${encodeURIComponent(patientId)}/medications/${encodeURIComponent(medicationRecordId)}/catalogue-match`,
+    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) },
+  );
+}
+
 export async function medications(id: string) {
   return request<import("@/types/api").Medication[]>(
     `/patients/${encodeURIComponent(id)}/medications`,
@@ -2196,6 +2247,39 @@ export async function uploadPrescription(
   );
 }
 
+export async function reuploadPrescription(
+  patientId: string,
+  documentId: string,
+  file: File,
+) {
+  if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+    throw new Error('Choose a JPG, PNG or WebP prescription image.');
+  }
+  const imageBase64 = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error('Unable to read the corrected prescription image.'));
+    reader.readAsDataURL(file);
+  });
+  return request<{
+    prescriptionDocument: import('@/types/api').PrescriptionDocument;
+    medicationDraft: import('@/types/api').MedicationDraft;
+    analysisStatus: string;
+    uploadVersion: number;
+    jobId: string;
+  }>(
+    `/patients/${encodeURIComponent(patientId)}/prescription-documents/${encodeURIComponent(documentId)}/reupload`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        fileName: file.name || 'corrected-prescription.jpg',
+        mimeType: file.type,
+        imageBase64,
+      }),
+    },
+  );
+}
+
 export async function submitMedicationDraft(
   patientId: string,
   documentId: string,
@@ -2251,17 +2335,108 @@ export async function fetchClinicPrescriptionImage(
   return response.blob();
 }
 
+export async function suggestClinicalReviewMedicationNames(caseId: string) {
+  return request<{ suggestions: Array<{ index: number; suggestedName: string; reason: string; confidence: number }>; catalogueQueried: false; notice: string }>(
+    `/clinical-review-cases/${encodeURIComponent(caseId)}/medication-name-suggestions`,
+    { method: "POST", body: JSON.stringify({}) },
+  );
+}
+
 export async function decideClinicalReview(
   caseId: string,
   input: {
     decision: "APPROVE" | "REJECT" | "ESCALATE_TO_APEXCARE";
     reason?: string;
+    medications?: NonNullable<import("@/types/api").MedicationDraft["medications"]>;
   },
 ) {
   return request(
     `/clinical-review-cases/${encodeURIComponent(caseId)}/decision`,
     { method: "PATCH", body: JSON.stringify(input) },
   );
+}
+
+export async function matchClinicalReviewMedicine(caseId: string, medicationItemId: string) {
+  return request<{
+    candidates: MedicineCatalogueCandidate[];
+    suggestions: Array<{ index: number; suggestedName: string; reason: string; confidence: number }>;
+    autoConfirmed: false;
+    notice: string;
+  }>(`/clinical-review-cases/${encodeURIComponent(caseId)}/medications/${encodeURIComponent(medicationItemId)}/match`, {
+    method: 'POST', body: JSON.stringify({}),
+  });
+}
+
+export async function updateClinicalReviewMedicine(caseId: string, medicationItemId: string, input: {
+  name?: string; strength?: string; dose?: string; route?: string; frequency?: string; duration?: string; instructions?: string;
+}) {
+  return request<{ medication: NonNullable<import('@/types/api').MedicationDraft['medications']>[number]; matchingReset: boolean }>(
+    `/clinical-review-cases/${encodeURIComponent(caseId)}/medications/${encodeURIComponent(medicationItemId)}`,
+    { method: 'PATCH', body: JSON.stringify(input) },
+  );
+}
+
+export async function confirmClinicalReviewMedicine(caseId: string, medicationItemId: string, input: { catalogueId: string; acknowledgeWarnings?: boolean; note?: string }) {
+  return request<{ medication: NonNullable<import('@/types/api').MedicationDraft['medications']>[number]; warnings: string[]; confirmed: boolean }>(
+    `/clinical-review-cases/${encodeURIComponent(caseId)}/medications/${encodeURIComponent(medicationItemId)}/confirm`,
+    { method: 'POST', body: JSON.stringify(input) },
+  );
+}
+
+export async function requestClinicalCatalogueResearch(caseId: string, medicationItemId: string, reason: string) {
+  return request<{ requestId: string; status: string }>(
+    `/clinical-review-cases/${encodeURIComponent(caseId)}/medications/${encodeURIComponent(medicationItemId)}/request-catalogue-research`,
+    { method: 'POST', body: JSON.stringify({ reason }) },
+  );
+}
+
+export async function completeClinicalIdentityReview(caseId: string) {
+  return request<{ reviewCase: import('@/types/api').ClinicalReviewCase; readyToFinalize: boolean }>(
+    `/clinical-review-cases/${encodeURIComponent(caseId)}/complete-identity-review`,
+    { method: 'POST', body: JSON.stringify({}) },
+  );
+}
+
+export async function returnClinicalReviewToCoordinator(caseId: string, reason: string) {
+  return request<import('@/types/api').ClinicalReviewCase>(
+    `/clinical-review-cases/${encodeURIComponent(caseId)}/return-to-coordinator`,
+    { method: 'POST', body: JSON.stringify({ reason }) },
+  );
+}
+
+export type MedicineCatalogueResearchRequest = {
+  _id: string; patientId: string; clinicOrganizationId: string; medicationDraftItemId: string;
+  requestedName: string; requestedStrength?: string; requestedDose?: string; requestedRoute?: string;
+  requestedFrequency?: string; reason: string; status: 'OPEN' | 'CLAIMED' | 'PENDING_APPROVAL' | 'PUBLISHED' | 'REJECTED' | 'CANCELLED';
+  assignedToUserId?: string; researchNotes?: string;
+  proposedProduct?: { brandName: string; manufacturerName?: string; dosageForm: string; releaseType?: string; ingredients: Array<{ ingredientName: string; strengthText: string }> };
+  evidenceSources?: Array<{ label: string; url?: string; notes?: string }>;
+  createdAt?: string;
+};
+
+export async function apexMedicineCatalogueResearchQueue(status?: MedicineCatalogueResearchRequest['status']) {
+  const query = status ? `?status=${encodeURIComponent(status)}` : '';
+  return request<MedicineCatalogueResearchRequest[]>(`/apexcare/medicine-catalogue-research-queue${query}`);
+}
+
+export async function claimApexMedicineResearch(requestId: string) {
+  return request<MedicineCatalogueResearchRequest>(`/apexcare/medicine-catalogue-research/${encodeURIComponent(requestId)}/claim`, { method: 'PATCH', body: JSON.stringify({}) });
+}
+
+export async function submitApexMedicineResearch(requestId: string, input: {
+  researchNotes: string;
+  proposedProduct: { brandName: string; manufacturerName?: string; dosageForm: string; releaseType?: string; ingredients: Array<{ ingredientName: string; strengthText: string }> };
+  evidenceSources: Array<{ label: string; url?: string; notes?: string }>;
+}) {
+  return request<MedicineCatalogueResearchRequest>(`/apexcare/medicine-catalogue-research/${encodeURIComponent(requestId)}/research`, { method: 'PATCH', body: JSON.stringify(input) });
+}
+
+export async function publishApexMedicineResearch(requestId: string) {
+  return request<{ request: MedicineCatalogueResearchRequest; catalogueId: string; identityStatus: 'PENDING_CONFIRMATION' }>(`/apexcare/medicine-catalogue-research/${encodeURIComponent(requestId)}/publish`, { method: 'PATCH', body: JSON.stringify({}) });
+}
+
+export async function rejectApexMedicineResearch(requestId: string, reason: string) {
+  return request<MedicineCatalogueResearchRequest>(`/apexcare/medicine-catalogue-research/${encodeURIComponent(requestId)}/reject`, { method: 'PATCH', body: JSON.stringify({ reason }) });
 }
 
 export async function coordinatorEscalations(
@@ -2300,4 +2475,25 @@ export async function markAllNotificationsRead() {
   return request<{ modified: number }>("/notifications/read-all", {
     method: "PATCH",
   });
+}
+
+export type MedicationReconciliationDecisionInput = {
+  discrepancyIndex: number;
+  decision: "CONFIRMED_DISCREPANCY" | "NOT_A_DISCREPANCY" | "PATIENT_CLARIFICATION_REQUIRED" | "CLINIC_ACTION_RECORDED";
+  note: string;
+};
+
+export async function fetchMedicationReconciliation(patientId: string) {
+  return request<Record<string, unknown> | null>(`/patients/${encodeURIComponent(patientId)}/medication-reconciliation`);
+}
+
+export async function recordMedicationReconciliationDecision(
+  patientId: string,
+  reconciliationId: string,
+  input: MedicationReconciliationDecisionInput,
+) {
+  return request<Record<string, unknown>>(
+    `/patients/${encodeURIComponent(patientId)}/medication-reconciliation/${encodeURIComponent(reconciliationId)}/decision`,
+    { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) },
+  );
 }

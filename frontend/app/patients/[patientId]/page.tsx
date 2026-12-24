@@ -1,5 +1,7 @@
 "use client";
 
+import MedicationSafetyWorkspace from "@/components/MedicationSafetyWorkspace";
+
 import { CoordinatorEnrollment } from "@/components/CordinatorEnrollment";
 import { PatientAppActivationCard } from "@/components/PatientAppActivationCard";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -78,6 +80,7 @@ import {
   patientNutritionPlans,
   progressSummary,
   uploadPrescription,
+  reuploadPrescription,
   submitMedicationDraft,
   finalizeMedicationDraft,
 } from "@/lib/api";
@@ -293,6 +296,7 @@ export default function PatientPage() {
   const [communications, setCommunications] = useState<Array<Record<string, unknown>>>([]);
   const [clinicalActionBusy, setClinicalActionBusy] = useState<string | null>(null);
   const [prescriptionUploadBusy, setPrescriptionUploadBusy] = useState(false);
+  const [prescriptionReuploadBusyId, setPrescriptionReuploadBusyId] = useState<string | null>(null);
   const [prescriptionMessage, setPrescriptionMessage] = useState<string | null>(null);
   const [opdBusy, setOpdBusy] = useState(false);
   const [opdMessage, setOpdMessage] = useState<string | null>(null);
@@ -549,6 +553,12 @@ export default function PatientPage() {
   }, [patientId, clinician, coordinator]);
 
   useEffect(() => {
+    if (section !== 'medications' || window.location.hash !== '#prescription-upload') return;
+    const target = document.getElementById('prescription-upload');
+    target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, [section, prescriptions.length]);
+
+  useEffect(() => {
     const requested = new URLSearchParams(window.location.search).get('section');
     const allowedRequestedSections = ['overview', 'care', 'vitals', 'labs', 'appointments', 'medications', 'opd', 'services'];
     if (requested === 'signals' && canViewClinicalSignals) setSection('signals');
@@ -742,7 +752,7 @@ export default function PatientPage() {
     setSection('opd');
   }
 
-  async function handleAppointmentChange(appointmentId: string, input: { startsAt?: string; status?: 'CANCELLED' | 'NO_SHOW'; rescheduleNote?: string }): Promise<boolean> {
+  async function handleAppointmentChange(appointmentId: string, input: { startsAt?: string; status?: 'SCHEDULED' | 'CANCELLED' | 'NO_SHOW'; rescheduleNote?: string }): Promise<boolean> {
     setAppointmentBusy(true);
     setAppointmentFeedback(null);
     try {
@@ -829,6 +839,25 @@ export default function PatientPage() {
     } catch (error) {
       setPrescriptionMessage(error instanceof Error ? error.message : 'Unable to capture the prescription.');
     } finally { setPrescriptionUploadBusy(false); }
+  }
+
+  async function handlePrescriptionReupload(documentId: string, file: File) {
+    if (!coordinator) return;
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+      setPrescriptionMessage('Choose a JPG, PNG or WebP prescription image.');
+      return;
+    }
+    setPrescriptionReuploadBusyId(documentId);
+    setPrescriptionMessage(null);
+    try {
+      const result = await reuploadPrescription(patientId, documentId, file);
+      setPrescriptionMessage(`Corrected prescription uploaded (version ${result.uploadVersion}). A fresh analysis is running; the clinician will need to verify the new extraction.`);
+      await refresh();
+    } catch (error) {
+      setPrescriptionMessage(error instanceof Error ? error.message : 'Unable to upload the corrected prescription.');
+    } finally {
+      setPrescriptionReuploadBusyId(null);
+    }
   }
 
   async function handleOpenOpdEncounter(event: React.FormEvent<HTMLFormElement>) {
@@ -1976,42 +2005,126 @@ async function handleEnrollmentCompleted() {
                 ================================================= */}
 
             {section === "medications" && (
-              <section className="card glass">
-                <div className="section-head"><div><div className="eyebrow">Prescription workflow output</div><h2>Current medicines</h2></div><Pill size={18} color="#1677ff" /></div>
-                <p className="muted">Only verified medication records are shown here. Prescription analysis and clinical review remain governed by the backend workflow.</p>
-                {!medicationList.length && <div className="empty-state">No active medication records yet.</div>}
-                <div className="medication-grid">
-                  {medicationList.map((medication) => (
-                    <div className="medication-card" key={medication._id}>
-                      <div className="medication-icon"><Pill size={17}/></div>
-                      <div><b>{medication.name}</b><span>{[medication.strength, medication.dose].filter(Boolean).join(' · ') || 'Dose not recorded'}</span><small>{medication.frequency || 'Frequency not recorded'}{medication.route ? ` · ${medication.route}` : ''}</small>{medication.instructions && <p>{medication.instructions}</p>}</div>
-                      <Badge s={medication.status} />
+              <div className="patient360-medication-page">
+                {clinician ? (
+                  <MedicationSafetyWorkspace
+                    patientId={patientId}
+                    medications={medicationList}
+                    medicationHistory={medicationHistoryList}
+                    prescriptions={prescriptions}
+                    onRefresh={refresh}
+                  />
+                ) : (
+                  <section className="card glass patient360-medication-readonly">
+                    <header className="patient360-medication-page-heading">
+                      <div>
+                        <div className="eyebrow">Patient 360 · Medication record</div>
+                        <h2>Current medicines</h2>
+                        <p>Medication records are shown with their recorded directions and status. Only authorized clinicians can perform identity and safety review.</p>
+                      </div>
+                      <Pill size={20} />
+                    </header>
+                    <div className="patient360-medication-readonly-stats">
+                      <div><span>Active medicines</span><b>{medicationList.filter((item) => item.status === 'ACTIVE').length}</b></div>
+                      <div><span>Discontinued</span><b>{medicationList.filter((item) => item.status === 'DISCONTINUED').length}</b></div>
+                      <div><span>Prescription documents</span><b>{prescriptions.length}</b></div>
                     </div>
-                  ))}
-                </div>
-                {medicationHistoryList.length > 0 && <details className="medication-history-panel"><summary>Medication change history ({medicationHistoryList.length})</summary><div className="medication-history-list">{medicationHistoryList.map((event) => <article className="medication-history-row" key={event._id}><div><b>{event.action.replaceAll('_', ' ')} · {event.snapshot.name}{event.snapshot.strength ? ` ${event.snapshot.strength}` : ''}</b><span>{[event.snapshot.dose, event.snapshot.route, event.snapshot.frequency, event.snapshot.duration].filter(Boolean).join(' · ') || 'No dose details recorded'}</span>{event.reason && <small>{event.reason}</small>}</div><time dateTime={event.changedAt}>{new Date(event.changedAt).toLocaleString()}</time></article>)}</div></details>}
-
-                {coordinator && (
-                  <>
-                    <div className="section-head" style={{ marginTop: 24 }}><div><div className="eyebrow">Prescription capture</div><h2>Capture a new prescription</h2><span className="muted">Clinic coordinator captures the source prescription; analysis happens in the background.</span></div><FileText size={18} /></div>
-                    <label className="camera-capture glass-subtle">
-                      <input type="file" accept="image/jpeg,image/png,image/webp" capture="environment" onChange={(event) => { const file = event.target.files?.[0]; if (file) void handlePrescriptionCapture(file); event.currentTarget.value = ''; }} disabled={prescriptionUploadBusy} />
-                      <span className="camera-capture-icon">{prescriptionUploadBusy ? <RefreshCw className="spin" size={20}/> : <FileText size={20}/>}</span>
-                      <span><b>{prescriptionUploadBusy ? 'Capturing prescription…' : 'Take prescription photo'}</b><small>Clear, well-lit image · JPG, PNG or WebP</small></span>
-                    </label>
-                    {prescriptionMessage && <div className="inline-feedback page-enter">{prescriptionMessage}</div>}
-                  </>
+                    {!medicationList.length ? (
+                      <div className="empty-state">No medication records are available for this patient.</div>
+                    ) : (
+                      <div className="medication-grid">
+                        {medicationList.map((medication) => (
+                          <article className="medication-card" key={medication._id}>
+                            <div className="medication-icon"><Pill size={17}/></div>
+                            <div>
+                              <b>{medication.name}</b>
+                              <span>{[medication.strength, medication.dose].filter(Boolean).join(' · ') || 'Dose not recorded'}</span>
+                              <small>{[medication.frequency, medication.route, medication.duration].filter(Boolean).join(' · ') || 'Directions not recorded'}</small>
+                              {medication.instructions && <p>{medication.instructions}</p>}
+                            </div>
+                            <Badge s={medication.status} />
+                          </article>
+                        ))}
+                      </div>
+                    )}
+                    {medicationHistoryList.length > 0 && (
+                      <details className="medication-history-panel">
+                        <summary>Medication change history ({medicationHistoryList.length})</summary>
+                        <div className="medication-history-list">
+                          {medicationHistoryList.map((event) => (
+                            <article className="medication-history-row" key={event._id}>
+                              <div>
+                                <b>{event.action.replaceAll('_', ' ')} · {event.snapshot.name}{event.snapshot.strength ? ` ${event.snapshot.strength}` : ''}</b>
+                                <span>{[event.snapshot.dose, event.snapshot.route, event.snapshot.frequency, event.snapshot.duration].filter(Boolean).join(' · ') || 'No dose details recorded'}</span>
+                                {event.reason && <small>{event.reason}</small>}
+                              </div>
+                              <time dateTime={event.changedAt}>{new Date(event.changedAt).toLocaleString()}</time>
+                            </article>
+                          ))}
+                        </div>
+                      </details>
+                    )}
+                  </section>
                 )}
-                {!prescriptions.length && <div className="empty-state">No prescription documents captured yet.</div>}
-                {prescriptions.map((document) => (
-                  <div className="prescription-row" key={document._id}>
-                    <div className="service-icon"><FileText size={16}/></div>
-                    <div><b>{document.fileName || 'Prescription document'}</b><span>{document.capturedAt ? new Date(document.capturedAt).toLocaleString() : 'Captured prescription'}</span><small>{document.analysisStatus || document.status || 'PENDING'}{document.clinicalReviewReason ? ` · ${document.clinicalReviewReason}` : ''}</small></div>
-                    <Badge s={document.analysisStatus || document.status} />
-                    {prescriptionDrafts[document._id]?.length ? <div className="draft-summary">{prescriptionDrafts[document._id].slice(0,2).map((draft) => <div className="draft-action" key={draft._id}><span>{draft.medications?.length || 0} medication candidate{draft.medications?.length === 1 ? '' : 's'} · {draft.status || 'PENDING'}</span>{draft.status === 'VERIFICATION_REQUIRED' && coordinator && <button className="secondary" disabled={clinicalActionBusy === `draft:${draft._id}`} onClick={() => void handleDraftSubmit(document._id, draft)}>{clinicalActionBusy === `draft:${draft._id}` ? 'Submitting…' : 'Submit for verification'}</button>}{draft.status === 'VERIFIED' && (coordinator || clinician) && <button className="primary" disabled={clinicalActionBusy === `finalize:${draft._id}`} onClick={() => void handleDraftFinalize(document._id, draft)}>{clinicalActionBusy === `finalize:${draft._id}` ? 'Finalizing…' : 'Finalize medicines'}</button>}</div>)}</div> : null}
-                  </div>
-                ))}
-              </section>
+
+                {(coordinator || prescriptions.length > 0) && (
+                  <section className="card glass patient360-prescription-intake">
+                    <header className="patient360-medication-page-heading">
+                      <div>
+                        <div className="eyebrow">Source evidence & intake</div>
+                        <h2>Prescription documents</h2>
+                        <p>Original prescription images and OCR workflow status. OCR output is not an active medication until the clinician completes verification.</p>
+                      </div>
+                      <FileText size={20} />
+                    </header>
+                    {coordinator && (
+                      <div className="patient360-prescription-upload-block">
+                        <div className="patient360-prescription-upload-copy">
+                          <b>Capture a new prescription</b>
+                          <small>Take a clear, well-lit photo. JPG, PNG or WebP.</small>
+                        </div>
+                        <label className="camera-capture glass-subtle">
+                          <input type="file" accept="image/jpeg,image/png,image/webp" capture="environment" onChange={(event) => { const file = event.target.files?.[0]; if (file) void handlePrescriptionCapture(file); event.currentTarget.value = ''; }} disabled={prescriptionUploadBusy} />
+                          <span className="camera-capture-icon">{prescriptionUploadBusy ? <RefreshCw className="spin" size={20}/> : <FileText size={20}/>}</span>
+                          <span><b>{prescriptionUploadBusy ? 'Capturing prescription…' : 'Take prescription photo'}</b><small>Prescription analysis starts after upload</small></span>
+                        </label>
+                      </div>
+                    )}
+                    {prescriptionMessage && <div className="inline-feedback page-enter" role="status">{prescriptionMessage}</div>}
+                    {!prescriptions.length ? (
+                      <div className="empty-state compact"><FileText size={18}/><b>No prescription documents captured</b><span>Uploaded source prescriptions will appear here with their verification status.</span></div>
+                    ) : (
+                      <div className="patient360-prescription-list">
+                        {prescriptions.map((document) => (
+                          <article className="patient360-prescription-item" key={document._id}>
+                            <span className="patient360-prescription-icon"><FileText size={17}/></span>
+                            <div className="patient360-prescription-main">
+                              <b>{document.fileName || 'Prescription document'}</b>
+                              <small>{document.capturedAt ? new Date(document.capturedAt).toLocaleString() : 'Capture date not recorded'}</small>
+                              <span>{document.status || document.analysisStatus || 'STATUS UNAVAILABLE'}{document.clinicalReviewReason ? ` · ${document.clinicalReviewReason}` : ''}</span>
+                              {prescriptionDrafts[document._id]?.length ? prescriptionDrafts[document._id].slice(0, 2).map((draft) => (
+                                <div className="patient360-prescription-draft" key={draft._id}>
+                                  <span>{draft.medications?.length || 0} extracted medicine{draft.medications?.length === 1 ? '' : 's'} · {draft.status || 'PENDING'}</span>
+                                  {draft.status === 'VERIFICATION_REQUIRED' && coordinator && <button type="button" className="secondary compact-action" disabled={clinicalActionBusy === `draft:${draft._id}`} onClick={() => void handleDraftSubmit(document._id, draft)}>{clinicalActionBusy === `draft:${draft._id}` ? 'Submitting…' : 'Submit for clinician review'}</button>}
+                                  {draft.status === 'VERIFIED' && clinician && <button type="button" className="primary compact-action" disabled={clinicalActionBusy === `finalize:${draft._id}`} onClick={() => void handleDraftFinalize(document._id, draft)}>{clinicalActionBusy === `finalize:${draft._id}` ? 'Finalizing…' : 'Finalize verified medicines'}</button>}
+                                </div>
+                              )) : null}
+                            </div>
+                            <Badge s={document.status || document.analysisStatus} />
+                            {coordinator && document.status === 'REUPLOAD_REQUIRED' && (
+                              <label className="camera-capture glass-subtle patient360-reupload-control">
+                                <input type="file" accept="image/jpeg,image/png,image/webp" capture="environment" disabled={prescriptionReuploadBusyId === document._id} onChange={(event) => { const file = event.currentTarget.files?.[0]; if (file) void handlePrescriptionReupload(document._id, file); event.currentTarget.value = ''; }} />
+                                <span className="camera-capture-icon">{prescriptionReuploadBusyId === document._id ? <RefreshCw className="spin" size={18}/> : <FileText size={18}/>}</span>
+                                <span><b>{prescriptionReuploadBusyId === document._id ? 'Uploading…' : 'Upload corrected prescription'}</b><small>Previous source version remains in audit history</small></span>
+                              </label>
+                            )}
+                          </article>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+                )}
+              </div>
             )}
 
             {/* =================================================

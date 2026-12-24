@@ -5,12 +5,12 @@ import mongoose from "mongoose";
 import "dotenv/config";
 import { MedicineCatalogue } from "../models.js";
 import { connectDatabase, disconnectDatabase } from "../db.js";
-import { buildCatalogueMatchText, normalizeMedicineText, parseComposition, parseDiscontinued } from "../medicine/normalization.js";
+import { buildCatalogueMatchText, buildMedicineSearchTrigrams, normalizeMedicineText, parseComposition, parseDiscontinued } from "../medicine/normalization.js";
 
 const DEFAULT_CSV = path.resolve(process.cwd(), "data/medicine-catalogue/indian_medicine_data.csv");
 const csvPath = path.resolve(process.argv[2] || DEFAULT_CSV);
 const BATCH_SIZE = 500;
-const DATASET_VERSION = process.env.MEDICINE_CATALOGUE_VERSION || "indian-medicine-dataset-2026-12-import1";
+const DATASET_VERSION = process.env.MEDICINE_CATALOGUE_VERSION || "indian-medicine-dataset-2026-12-import2";
 
 function parseCsvLine(line: string): string[] {
   const fields: string[] = [];
@@ -37,6 +37,8 @@ function clean(value: string | undefined): string | undefined {
 async function main() {
   if (!fs.existsSync(csvPath)) throw new Error(`CSV not found: ${csvPath}`);
   await connectDatabase();
+  // Ensure the typo-retrieval multikey index exists even when production disables Mongoose autoIndex.
+  await MedicineCatalogue.collection.createIndex({ nameSearchTrigrams: 1 });
   const input = fs.createReadStream(csvPath, { encoding: "utf8" });
   const lines = readline.createInterface({ input, crlfDelay: Infinity });
   let headers: string[] | undefined;
@@ -67,6 +69,7 @@ async function main() {
       ];
       const manufacturerName = clean(row.manufacturer_name);
       const productType = clean(row.type);
+      const dosageForm = productType && /\b(tablet|capsule|syrup|suspension|solution|injection|cream|ointment|gel|drops|inhaler|powder)\b/i.test(productType) ? productType : undefined;
       const packSizeLabel = clean(row.pack_size_label);
       const normalizedBrandName = normalizeMedicineText(brandName);
       const document = {
@@ -75,8 +78,13 @@ async function main() {
         sourceId,
         brandName,
         normalizedBrandName,
+        nameSearchTrigrams: [...new Set([
+          ...buildMedicineSearchTrigrams(brandName),
+          ...ingredients.flatMap((ingredient) => buildMedicineSearchTrigrams(ingredient.ingredientName)),
+        ])],
         ...(manufacturerName ? { manufacturerName } : {}),
         ...(productType ? { productType } : {}),
+        ...(dosageForm ? { dosageForm } : {}),
         ...(packSizeLabel ? { packSizeLabel } : {}),
         ...(clean(row.short_composition1) ? { sourceComposition1: clean(row.short_composition1) } : {}),
         ...(clean(row.short_composition2) ? { sourceComposition2: clean(row.short_composition2) } : {}),

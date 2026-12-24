@@ -87,9 +87,34 @@ async function resolveRecipients(event: NotificationEvent): Promise<{ userId: st
       return p.clinicianId ? [{ userId: String(p.clinicianId), template: { title: p.clinicalReviewRequired ? 'Prescription needs clinical review' : 'Prescription OCR completed', body: p.clinicalReviewRequired ? `${patientName}'s prescription requires clinical verification.` : `${patientName}'s prescription has been extracted and is ready for clinical verification.`, href: '/clinical-inbox', priority: 'HIGH' } }] : [];
     case 'CLINICAL_REVIEW_OPENED':
       return p.clinicianId ? [{ userId: String(p.clinicianId), template: { title: 'Clinical review required', body: `${patientName}'s prescription needs clinician review.`, href: '/clinical-inbox', priority: 'HIGH' } }] : [];
-    case 'CLINICAL_REVIEW_DECIDED':
+    case 'CLINICAL_REVIEW_DECIDED': {
+      const patient = await Patient.findOne({ _id: String(p.patientId), organizationId: event.organizationId })
+        .select('enrollmentStatus')
+        .lean();
+      const enrolled = ['ENROLLED', 'ACTIVE_CARE'].includes(String(patient?.enrollmentStatus ?? ''));
+      const href = enrolled
+        ? `/patients/${String(p.patientId)}?section=medications#prescription-upload`
+        : `/patients/${String(p.patientId)}`;
       return (await User.find({ organizationId: event.organizationId, status: 'ACTIVE', roles: 'CLINIC_COORDINATOR' }).select('_id').lean())
-        .map((u) => ({ userId: String(u._id), template: { title: 'Prescription verification updated', body: `${patientName}'s clinician review is now ${String(p.decision ?? 'updated').toLowerCase()}.`, href: `/patients/${String(p.patientId)}`, priority: 'MEDIUM' as const } }));
+        .map((u) => ({ userId: String(u._id), template: { title: 'Prescription verification updated', body: `${patientName}'s clinician review is now ${String(p.decision ?? 'updated').toLowerCase()}.`, href, priority: 'MEDIUM' as const } }));
+    }
+    case 'PRESCRIPTION_REUPLOAD_REQUESTED': {
+      const href = `/patients/${String(p.patientId)}?section=medications#prescription-upload`;
+      return (await User.find({ organizationId: event.organizationId, status: 'ACTIVE', roles: 'CLINIC_COORDINATOR' }).select('_id').lean())
+        .map((u) => ({ userId: String(u._id), template: { title: 'Prescription needs a clearer upload', body: `${patientName}'s prescription was returned by the clinician. Please upload a clearer source or corrected prescription: ${String(p.reason ?? 'Source unreadable or dose unclear.')}`.slice(0, 500), href, priority: 'HIGH' as const } }));
+    }
+    case 'CLINICAL_REVIEW_ESCALATED_TO_APEXCARE':
+      return (await User.find({ organizationId: event.organizationId, status: 'ACTIVE', roles: 'APEXCARE_COORDINATOR' }).select('_id').lean())
+        .map((user) => ({ userId: String(user._id), template: { title: 'Clinical review escalated by a clinic', body: `A clinic clinician requested ApexCare review. ${String(p.reason ?? 'Open the clinical review queue for details.')}`.slice(0, 500), href: '/apex', priority: 'HIGH' as const } }));
+    case 'MEDICINE_CATALOGUE_RESEARCH_REQUESTED':
+      return (await User.find({ organizationId: event.organizationId, status: 'ACTIVE', roles: 'APEXCARE_COORDINATOR' }).select('_id').lean())
+        .map((u) => ({ userId: String(u._id), template: { title: 'Medicine catalogue research requested', body: `${String(p.medicineName ?? 'A medicine')} ${String(p.strength ?? '')} needs catalogue research for ${patientName}.`, href: '/apex/medicine-research', priority: 'HIGH' as const } }));
+    case 'MEDICINE_CATALOGUE_RESEARCH_REJECTED':
+      return p.requestedByUserId ? [{ userId: String(p.requestedByUserId), template: { title: 'Medicine catalogue research needs more evidence', body: `The proposed catalogue entry for ${String(p.medicineName ?? 'the requested medicine')} was not published. ${String(p.reason ?? 'Please review the research outcome.')}`.slice(0, 500), href: `/patients/${String(p.patientId)}?section=medications`, priority: 'HIGH' } }] : [];
+    case 'MEDICINE_CATALOGUE_RESEARCH_PUBLISHED': {
+      const patient = await Patient.findOne({ _id: String(p.patientId), organizationId: event.organizationId }).select('assignedClinicianId').lean();
+      return patient?.assignedClinicianId ? [{ userId: String(patient.assignedClinicianId), template: { title: 'Medicine catalogue candidate is now available', body: `${String(p.medicineName ?? 'A requested medicine')} has been added to the catalogue. Review and confirm the identity in Patient 360; it has not been automatically confirmed.`, href: `/patients/${String(p.patientId)}?section=medications`, priority: 'MEDIUM' } }] : [];
+    }
     case 'PATIENT_REVIEW_READY':
       return (await User.find({ organizationId: event.organizationId, status: 'ACTIVE', roles: 'CLINIC_COORDINATOR' }).select('_id').lean())
         .map((u) => ({ userId: String(u._id), template: { title: 'Patient review due', body: `${patientName} has a care-plan review ready for coordinator follow-up.`, href: '/reviews', priority: 'HIGH' } }));

@@ -3,7 +3,7 @@
 import React from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { Activity, Building2, CalendarClock, ClipboardList, ListTodo, HeartPulse, LogOut, Users, Utensils, ShieldCheck } from 'lucide-react';
+import { Activity, Building2, CalendarClock, ClipboardList, ListTodo, HeartPulse, LogOut, Users, Utensils, ShieldCheck, Search } from 'lucide-react';
 import { me } from '@/lib/api';
 import { logoutSession } from '@/lib/auth-session';
 import type { Me, Role } from '@/types/api';
@@ -14,6 +14,7 @@ const links: Array<readonly [string, string, React.ComponentType<{ size?: number
   ['/apex/queue', 'Enrollment & requests', ClipboardList, ['APEXCARE_COORDINATOR']],
   ['/apex/patients', 'Patients', Users, ['APEXCARE_COORDINATOR']],
   ['/apex/nutrition-reviews', 'Nutrition reviews', CalendarClock, ['APEXCARE_COORDINATOR']],
+  ['/apex/medicine-research', 'Medicine research', Search, ['APEXCARE_COORDINATOR', 'APEXCARE_SPECIALIST']],
   ['/apex/services', 'Services', Users, ['APEXCARE_COORDINATOR']],
   ['/apex', 'Overview', HeartPulse, ['APEXCARE_COORDINATOR', 'APEXCARE_DIETITIAN', 'APEXCARE_SPECIALIST']],
   ['/apex/services', 'Service cases', Users, ['APEXCARE_DIETITIAN', 'APEXCARE_SPECIALIST']],

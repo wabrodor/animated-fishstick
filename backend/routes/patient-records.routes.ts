@@ -436,7 +436,7 @@ protectedRouter.post('/patients/:patientId/prescription-documents/:documentId/re
     document.processingStage = 'QUEUED';
     document.clinicalReviewReason = undefined;
     document.safeLastErrorCode = undefined;
-    document.ocrLines = [];
+    document.set('ocrLines', []);
     document.ocrFullText = undefined;
     document.ocrEngine = undefined;
     document.ocrEngineVersion = undefined;

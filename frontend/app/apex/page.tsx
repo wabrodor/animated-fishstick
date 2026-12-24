@@ -283,7 +283,7 @@ function ApexHomeContent() {
   return (
     <ApexShell
       title={coordinatorView ? 'Coordinator workspace' : clinicalReviewView ? 'Coordinator and clinical review workspace' : 'Good morning.'}
-      subtitle={coordinatorView ? 'Move each patient from clinic handoff into a complete, coordinator-recorded general history.' : clinicalReviewView ? 'Review medication escalations and eligible backup care-plan drafts. Clinic clinicians remain the primary approvers.' : dietitianView ? 'Work from assigned service cases and practical nutrition care.' : 'A focused ApexCare operations workspace.'}
+      subtitle={coordinatorView ? 'Move each patient through the two-stage history intake: general medical history first, then medication entry.' : clinicalReviewView ? 'Review medication escalations and eligible backup care-plan drafts. Clinic clinicians remain the primary approvers.' : dietitianView ? 'Work from assigned service cases and practical nutrition care.' : 'A focused ApexCare operations workspace.'}
     >
       {error && (
         <div className="card glass alert-error section apex-dashboard-error" role="status">
@@ -297,7 +297,7 @@ function ApexHomeContent() {
           <div className="eyebrow">ApexCare operations · Today</div>
           <h2>{coordinatorView ? 'Start with the patient, not the contact status.' : clinicalReviewView ? 'Review each escalation with its source evidence.' : dietitianView ? 'Focus on the next care action.' : 'Work from the patient journey.'}</h2>
           <p>{coordinatorView
-            ? 'Contact is one step. The next intake stage is a guided general medical history, using Yes / No / Unknown answers and follow-up questions only when relevant.'
+            ? 'Contact is one step. The coordinator history has two stages: Stage 1 records general health and allergies; Stage 2 records current or previous medicines and supporting documents.'
             : clinicalReviewView ? 'The clinic clinician remains the primary care-plan approver. ApexCare reviews only escalated medication cases and drafts that have passed the backend fallback window.' : 'Use the live queues below to open the relevant workflow. Counts reflect API responses, not static targets.'}</p>
         </div>
         <div className="hero-actions apex-dashboard-hero-actions">
@@ -383,13 +383,13 @@ function ApexHomeContent() {
         {coordinatorView ? (
           <div className="card glass page-enter apex-dashboard-panel">
             <div className="section-head apex-dashboard-section-head">
-              <div><div className="eyebrow">Next intake step</div><h2>General medical history</h2><span className="muted">Doctor-led baseline intake · medication history stays separate.</span></div>
+              <div><div className="eyebrow">Two-stage intake</div><h2>Patient medical history</h2><span className="muted">Stage 1 · General history and allergies · Stage 2 · Medication entry.</span></div>
               <FileText size={20} aria-hidden="true" />
             </div>
             <div className="apex-history-steps">
-              <div className="apex-history-step"><span>1</span><div><b>Ask a clear Yes / No question</b><small>Allow Unknown or Declined when the patient cannot or does not wish to answer.</small></div></div>
-              <div className="apex-history-step"><span>2</span><div><b>Show conditional follow-ups</b><small>If symptoms are present, collect duration, onset, severity and associated symptoms.</small></div></div>
-              <div className="apex-history-step"><span>3</span><div><b>Record a trustworthy baseline</b><small>Cover past medical, family, social, allergy, relevant reproductive and prior investigation history.</small></div></div>
+              <div className="apex-history-step"><span>1</span><div><b>Stage 1 · General medical history</b><small>Ask structured Yes / No / Unknown questions, use conditional follow-ups and record allergies and adverse reactions.</small></div></div>
+              <div className="apex-history-step"><span>2</span><div><b>Stage 2 · Medication entry</b><small>Record current and previous medicines, strength, dose, schedule, route, source and verification status. Request supporting documents when needed.</small></div></div>
+              <div className="apex-history-step"><span>3</span><div><b>Save a complete, attributable history</b><small>Save a draft between stages; record the history only after both stages and their completeness states are reviewed.</small></div></div>
             </div>
             <div className="apex-history-note">
               <ShieldCheck size={17} aria-hidden="true" />

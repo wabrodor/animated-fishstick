@@ -353,6 +353,7 @@ const apexCareGeneralHistoryEventSchema = new Schema(
         "SUBMITTED",
         "RETURNED_FOR_CLARIFICATION",
         "APPROVED",
+        "MEDICATION_CATALOGUE_MATCH_CONFIRMED",
       ],
       required: true,
     },
@@ -428,6 +429,24 @@ const apexCareGeneralHistorySchema = new Schema(
         frequency: { type: String, trim: true, maxlength: 80 },
         duration: { type: String, trim: true, maxlength: 80 },
         status: { type: String, enum: ["CURRENT", "PREVIOUS", "UNSURE"], required: true },
+        catalogueMatch: {
+          status: { type: String, enum: ["NOT_MATCHED", "CONFIRMED"], default: "NOT_MATCHED" },
+          medicineCatalogueId: { type: Schema.Types.ObjectId, ref: "MedicineCatalogue" },
+          sourceId: { type: String, trim: true, maxlength: 80 },
+          brandName: { type: String, trim: true, maxlength: 240 },
+          dosageForm: { type: String, trim: true, maxlength: 80 },
+          releaseType: { type: String, trim: true, maxlength: 80 },
+          ingredients: { type: [{
+            sourceText: { type: String, trim: true, maxlength: 180 },
+            ingredientName: { type: String, required: true, trim: true, maxlength: 140 },
+            normalizedIngredient: { type: String, required: true, trim: true, maxlength: 160 },
+            strengthValue: { type: Number, min: 0 },
+            strengthUnit: { type: String, trim: true, maxlength: 48 },
+            strengthText: { type: String, trim: true, maxlength: 80 },
+          }], default: [] },
+          confirmedByUserId: { type: Schema.Types.ObjectId, ref: "User" },
+          confirmedAt: Date,
+        },
         source: { type: String, enum: ["CLINICIAN_INTERVIEW", "PATIENT_REPORTED", "PACKAGING_REPORTED", "DOCUMENT_SUPPORTED"], required: true, default: "CLINICIAN_INTERVIEW" },
         verificationStatus: { type: String, enum: ["REPORTED_BY_CLINICIAN", "DOCUMENT_REVIEWED", "CLINICIAN_VERIFIED", "NEEDS_CLARIFICATION"], required: true, default: "REPORTED_BY_CLINICIAN" },
         notes: { type: String, trim: true, maxlength: 500 },
@@ -739,6 +758,7 @@ const prescriptionDocumentSchema = new Schema(
         "ANALYZING",
         "VERIFICATION_REQUIRED",
         "VERIFIED",
+        "IDENTITY_REVIEW_REQUIRED",
         "NEEDS_CLINICAL_REVIEW",
         "REUPLOAD_REQUIRED",
       ],
@@ -1226,6 +1246,28 @@ const medicationDraftItemSchema = new Schema(
     instructions: { type: String, trim: true, maxlength: 500 },
     confidence: { type: Number, min: 0, max: 1 },
     sourceText: { type: String, trim: true, maxlength: 1000 },
+    // This is a clinician workflow decision on the draft, not a catalogue identity assertion by AI.
+    catalogueIdentity: {
+      status: { type: String, enum: ["PENDING_CONFIRMATION", "CONFIRMED", "RESEARCH_REQUESTED"], default: "PENDING_CONFIRMATION" },
+      medicineCatalogueId: { type: Schema.Types.ObjectId, ref: "MedicineCatalogue" },
+      sourceId: { type: String, trim: true, maxlength: 80 },
+      brandName: { type: String, trim: true, maxlength: 240 },
+      manufacturerName: { type: String, trim: true, maxlength: 240 },
+      dosageForm: { type: String, trim: true, maxlength: 80 },
+      releaseType: { type: String, trim: true, maxlength: 80 },
+      ingredients: { type: [{
+        sourceText: { type: String, trim: true, maxlength: 180 },
+        ingredientName: { type: String, required: true, trim: true, maxlength: 140 },
+        normalizedIngredient: { type: String, required: true, trim: true, maxlength: 160 },
+        strengthText: { type: String, trim: true, maxlength: 64 },
+        strengthValue: { type: Number, min: 0 },
+        strengthUnit: { type: String, trim: true, maxlength: 48 },
+      }], default: [] },
+      confirmedByUserId: { type: Schema.Types.ObjectId, ref: "User" },
+      confirmedAt: Date,
+      confirmationNote: { type: String, trim: true, maxlength: 500 },
+      researchRequestId: { type: Schema.Types.ObjectId, ref: "MedicineCatalogueResearchRequest" },
+    },
   },
   { _id: true },
 );
@@ -1310,6 +1352,7 @@ const medicationDraftSchema = new Schema(
         "DRAFT",
         "VERIFICATION_REQUIRED",
         "VERIFYING",
+        "IDENTITY_REVIEW_REQUIRED",
         "VERIFIED",
         "REJECTED",
       ],
@@ -1332,6 +1375,8 @@ const medicationDraftSchema = new Schema(
     reuploadAfterRejection: { type: Boolean, default: false, index: true },
     staffSubmittedByUserId: { type: Schema.Types.ObjectId, ref: "User" },
     staffSubmittedAt: { type: Date },
+    finalizedByUserId: { type: Schema.Types.ObjectId, ref: "User" },
+    finalizedAt: { type: Date, index: true },
   },
   { timestamps: true },
 );
@@ -1373,8 +1418,12 @@ const medicineCatalogueSchema = new Schema(
     sourceId: { type: String, required: true, trim: true, maxlength: 80 },
     brandName: { type: String, required: true, trim: true, maxlength: 240 },
     normalizedBrandName: { type: String, required: true, trim: true, maxlength: 260 },
+    // Indexed retrieval hints for OCR typo candidates; never identity evidence.
+    nameSearchTrigrams: { type: [String], default: [] },
     manufacturerName: { type: String, trim: true, maxlength: 240 },
     productType: { type: String, trim: true, maxlength: 80 },
+    dosageForm: { type: String, trim: true, maxlength: 80 },
+    releaseType: { type: String, trim: true, maxlength: 80 },
     packSizeLabel: { type: String, trim: true, maxlength: 160 },
     sourceComposition1: { type: String, trim: true, maxlength: 240 },
     sourceComposition2: { type: String, trim: true, maxlength: 240 },
@@ -1387,8 +1436,52 @@ const medicineCatalogueSchema = new Schema(
 );
 medicineCatalogueSchema.index({ source: 1, sourceId: 1 }, { unique: true });
 medicineCatalogueSchema.index({ normalizedBrandName: 1 });
+medicineCatalogueSchema.index({ nameSearchTrigrams: 1 });
 medicineCatalogueSchema.index({ "ingredients.normalizedIngredient": 1 });
 medicineCatalogueSchema.index({ brandName: "text", matchText: "text" });
+
+const medicineCatalogueResearchRequestSchema = new Schema(
+  {
+    requestKey: { type: String, required: true, unique: true, trim: true, maxlength: 200 },
+    patientId: { type: Schema.Types.ObjectId, ref: "Patient", required: true, index: true },
+    clinicOrganizationId: { type: Schema.Types.ObjectId, ref: "Organization", required: true, index: true },
+    apexcareOrganizationId: { type: Schema.Types.ObjectId, ref: "Organization", required: true, index: true },
+    prescriptionDocumentId: { type: Schema.Types.ObjectId, ref: "PrescriptionDocument", required: true, index: true },
+    medicationDraftId: { type: Schema.Types.ObjectId, ref: "MedicationDraft", required: true, index: true },
+    medicationDraftItemId: { type: Schema.Types.ObjectId, required: true, index: true },
+    medicationRecordId: { type: Schema.Types.ObjectId, ref: "MedicationRecord", index: true },
+    requestedByUserId: { type: Schema.Types.ObjectId, ref: "User", required: true },
+    requestedName: { type: String, required: true, trim: true, maxlength: 160 },
+    requestedStrength: { type: String, trim: true, maxlength: 80 },
+    requestedDose: { type: String, trim: true, maxlength: 80 },
+    requestedRoute: { type: String, trim: true, maxlength: 40 },
+    requestedFrequency: { type: String, trim: true, maxlength: 80 },
+    reason: { type: String, required: true, trim: true, maxlength: 1000 },
+    status: { type: String, enum: ["OPEN", "CLAIMED", "PENDING_APPROVAL", "PUBLISHED", "REJECTED", "CANCELLED"], default: "OPEN", index: true },
+    assignedToUserId: { type: Schema.Types.ObjectId, ref: "User", index: true },
+    researchNotes: { type: String, trim: true, maxlength: 4000 },
+    proposedProduct: {
+      brandName: { type: String, trim: true, maxlength: 240 },
+      manufacturerName: { type: String, trim: true, maxlength: 240 },
+      dosageForm: { type: String, trim: true, maxlength: 80 },
+      releaseType: { type: String, trim: true, maxlength: 80 },
+      ingredients: { type: [{ ingredientName: { type: String, required: true, trim: true, maxlength: 140 }, strengthText: { type: String, trim: true, maxlength: 64 } }], default: [] },
+    },
+    evidenceSources: { type: [{ label: { type: String, required: true, trim: true, maxlength: 200 }, url: { type: String, trim: true, maxlength: 1000 }, notes: { type: String, trim: true, maxlength: 1000 } }], default: [] },
+    researchedByUserId: { type: Schema.Types.ObjectId, ref: "User" },
+    researchedAt: Date,
+    reviewedByUserId: { type: Schema.Types.ObjectId, ref: "User" },
+    reviewedAt: Date,
+    publishedCatalogueId: { type: Schema.Types.ObjectId, ref: "MedicineCatalogue" },
+    rejectionReason: { type: String, trim: true, maxlength: 1000 },
+    cancelledByUserId: { type: Schema.Types.ObjectId, ref: "User" },
+    cancelledAt: Date,
+    cancellationReason: { type: String, trim: true, maxlength: 1000 },
+  },
+  { timestamps: true },
+);
+medicineCatalogueResearchRequestSchema.index({ apexcareOrganizationId: 1, status: 1, createdAt: 1 });
+medicineCatalogueResearchRequestSchema.index({ clinicOrganizationId: 1, patientId: 1, createdAt: -1 });
 
 const medicationRecordSchema = new Schema(
   {
@@ -1422,6 +1515,7 @@ const medicationRecordSchema = new Schema(
       required: true,
       index: true,
     },
+    medicationDraftItemId: { type: Schema.Types.ObjectId, index: true },
     name: { type: String, required: true, trim: true, maxlength: 160 },
     strength: { type: String, trim: true, maxlength: 80 },
     dose: { type: String, trim: true, maxlength: 80 },
@@ -1454,10 +1548,14 @@ const medicationRecordSchema = new Schema(
       medicineCatalogueId: { type: Schema.Types.ObjectId, ref: "MedicineCatalogue" },
       sourceId: { type: String, trim: true, maxlength: 80 },
       brandName: { type: String, trim: true, maxlength: 240 },
+      dosageForm: { type: String, trim: true, maxlength: 80 },
+      releaseType: { type: String, trim: true, maxlength: 80 },
       ingredients: { type: [medicineCatalogueIngredientSchema], default: [] },
+      confirmationSource: { type: String, enum: ["SYSTEM_AUTO_MATCH", "CLINICIAN"] },
       confirmedByUserId: { type: Schema.Types.ObjectId, ref: "User" },
       confirmedAt: Date,
       confirmationNote: { type: String, trim: true, maxlength: 500 },
+      identityWarnings: { type: [String], default: [] },
     },
   },
   { timestamps: true },
@@ -1520,7 +1618,7 @@ const medicationHistorySchema = new Schema(
     version: { type: Number, required: true, min: 1 },
     action: {
       type: String,
-      enum: ["CREATED", "UPDATED", "DISCONTINUED", "CATALOGUE_MATCH_CONFIRMED", "CATALOGUE_MATCH_REJECTED"],
+      enum: ["CREATED", "UPDATED", "DISCONTINUED", "CATALOGUE_MATCH_CONFIRMED", "CATALOGUE_MATCH_AUTO_CONFIRMED", "CATALOGUE_MATCH_REJECTED"],
       required: true,
     },
     snapshot: {
@@ -1540,7 +1638,10 @@ const medicationHistorySchema = new Schema(
         status: { type: String, enum: ["NOT_MATCHED", "PENDING_CONFIRMATION", "CONFIRMED", "REJECTED"] },
         medicineCatalogueId: { type: Schema.Types.ObjectId, ref: "MedicineCatalogue" },
         brandName: { type: String, trim: true, maxlength: 240 },
+        dosageForm: { type: String, trim: true, maxlength: 80 },
+        releaseType: { type: String, trim: true, maxlength: 80 },
         ingredients: { type: [medicineCatalogueIngredientSchema], default: [] },
+        identityWarnings: { type: [String], default: [] },
       },
     },
     reason: { type: String, trim: true, maxlength: 1000 },
@@ -1567,6 +1668,54 @@ medicationHistorySchema.index(
   { medicationRecordId: 1, version: 1 },
   { unique: true },
 );
+
+const medicationReconciliationSchema = new Schema({
+  patientId: { type: Schema.Types.ObjectId, ref: "Patient", required: true, index: true },
+  clinicOrganizationId: { type: Schema.Types.ObjectId, ref: "Organization", required: true, index: true },
+  apexcareOrganizationId: { type: Schema.Types.ObjectId, ref: "Organization", required: true, index: true },
+  prescriptionDocumentId: { type: Schema.Types.ObjectId, ref: "PrescriptionDocument", required: true, index: true },
+  prescriptionUploadVersion: { type: Number, required: true, min: 1 },
+  medicationDraftId: { type: Schema.Types.ObjectId, ref: "MedicationDraft", required: true, index: true },
+  medicationDraftAnalysisVersion: { type: Number, required: true, min: 1 },
+  generalHistoryId: { type: Schema.Types.ObjectId, ref: "ApexCareGeneralHistory", required: true, index: true },
+  generalHistoryUpdatedAt: { type: Date, required: true },
+  sourceFingerprint: { type: String, required: true, trim: true, maxlength: 64 },
+  status: { type: String, enum: ["NO_DISCREPANCY_DETECTED", "INSUFFICIENT_INFORMATION", "REQUIRES_CLINICIAN_REVIEW", "REVIEWED", "OUTDATED"], required: true, index: true },
+  allergySnapshot: {
+    status: { type: String, enum: ["KNOWN_ALLERGY", "NO_KNOWN_ALLERGIES_REPORTED", "UNKNOWN", "NOT_ASSESSED"], required: true },
+    entries: [{ substance: String, reactionType: String, reaction: String, severity: String, source: String, verificationStatus: String }],
+    interpretation: { type: String, required: true, trim: true, maxlength: 500 },
+  },
+  discrepancies: [{
+    type: { type: String, enum: ["MATCHED", "DOSE_DIFFERENCE", "DIRECTIONS_DIFFERENCE", "MEDICATION_MISSING", "PATIENT_REPORTED_STOPPED", "HISTORY_ONLY", "UNLISTED_CURRENT_MEDICATION", "POSSIBLE_DUPLICATE", "INSUFFICIENT_INFORMATION", "PRODUCT_IDENTITY_DIFFERENCE"], required: true },
+    severity: { type: String, enum: ["INFO", "REVIEW", "CLINICIAN_REVIEW"], required: true },
+    prescribedMedication: { type: Schema.Types.Mixed },
+    reportedMedication: { type: Schema.Types.Mixed },
+    reportedMedications: { type: [Schema.Types.Mixed], default: undefined },
+    status: { type: String, enum: ["OPEN", "RESOLVED", "NOT_A_DISCREPANCY", "NEEDS_PATIENT_CLARIFICATION", "NOT_REQUIRED"], required: true, default: "OPEN" },
+    message: { type: String, required: true, trim: true, maxlength: 500 },
+    clinicianDecision: { type: String, enum: ["CONFIRMED_DISCREPANCY", "NOT_A_DISCREPANCY", "PATIENT_CLARIFICATION_REQUIRED", "CLINIC_ACTION_RECORDED"] },
+    clinicianNote: { type: String, trim: true, maxlength: 1000 },
+    decidedByUserId: { type: Schema.Types.ObjectId, ref: "User" },
+    decidedAt: Date,
+    decisionEvents: [{
+      decisionId: { type: String, trim: true, maxlength: 100 },
+      decision: { type: String, enum: ["CONFIRMED_DISCREPANCY", "NOT_A_DISCREPANCY", "PATIENT_CLARIFICATION_REQUIRED", "CLINIC_ACTION_RECORDED"], required: true },
+      note: { type: String, required: true, trim: true, maxlength: 1000 },
+      actorUserId: { type: Schema.Types.ObjectId, ref: "User", required: true },
+      createdAt: { type: Date, required: true, default: Date.now },
+    }],
+  }],
+  summary: { type: String, required: true, trim: true, maxlength: 1200 },
+  reviewedByUserId: { type: Schema.Types.ObjectId, ref: "User" },
+  reviewedAt: Date,
+  generatedAt: { type: Date, required: true, default: Date.now },
+  version: { type: Number, required: true, min: 1, default: 1 },
+}, { timestamps: true });
+medicationReconciliationSchema.index({ clinicOrganizationId: 1, sourceFingerprint: 1 }, { unique: true });
+medicationReconciliationSchema.index({ clinicOrganizationId: 1, patientId: 1, version: 1 }, { unique: true });
+medicationReconciliationSchema.index({ clinicOrganizationId: 1, patientId: 1, createdAt: -1 });
+medicationReconciliationSchema.index({ clinicOrganizationId: 1, status: 1, createdAt: -1 });
 
 const dietitianAssessmentSchema = new Schema(
   {
@@ -2528,6 +2677,7 @@ const aiAnalysisSchema = new Schema(
       trim: true,
       maxlength: 180,
     },
+    processingToken: { type: String, trim: true, maxlength: 80 },
     status: {
       type: String,
       enum: ["PROCESSING", "COMPLETED", "FAILED"],
@@ -3256,13 +3406,16 @@ const clinicalReviewCaseSchema = new Schema(
       index: true,
     },
     reason: { type: String, required: true, trim: true, maxlength: 1000 },
+    reviewStage: { type: String, enum: ["PRESCRIPTION_VERIFICATION", "MEDICINE_IDENTITY_REVIEW"], default: "PRESCRIPTION_VERIFICATION", index: true },
+    prescriptionVerifiedByUserId: { type: Schema.Types.ObjectId, ref: "User" },
+    prescriptionVerifiedAt: Date,
     status: {
       type: String,
       enum: ["CLINICIAN_REVIEW", "APEXCARE_REVIEW", "APPROVED", "REJECTED"],
       default: "CLINICIAN_REVIEW",
       index: true,
     },
-    decision: { type: String, enum: ["APPROVED", "REJECTED", "ESCALATED"] },
+    decision: { type: String, enum: ["APPROVED", "REJECTED", "ESCALATED", "RETURNED_FOR_CORRECTION"] },
     decisionReason: { type: String, trim: true, maxlength: 1000 },
     clinicReviewDueAt: { type: Date, required: true, index: true },
     clinicReviewedAt: Date,
@@ -3318,7 +3471,7 @@ const clinicalReviewEventSchema = new Schema(
     },
     eventType: {
       type: String,
-      enum: ["OPENED", "ESCALATED", "CLAIMED", "DECISION"],
+      enum: ["OPENED", "ESCALATED", "CLAIMED", "DECISION", "PRESCRIPTION_VERIFIED", "IDENTITY_CONFIRMED", "CATALOGUE_RESEARCH_REQUESTED", "RETURNED_FOR_CORRECTION"],
       required: true,
     },
     fromStatus: {
@@ -3335,8 +3488,14 @@ const clinicalReviewEventSchema = new Schema(
       enum: ["SYSTEM", "CLINICIAN", "APEXCARE_COORDINATOR", "APEXCARE_DOCTOR"],
       required: true,
     },
-    decision: { type: String, enum: ["APPROVED", "REJECTED", "ESCALATED"] },
+    decision: { type: String, enum: ["APPROVED", "REJECTED", "ESCALATED", "RETURNED_FOR_CORRECTION"] },
     reason: { type: String, trim: true, maxlength: 1000 },
+    // Field-level before/after values for clinician corrections made during prescription approval.
+    medicationEdits: [{
+      index: { type: Number, min: 0 },
+      before: { type: Schema.Types.Mixed },
+      after: { type: Schema.Types.Mixed },
+    }],
   },
   { timestamps: true },
 );
@@ -4053,6 +4212,7 @@ export const LabInterpretation = mongoose.model(
   labInterpretationSchema,
 );
 export const MedicineCatalogue = mongoose.model("MedicineCatalogue", medicineCatalogueSchema);
+export const MedicineCatalogueResearchRequest = mongoose.model("MedicineCatalogueResearchRequest", medicineCatalogueResearchRequestSchema);
 export const MedicationDraft = mongoose.model(
   "MedicationDraft",
   medicationDraftSchema,
@@ -4065,6 +4225,7 @@ export const MedicationHistory = mongoose.model(
   "MedicationHistory",
   medicationHistorySchema,
 );
+export const MedicationReconciliation = mongoose.model("MedicationReconciliation", medicationReconciliationSchema);
 export const DietitianAssessment = mongoose.model(
   "DietitianAssessment",
   dietitianAssessmentSchema,

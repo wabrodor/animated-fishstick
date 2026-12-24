@@ -100,7 +100,17 @@ async function startWorkers() {
     'apexcare-prescription-analysis',
     async (job) => {
       if (job.name === 'analyze-prescription-image') {
-        const document = await PrescriptionDocument.findOne({ _id: job.data.documentId, source: 'IMAGE', analysisStatus: 'PENDING', status: 'ANALYZING' });
+        // Each OCR job is bound to the exact upload/processing version that created it.
+        // A delayed job from an older upload must never read or overwrite a replacement image.
+        const expectedProcessingVersion = Number(job.data.processingVersion ?? 1);
+        if (!Number.isInteger(expectedProcessingVersion) || expectedProcessingVersion < 1) return;
+        const document = await PrescriptionDocument.findOne({
+          _id: job.data.documentId,
+          source: 'IMAGE',
+          analysisStatus: 'PENDING',
+          status: 'ANALYZING',
+          processingVersion: expectedProcessingVersion,
+        });
         if (!document) return;
         document.processingStage = 'OCR';
         document.processingAttempts = (document.processingAttempts ?? 0) + 1;
@@ -119,6 +129,15 @@ async function startWorkers() {
         }
 
         const analysis = await analyzePrescriptionImage(document.storageKey, document.mimeType, document.storageProvider ?? undefined);
+        // Re-check after the external OCR call before persisting results. This protects
+        // against a document version/status change while OCR is running.
+        const stillCurrent = await PrescriptionDocument.exists({
+          _id: document._id,
+          status: 'ANALYZING',
+          analysisStatus: 'PENDING',
+          processingVersion: expectedProcessingVersion,
+        });
+        if (!stillCurrent) return;
         draft.rawText = analysis.rawText;
         draft.set('medications', analysis.medications);
         draft.status = 'VERIFICATION_REQUIRED';
@@ -251,14 +270,22 @@ async function startWorkers() {
 
     try {
       if (job.name === 'analyze-prescription-image') {
-        const document = await PrescriptionDocument.findOne({ _id: job.data.documentId, status: 'ANALYZING' });
-        if (!document) return;
-        const reason = 'Prescription AI processing failed after all retries. Manual clinical review is required.';
-        await PrescriptionDocument.updateOne(
-          { _id: job.data.documentId, status: 'ANALYZING' },
-          { $set: { analysisStatus: 'FAILED', status: 'NEEDS_CLINICAL_REVIEW', clinicalReviewReason: reason } },
+        const expectedProcessingVersion = Number(job.data.processingVersion ?? 1);
+        if (!Number.isInteger(expectedProcessingVersion) || expectedProcessingVersion < 1) return;
+        const document = await PrescriptionDocument.findOne({
+          _id: job.data.documentId,
+          status: 'ANALYZING',
+          analysisStatus: 'PENDING',
+          processingVersion: expectedProcessingVersion,
+        });
+        if (!document) return; // stale failure event from an older upload version
+        const reason = 'Prescription OCR processing failed after all retries. Clinic clinician review is required.';
+        const documentUpdate = await PrescriptionDocument.updateOne(
+          { _id: job.data.documentId, status: 'ANALYZING', analysisStatus: 'PENDING', processingVersion: expectedProcessingVersion },
+          { $set: { analysisStatus: 'FAILED', status: 'NEEDS_CLINICAL_REVIEW', clinicalReviewReason: reason, processingStage: 'FAILED', safeLastErrorCode: 'OCR_PROCESSING_FAILED' } },
         );
-        const draft = await MedicationDraft.findOne({ prescriptionDocumentId: job.data.documentId, status: 'DRAFT' });
+        if (documentUpdate.modifiedCount !== 1) return;
+        const draft = await MedicationDraft.findOne({ prescriptionDocumentId: job.data.documentId, status: 'DRAFT' }).sort({ createdAt: -1 });
         if (!draft) return;
         await MedicationDraft.updateOne(
           { _id: draft._id, status: 'DRAFT' },
@@ -284,7 +311,9 @@ async function startWorkers() {
             prescriptionDocumentId: String(document._id),
             medicationDraftId: String(draft._id),
             clinicClinicianId: String(patient.assignedClinicianId),
-            reasonCode: 'AI_ANALYSIS_FAILURE',
+            // Re-upload OCR failures remain with the treating clinic clinician;
+            // unrelated first-pass analysis failures retain the existing review path.
+            reasonCode: draft.reuploadAfterRejection ? 'OCR_REUPLOAD_VERIFICATION' : 'AI_ANALYSIS_FAILURE',
             reason,
           });
         }

@@ -27,17 +27,23 @@ protectedRouter.post('/medicine-catalogue/match', requireClinicalCatalogueAccess
       res.status(422).json({ error: { code: 'INVALID_MEDICINE_MATCH_INPUT', message: 'Provide a medicine name or at least one ingredient.' } });
       return;
     }
+    if ((medicineName && medicineName.length > 160) || (typeof body.strength === 'string' && body.strength.length > 80) || (ingredientNames ?? []).some((item: string) => item.length > 140)) {
+      res.status(422).json({ error: { code: 'MEDICINE_MATCH_INPUT_TOO_LONG', message: 'Medicine name, ingredient names or strength exceed the accepted length.' } });
+      return;
+    }
     const candidates = await matchMedicineCatalogue({
       medicineName,
       ingredientNames,
       strength: typeof body.strength === 'string' ? body.strength : undefined,
+      dosageForm: typeof body.dosageForm === 'string' ? body.dosageForm : undefined,
+      releaseType: typeof body.releaseType === 'string' ? body.releaseType : undefined,
       manufacturerName: typeof body.manufacturerName === 'string' ? body.manufacturerName : undefined,
       limit: Number.isInteger(body.limit) ? Math.min(20, Math.max(1, body.limit)) : 8,
     });
     res.json({ data: {
       candidates,
       result: candidates.length ? 'CANDIDATES_FOUND' : 'NO_CATALOGUE_MATCH',
-      notice: 'Similarity scores identify catalogue candidates only. They are not clinical confidence or safety scores. Confirm the product, ingredient, strength and formulation before use.',
+      notice: 'Candidate scores are retrieval aids, not clinical confidence or safety scores. Every candidate is a retrieval suggestion only. Catalogue identity must be explicitly confirmed by a clinician after reviewing the original prescription; fuzzy scores do not establish identity or safety.',
     } });
   } catch (error) { next(error); }
 });

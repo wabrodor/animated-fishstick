@@ -1,3 +1,4 @@
+import { medicationPipelineDebug} from './medicine/diagnostics.js';
 import { env } from './config.js';
 
 export type MedicalOcrLine = {
@@ -17,6 +18,7 @@ export type MedicalOcrResult = {
 
 /** Calls the private plain PaddleOCR service; OCR text is returned only to the worker. */
 export async function runMedicalDocumentOcr(buffer: Buffer, mimeType: string): Promise<MedicalOcrResult> {
+  medicationPipelineDebug('ocr.started', { fileBytes: buffer.length, mimeType });
   if (!env.PRESCRIPTION_OCR_ENABLED || !env.PRESCRIPTION_OCR_BASE_URL) {
     console.info('[Lab OCR] OCR is disabled or not configured.');
     return { status: 'UNAVAILABLE', reason: 'PaddleOCR service is not enabled or configured.' };
@@ -86,6 +88,7 @@ export async function runMedicalDocumentOcr(buffer: Buffer, mimeType: string): P
     }
     const rawText = lines.map((line) => line.text).join('\n');
     console.info('[Lab OCR] Step 3: OCR text is ready.', { lineCount: lines.length, textCharacters: rawText.length });
+    medicationPipelineDebug('ocr.completed', { lineCount: lines.length, textCharacters: rawText.length });
     return { status: 'COMPLETED', rawText, lines, ...(!rawText ? { warningCode: 'NO_TEXT_DETECTED' as const } : {}) };
   } catch (error) {
     const reason = error instanceof Error && error.name === 'AbortError'

@@ -7,6 +7,7 @@ export type PatientCommunicationPreferences = {
 
 export type Patient = {
   _id: string;
+  organizationId?: string;
   medicalRecordNumber?: string;
   name: { first: string; last?: string };
   dateOfBirth?: string;
@@ -337,6 +338,19 @@ export type Me = {
   email: string;
   roles: Role[];
   organizationId: string;
+  organization?: {
+    id: string;
+    name: string;
+    type?: string;
+    status?: string;
+    phone?: string | null;
+    addressLine1?: string | null;
+    addressLine2?: string | null;
+    city?: string | null;
+    district?: string | null;
+    state?: string | null;
+    postalCode?: string | null;
+  } | null;
   organizationName?: string | null;
   clinicAdminUser?: { id: string; name: string; username: string } | null;
   mustChangePassword?: boolean;
@@ -476,6 +490,19 @@ export type Medication = {
   status: 'ACTIVE' | 'DISCONTINUED';
   startedAt?: string;
   discontinuedAt?: string;
+  catalogueMatch?: {
+    status?: "NOT_MATCHED" | "PENDING_CONFIRMATION" | "CONFIRMED" | "REJECTED";
+    confirmationSource?: "SYSTEM_AUTO_MATCH" | "CLINICIAN";
+    medicineCatalogueId?: string;
+    sourceId?: string;
+    brandName?: string;
+    dosageForm?: string;
+    releaseType?: string;
+    confirmedAt?: string;
+    confirmationNote?: string;
+    identityWarnings?: string[];
+    ingredients?: Array<{ ingredientName: string; normalizedIngredient: string; strengthText?: string; strengthValue?: number; strengthUnit?: string }>
+  };
 };
 
 export type MedicationHistoryRecord = {
@@ -483,7 +510,7 @@ export type MedicationHistoryRecord = {
   medicationRecordId: string;
   prescriptionDocumentId: string;
   version: number;
-  action: 'CREATED' | 'UPDATED' | 'DISCONTINUED';
+  action: 'CREATED' | 'UPDATED' | 'DISCONTINUED' | 'CATALOGUE_MATCH_CONFIRMED' | 'CATALOGUE_MATCH_AUTO_CONFIRMED' | 'CATALOGUE_MATCH_REJECTED';
   snapshot: Medication;
   reason?: string;
   changedByUserId: string;
@@ -511,7 +538,7 @@ export type MedicationDraft = {
   _id: string;
   status?: string;
   clinicalReviewRequired?: boolean;
-  medications?: Array<{ name: string; strength?: string; dose?: string; route?: string; frequency?: string; duration?: string; instructions?: string }>;
+  medications?: Array<{ _id?: string; name: string; strength?: string; dose?: string; route?: string; frequency?: string; duration?: string; instructions?: string; sourceText?: string; catalogueIdentity?: { status: 'PENDING_CONFIRMATION' | 'CONFIRMED' | 'RESEARCH_REQUESTED'; medicineCatalogueId?: string; brandName?: string; researchRequestId?: string } }>;
   createdAt?: string;
 };
 
@@ -522,7 +549,8 @@ export type ClinicalReviewCase = {
   prescriptionDocumentId: string;
   medicationDraftId: string;
   clinicClinicianId: string;
-  status: 'CLINICIAN_REVIEW' | 'APEXCARE_REVIEW' | string;
+  status: 'CLINICIAN_REVIEW' | 'APEXCARE_REVIEW' | 'APPROVED' | 'REJECTED' | string;
+  reviewStage?: 'PRESCRIPTION_VERIFICATION' | 'MEDICINE_IDENTITY_REVIEW';
   reason?: string;
   reasonCode?: string;
   clinicReviewDueAt?: string;
@@ -533,7 +561,7 @@ export type ClinicalReviewDetail = {
   reviewCase: ClinicalReviewCase;
   draft?: MedicationDraft | null;
   document?: PrescriptionDocument | null;
-  events: Array<{ _id: string; eventType: string; actorType: string; reason?: string; createdAt?: string }>;
+  events: Array<{ _id: string; eventType: string; actorType: string; reason?: string; createdAt?: string; medicationEdits?: Array<{ index: number; before?: Record<string, unknown>; after?: Record<string, unknown> }> }>;
 };
 
 export type CoordinatorEscalation = {
@@ -859,7 +887,7 @@ export type ApexCareMedicationReviewDetail = {
   reviewCase: ApexCareMedicationReviewCase;
   draft?: { _id: string; status: string; medications?: Array<{ name: string; strength?: string; dose?: string; route?: string; frequency?: string; duration?: string; instructions?: string; confidence?: number; sourceText?: string }> } | null;
   document?: { _id: string; fileName?: string; mimeType?: string; status?: string; analysisStatus?: string; clinicalReviewReason?: string; createdAt?: string } | null;
-  events: Array<{ _id: string; eventType: string; actorType: string; reason?: string; createdAt?: string }>;
+  events: Array<{ _id: string; eventType: string; actorType: string; reason?: string; createdAt?: string; medicationEdits?: Array<{ index: number; before?: Record<string, unknown>; after?: Record<string, unknown> }> }>;
 };
 
 export type DietitianServiceCase = {
@@ -915,6 +943,13 @@ export type ApexCareClinicOverviewItem = {
   _id: string;
   name: string;
   status: 'ACTIVE' | 'SUSPENDED' | string;
+  addressLine1?: string | null;
+  addressLine2?: string | null;
+  city?: string | null;
+  district?: string | null;
+  state?: string | null;
+  postalCode?: string | null;
+  phone?: string | null;
   activeEnrollments: number;
   pendingReferrals: number;
   contactPending: number;

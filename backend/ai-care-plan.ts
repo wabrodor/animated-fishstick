@@ -652,11 +652,41 @@ export async function createHypertensionOpdAmendmentDraft(input: {
     CarePlanExecution.findOne({ organizationId: input.organizationId, patientId: input.patientId, carePlanId: activePlan._id }).select('protocolVersion').lean(),
   ]);
   const protocol = await resolveCareProtocol('HYPERTENSION', priorExecution?.protocolVersion ?? undefined);
+  const generalHistory = await ApexCareGeneralHistory.findOne({
+    patientId: input.patientId,
+    clinicOrganizationId: input.organizationId,
+    status: 'RECORDED',
+  }).sort({ recordedAt: -1, updatedAt: -1 }).lean();
   const recentBloodPressures = vitals.flatMap((vital) => vital.bloodPressure ? [{ systolic: vital.bloodPressure.systolic, diastolic: vital.bloodPressure.diastolic, recordedAt: vital.recordedAt.toISOString() }] : []);
   const ageYears = patient?.ageAtRegistration ?? (patient?.dateOfBirth ? Math.max(0, Math.floor((Date.now() - patient.dateOfBirth.getTime()) / (365.25 * 24 * 60 * 60 * 1000))) : null);
   const amendmentSnapshot: PatientSnapshot = {
     protocol: { key: protocol.protocolKey, version: protocol.version, jurisdiction: protocol.jurisdiction, ...(protocol.sourceDocument ? { sourceDocument: protocol.sourceDocument } : {}), clinicalGuidance: protocol.clinicalGuidance ?? '', milestones: protocol.milestones.map(({ key, offsetDays, label }) => ({ key, offsetDays, label })) },
-    coordinatorHistory: null,
+    coordinatorHistory: generalHistory ? summarizeGeneralHistory(generalHistory.answers) : null,
+    reportedMedicationHistory: generalHistory?.medicationEntries?.length
+      ? JSON.stringify({
+          source: 'CLINICIAN_RECORDED_COORDINATOR_INTAKE',
+          completeness: generalHistory.medicationHistoryCompleteness ?? 'NOT_ASSESSED',
+          entries: generalHistory.medicationEntries.map((entry) => ({
+            name: entry.name,
+            strength: entry.strength ?? null,
+            dose: entry.dose ?? null,
+            route: entry.route ?? null,
+            frequency: entry.frequency ?? null,
+            duration: entry.duration ?? null,
+            status: entry.status,
+            source: entry.source,
+            verificationStatus: entry.verificationStatus,
+            notes: entry.notes ?? null,
+          })),
+        })
+      : null,
+    reportedAllergyHistory: generalHistory
+      ? JSON.stringify({
+          status: generalHistory.allergyStatus ?? 'NOT_ASSESSED',
+          entries: generalHistory.allergyEntries ?? [],
+          source: 'CLINICIAN_RECORDED_COORDINATOR_INTAKE',
+        })
+      : null,
     patientReviewContext: {
       clinicianAssessment: input.assessment.slice(0, 5000),
       confirmedAdjustment: changeSummary,

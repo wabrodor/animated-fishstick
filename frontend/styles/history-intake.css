@@ -169,3 +169,23 @@
   .apex-referral-form-actions { align-items:stretch; flex-direction:column; }
   .apex-referral-form-actions button { width:100%; }
 }
+
+/* Explicit two-stage ApexCare coordinator history intake. */
+.apex-history-stage-summary-grid{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(220px,.75fr);gap:12px;align-items:stretch;margin-top:14px}
+.apex-history-stage-summary-grid .apex-history-progress{margin:0;min-width:0}
+.apex-history-stage-summary-item{display:grid;align-content:center;gap:4px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:rgba(8,126,128,.045)}
+.apex-history-stage-summary-item>span{color:var(--muted);font-size:10px;font-weight:700}
+.apex-history-stage-summary-item>b{color:var(--text);font-size:14px;font-variant-numeric:tabular-nums}
+.apex-history-stage-summary-item>small{color:var(--muted);font-size:10px}
+.apex-history-stage-nav{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:4px 0 14px}
+.apex-history-stage-nav>button{display:grid;justify-items:start;gap:5px;min-width:0;padding:13px 15px;border:1px solid var(--line);border-radius:12px;background:var(--surface,white);color:var(--text);text-align:left;cursor:pointer;transition:border-color .15s ease,background .15s ease,box-shadow .15s ease}
+.apex-history-stage-nav>button:hover{border-color:rgba(8,126,128,.4)}
+.apex-history-stage-nav>button.active{border-color:#087e80;background:rgba(8,126,128,.055);box-shadow:0 0 0 2px rgba(8,126,128,.08)}
+.apex-history-stage-nav>button.complete{border-color:rgba(22,116,78,.28)}
+.apex-history-stage-kicker{color:#087e80;font-size:9px;font-weight:800;letter-spacing:.09em}
+.apex-history-stage-nav strong{font-size:13px;line-height:1.35}
+.apex-history-stage-nav small{color:var(--muted);font-size:10px;line-height:1.45}
+.apex-history-stage-meta{margin-top:3px;color:var(--muted);font-size:10px;font-weight:700}
+.apex-history-stage-navigation{display:flex;justify-content:flex-end;margin-top:15px}
+.apex-history-stage-navigation button{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:40px}
+@media(max-width:680px){.apex-history-stage-summary-grid{grid-template-columns:1fr}.apex-history-stage-nav{grid-template-columns:1fr}.apex-history-stage-nav>button{padding:12px}.apex-history-stage-navigation button{width:100%}}

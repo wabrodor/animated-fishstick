@@ -32,6 +32,22 @@ describe('medication safety evidence screening', () => {
     expect(result.incompleteChecks.some((item: any) => item.code === 'MEDICINE_CATALOGUE_MATCH_NOT_CONFIRMED')).toBe(true);
   });
 
+  it('excludes legacy system auto-matches until a clinician reconfirms identity', async () => {
+    const lookup = vi.spyOn(fda, 'getFdaLabelEvidence').mockResolvedValue({
+      status: 'EVIDENCE_FOUND', queriedIngredients: ['ingredient a'], records: [], limitations: [], retrievedAt: new Date().toISOString(),
+    });
+    const result = await runMedicationSafetyScreening({
+      medications: [{
+        medicationRecordId: 'legacy-med', name: 'Product A', strength: '5 mg', route: 'oral', frequency: 'daily',
+        catalogueMatch: { status: 'CONFIRMED', confirmationSource: 'SYSTEM_AUTO_MATCH', medicineCatalogueId: 'legacy-catalogue', ingredients: [{ ingredientName: 'Ingredient A', normalizedIngredient: 'ingredient a' }] },
+      }],
+      allergy: { state: 'NO_MEDICINE_REACTION_REPORTED', answers: [] }, conditions: [], labs: [], labAiConsentGranted: false,
+    });
+    expect(result.confirmedIngredientCount).toBe(0);
+    expect(result.excludedUnconfirmedMedicationCount).toBe(1);
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
   it('does not call no FDA label match a clean interaction result', async () => {
     vi.spyOn(fda, 'getFdaLabelEvidence').mockResolvedValue({
       status: 'NO_LABEL_MATCH',
@@ -49,6 +65,7 @@ describe('medication safety evidence screening', () => {
         frequency: 'daily',
         catalogueMatch: {
           status: 'CONFIRMED',
+          confirmationSource: 'CLINICIAN',
           medicineCatalogueId: 'catalogue-1',
           brandName: 'Product A',
           ingredients: [{ ingredientName: 'Ingredient A', normalizedIngredient: 'ingredient a' }],
@@ -144,6 +161,7 @@ describe('medication safety evidence screening', () => {
         frequency: 'daily',
         catalogueMatch: {
           status: 'CONFIRMED',
+          confirmationSource: 'CLINICIAN',
           medicineCatalogueId: 'catalogue-lab',
           brandName: 'Product A',
           ingredients: [{ ingredientName: 'Ingredient A', normalizedIngredient: 'ingredient a' }],

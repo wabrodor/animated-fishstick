@@ -4,6 +4,7 @@ import {
   LabInterpretation,
   LabResult,
   MedicationRecord,
+  MedicationReconciliation,
   Patient,
 } from '../models.js';
 
@@ -21,7 +22,7 @@ export async function buildMedicationSafetyReviewContext(input: {
   clinicOrganizationId: string;
   apexcareOrganizationId: string;
 }) {
-  const [patient, medications, history, verifiedLabs, interpretations] = await Promise.all([
+  const [patient, medications, history, verifiedLabs, interpretations, reconciliation] = await Promise.all([
     Patient.findOne({ _id: input.patientId, organizationId: input.clinicOrganizationId, status: 'ACTIVE' })
       .select('conditions labAiProcessingConsent')
       .lean(),
@@ -35,7 +36,8 @@ export async function buildMedicationSafetyReviewContext(input: {
       patientId: input.patientId,
       clinicOrganizationId: input.clinicOrganizationId,
       apexcareOrganizationId: input.apexcareOrganizationId,
-    }).sort({ updatedAt: -1 }).lean(),
+      status: 'RECORDED',
+    }).sort({ recordedAt: -1, updatedAt: -1 }).lean(),
     LabResult.find({
       patientId: input.patientId,
       organizationId: input.clinicOrganizationId,
@@ -47,9 +49,15 @@ export async function buildMedicationSafetyReviewContext(input: {
       status: 'READY',
       clinicianReviewStatus: { $in: ['APPROVED', 'MODIFIED'] },
     }).sort({ createdAt: -1 }).limit(30).lean(),
+    MedicationReconciliation.findOne({
+      patientId: input.patientId,
+      clinicOrganizationId: input.clinicOrganizationId,
+      apexcareOrganizationId: input.apexcareOrganizationId,
+      status: { $ne: 'OUTDATED' },
+    }).sort({ version: -1, createdAt: -1 }).lean(),
   ]);
 
-  const allergyAnswers = (history?.answers ?? []).filter((answer) =>
+  const legacyAllergyAnswers = (history?.answers ?? []).filter((answer) =>
     answer.section === 'ALLERGIES' &&
     ['medicine-allergy', 'other-allergy'].includes(answer.questionId),
   ).map((answer) => ({
@@ -59,16 +67,32 @@ export async function buildMedicationSafetyReviewContext(input: {
     details: answer.details ?? undefined,
   }));
 
+  const structuredAllergyEntries = (history?.allergyEntries ?? []).map((entry) => ({
+    substance: entry.substance,
+    reactionType: entry.reactionType,
+    reaction: entry.reaction ?? null,
+    severity: entry.severity ?? 'UNKNOWN',
+    source: entry.source,
+    verificationStatus: entry.verificationStatus,
+  }));
+  const allergyAnswers = legacyAllergyAnswers;
+  const structuredAllergyStatus = history?.allergyStatus;
   const medicineAllergy = allergyAnswers.find((answer) => answer.questionId === 'medicine-allergy');
-  const allergyState = !history || !medicineAllergy
-    ? 'NOT_ASSESSED'
-    : medicineAllergy.answer === 'YES'
+  const allergyState = structuredAllergyStatus
+    ? structuredAllergyStatus === 'KNOWN_ALLERGY'
       ? 'REACTION_REPORTED_REQUIRES_CLINICIAN_REVIEW'
-      : medicineAllergy.answer === 'NO'
+      : structuredAllergyStatus === 'NO_KNOWN_ALLERGIES_REPORTED'
         ? 'NO_MEDICINE_REACTION_REPORTED'
-        : medicineAllergy.answer === 'UNKNOWN'
-          ? 'UNKNOWN'
-          : 'DECLINED';
+        : structuredAllergyStatus
+    : !history || !medicineAllergy
+      ? 'NOT_ASSESSED'
+      : medicineAllergy.answer === 'YES'
+        ? 'REACTION_REPORTED_REQUIRES_CLINICIAN_REVIEW'
+        : medicineAllergy.answer === 'NO'
+          ? 'NO_MEDICINE_REACTION_REPORTED'
+          : medicineAllergy.answer === 'UNKNOWN'
+            ? 'UNKNOWN'
+            : 'DECLINED';
 
   const duplicateGroups = new Map<string, typeof medications>();
   for (const medication of medications) {
@@ -100,7 +124,7 @@ export async function buildMedicationSafetyReviewContext(input: {
   if (potentialDuplicates.length) {
     reviewFlags.push({ code: 'POTENTIAL_DUPLICATE_MEDICATION_RECORDS', severity: 'REVIEW', message: 'Potential duplicate medication records were found by exact normalized name and strength. Confirm whether these represent duplicate records or separate prescriptions.' });
   }
-  const unconfirmedCatalogueMatches = medications.filter((medication) => medication.catalogueMatch?.status !== 'CONFIRMED');
+  const unconfirmedCatalogueMatches = medications.filter((medication) => medication.catalogueMatch?.status !== 'CONFIRMED' || medication.catalogueMatch?.confirmationSource !== 'CLINICIAN');
   if (unconfirmedCatalogueMatches.length) {
     reviewFlags.push({ code: 'MEDICINE_CATALOGUE_MATCH_REQUIRES_CONFIRMATION', severity: 'REVIEW', message: `${unconfirmedCatalogueMatches.length} active medication record(s) require clinician confirmation of their catalogue identity before ingredient-level safety screening.` });
   }
@@ -126,6 +150,7 @@ export async function buildMedicationSafetyReviewContext(input: {
       source: 'CLINICIAN_VERIFIED_PRESCRIPTION_RECORD',
       catalogueMatch: {
         status: medication.catalogueMatch?.status ?? 'NOT_MATCHED',
+        confirmationSource: medication.catalogueMatch?.confirmationSource ?? null,
         ...(medication.catalogueMatch?.medicineCatalogueId ? { medicineCatalogueId: String(medication.catalogueMatch.medicineCatalogueId) } : {}),
         ...(medication.catalogueMatch?.brandName ? { brandName: medication.catalogueMatch.brandName } : {}),
         ingredients: (medication.catalogueMatch?.ingredients ?? []).map((ingredient) => ({
@@ -140,9 +165,33 @@ export async function buildMedicationSafetyReviewContext(input: {
     allergy: {
       state: allergyState,
       source: history ? 'APEXCARE_GENERAL_HISTORY' : 'NO_HISTORY_RECORD',
+      structuredStatus: structuredAllergyStatus ?? 'NOT_ASSESSED',
+      entries: structuredAllergyEntries,
       answers: allergyAnswers,
+      interpretationBoundary: structuredAllergyStatus === 'NO_KNOWN_ALLERGIES_REPORTED'
+        ? 'No known allergies were reported during intake; this is not proof that no allergy exists.'
+        : 'Reported allergy and side-effect entries require clinician interpretation. Missing information is not a negative allergy history.',
     },
     potentialDuplicates,
+    reconciliation: reconciliation ? {
+      reconciliationId: String(reconciliation._id),
+      version: reconciliation.version,
+      status: reconciliation.status,
+      sourceFingerprint: reconciliation.sourceFingerprint,
+      summary: reconciliation.summary,
+      discrepancies: (reconciliation.discrepancies ?? []).map((item: any, index: number) => ({
+        findingId: `${String(reconciliation._id)}:${index}`,
+        type: item.type,
+        severity: item.severity,
+        status: item.status,
+        message: item.message,
+        clinicianDecision: item.clinicianDecision ?? null,
+        clinicianNote: item.clinicianNote ?? null,
+        decidedAt: item.decidedAt ?? null,
+      })),
+      generatedAt: reconciliation.generatedAt,
+      updatedAt: reconciliation.updatedAt,
+    } : null,
     labs: verifiedLabs.map((lab) => ({
       labResultId: String(lab._id),
       testName: lab.testName,
