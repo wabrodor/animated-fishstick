@@ -330,7 +330,23 @@ protectedRouter.get('/apexcare/clinical-review-queue', requireOrganizationType('
     const auth = authContext(req);
     const cases = await ClinicalReviewCase.find({ apexcareOrganizationId: auth.organizationId, status: 'APEXCARE_REVIEW', reasonCode: { $ne: 'OCR_REUPLOAD_VERIFICATION' } })
       .sort({ clinicReviewDueAt: 1, createdAt: 1 }).limit(200).lean();
-    res.json({ data: cases });
+    const [patients, clinics] = cases.length ? await Promise.all([
+      Patient.find({ $or: cases.map((item) => ({ _id: item.patientId, organizationId: item.clinicOrganizationId })), status: 'ACTIVE' })
+        .select('_id organizationId name medicalRecordNumber').lean(),
+      Organization.find({ _id: { $in: cases.map((item) => item.clinicOrganizationId) }, type: 'CLINIC' })
+        .select('_id name').lean(),
+    ]) : [[], []];
+    const patientByKey = new Map(patients.map((item) => [`${String(item.organizationId)}:${String(item._id)}`, item]));
+    const clinicById = new Map(clinics.map((item) => [String(item._id), item]));
+    res.json({ data: cases.map((item) => ({
+      ...item,
+      patient: patientByKey.get(`${String(item.clinicOrganizationId)}:${String(item.patientId)}`)
+        ? { _id: String(item.patientId), name: patientByKey.get(`${String(item.clinicOrganizationId)}:${String(item.patientId)}`)!.name, medicalRecordNumber: patientByKey.get(`${String(item.clinicOrganizationId)}:${String(item.patientId)}`)!.medicalRecordNumber }
+        : null,
+      clinic: clinicById.get(String(item.clinicOrganizationId))
+        ? { _id: String(item.clinicOrganizationId), name: clinicById.get(String(item.clinicOrganizationId))!.name }
+        : null,
+    })) });
   } catch (error) { next(error); }
 });
 

@@ -121,9 +121,12 @@ export default function LoginExperience({
         router.replace("/account/password");
         return;
       }
-      router.replace(copy.successPath);
+      const successPath = experience === "apex" && result.user.roles.includes("APEXCARE_COORDINATOR")
+        ? "/apex/clinics"
+        : copy.successPath;
+      router.replace(successPath);
     },
-    [copy.allowedRoles, copy.successPath, router],
+    [copy.allowedRoles, copy.successPath, experience, router],
   );
 
   useEffect(() => {

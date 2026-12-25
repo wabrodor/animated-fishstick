@@ -854,6 +854,8 @@ export type ApexCareActiveNutritionPlanPage = {
 export type ApexCareFallbackDraft = {
   _id: string;
   patientId: string;
+  patient?: Pick<Patient, '_id' | 'name' | 'medicalRecordNumber'> | null;
+  clinic?: { _id: string; name: string } | null;
   condition: string;
   status: 'CLINICIAN_REVIEW' | 'GENERATED' | 'APPROVED' | 'REJECTED' | 'EXPIRED';
   draftType?: 'INITIAL' | 'AMENDMENT';
@@ -873,6 +875,8 @@ export type ApexCareFallbackDraft = {
 export type ApexCareMedicationReviewCase = {
   _id: string;
   patientId: string;
+  patient?: Pick<Patient, '_id' | 'name' | 'medicalRecordNumber'> | null;
+  clinic?: { _id: string; name: string } | null;
   prescriptionDocumentId: string;
   medicationDraftId: string;
   status: string;

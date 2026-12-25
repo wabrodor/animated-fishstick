@@ -10,13 +10,13 @@ import type { Me, Role } from '@/types/api';
 
 const links: Array<readonly [string, string, React.ComponentType<{ size?: number }>, Role[]]> = [
   ['/apex/clinics', 'Clinics', Building2, ['APEXCARE_COORDINATOR']],
+  ['/apex', 'Overview', HeartPulse, ['APEXCARE_COORDINATOR', 'APEXCARE_DIETITIAN', 'APEXCARE_SPECIALIST']],
   ['/apex/tasks', 'All tasks', ListTodo, ['APEXCARE_COORDINATOR']],
   ['/apex/queue', 'Enrollment & requests', ClipboardList, ['APEXCARE_COORDINATOR']],
   ['/apex/patients', 'Patients', Users, ['APEXCARE_COORDINATOR']],
   ['/apex/nutrition-reviews', 'Nutrition reviews', CalendarClock, ['APEXCARE_COORDINATOR']],
   ['/apex/medicine-research', 'Medicine research', Search, ['APEXCARE_COORDINATOR', 'APEXCARE_SPECIALIST']],
   ['/apex/services', 'Services', Users, ['APEXCARE_COORDINATOR']],
-  ['/apex', 'Overview', HeartPulse, ['APEXCARE_COORDINATOR', 'APEXCARE_DIETITIAN', 'APEXCARE_SPECIALIST']],
   ['/apex/services', 'Service cases', Users, ['APEXCARE_DIETITIAN', 'APEXCARE_SPECIALIST']],
   ['/apex/dietitian', 'Dietitian', Utensils, ['APEXCARE_DIETITIAN']],
 ];
@@ -42,11 +42,14 @@ export function ApexShell({ children, title, subtitle }: { children: React.React
     <aside className="sidebar glass">
       <div className="brand"><div className="mark"><Activity size={20} /></div><div><b>ApexCare</b><small>Care operations</small></div></div>
       <div className="workspace-role glass-subtle"><div className="workspace-icon"><ShieldCheck size={15} /></div><div><b>{role}</b><small>{user?.roles?.includes('APEXCARE_COORDINATOR') ? 'Multi-clinic operations' : 'Patient handoff workspace'}</small></div></div>
-      <nav>{visible.map(([href, label, Icon]) => <Link className={pathname === href || pathname.startsWith(`${href}/`) ? 'nav active' : 'nav'} href={href} key={`${href}-${label}`}><Icon size={17} />{label}</Link>)}</nav>
+      <nav>{visible.map(([href, label, Icon]) => {
+        const active = href === '/apex' ? pathname === '/apex' : pathname === href || pathname.startsWith(`${href}/`);
+        return <Link className={active ? 'nav active' : 'nav'} href={href} key={`${href}-${label}`}><Icon size={17} />{label}</Link>;
+      })}</nav>
       <div className="sidebar-profile"><b>{role}</b><small>{user?.roles?.includes('APEXCARE_COORDINATOR') ? 'Central operations · all clinics' : 'ApexCare team'}</small></div>
       <button className="nav logout" onClick={logout}><LogOut size={17} />Sign out</button>
     </aside>
-    <nav className="mobile glass">{visible.map(([href, label, Icon]) => <Link href={href} key={`${href}-${label}`} className={pathname === href ? 'active' : ''} aria-label={label} title={label}><Icon size={19} /></Link>)}</nav>
+    <nav className="mobile glass">{visible.map(([href, label, Icon]) => { const active = href === '/apex' ? pathname === '/apex' : pathname === href || pathname.startsWith(`${href}/`); return <Link href={href} key={`${href}-${label}`} className={active ? 'active' : ''} aria-label={label} title={label}><Icon size={19} /></Link>; })}</nav>
     <main className="main"><header className="top"><div><div className="eyebrow">ApexCare Team</div><h1>{title}</h1>{subtitle && <p>{subtitle}</p>}</div></header>{children}</main>
   </>;
 }

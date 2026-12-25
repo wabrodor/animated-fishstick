@@ -138,9 +138,28 @@ protectedRouter.get('/apexcare/care-plan-review-queue', requireOrganizationType(
     const auth = authContext(req);
     const drafts = await CarePlanDraft.find({ status: { $in: ['GENERATED', 'CLINICIAN_REVIEW'] }, fallbackEligibleAt: { $lte: new Date() } }).sort({ fallbackEligibleAt: 1 }).limit(500).lean();
     const patientIds = drafts.map((draft) => draft.patientId);
-    const enrollments = await ApexCareEnrollment.find({ patientId: { $in: patientIds }, apexcareOrganizationId: auth.organizationId, status: 'ACTIVE' }).select('patientId').lean();
-    const enrolledPatientIds = new Set(enrollments.map((item) => String(item.patientId)));
-    res.json({ data: drafts.filter((draft) => enrolledPatientIds.has(String(draft.patientId))).slice(0, 200) });
+    const enrollments = await ApexCareEnrollment.find({ patientId: { $in: patientIds }, apexcareOrganizationId: auth.organizationId, status: 'ACTIVE' })
+      .select('patientId clinicOrganizationId').lean();
+    const enrollmentByPatientId = new Map(enrollments.map((item) => [String(item.patientId), item]));
+    const [patients, clinics] = enrollments.length ? await Promise.all([
+      Patient.find({ $or: enrollments.map((item) => ({ _id: item.patientId, organizationId: item.clinicOrganizationId })), status: 'ACTIVE' })
+        .select('_id organizationId name medicalRecordNumber').lean(),
+      Organization.find({ _id: { $in: enrollments.map((item) => item.clinicOrganizationId) }, type: 'CLINIC' })
+        .select('_id name').lean(),
+    ]) : [[], []];
+    const patientByKey = new Map(patients.map((item) => [`${String(item.organizationId)}:${String(item._id)}`, item]));
+    const clinicById = new Map(clinics.map((item) => [String(item._id), item]));
+    const eligibleDrafts = drafts.filter((draft) => enrollmentByPatientId.has(String(draft.patientId))).slice(0, 200);
+    res.json({ data: eligibleDrafts.map((draft) => {
+      const enrollment = enrollmentByPatientId.get(String(draft.patientId));
+      const patient = enrollment ? patientByKey.get(`${String(enrollment.clinicOrganizationId)}:${String(draft.patientId)}`) : null;
+      const clinic = enrollment ? clinicById.get(String(enrollment.clinicOrganizationId)) : null;
+      return {
+        ...draft,
+        patient: patient ? { _id: String(patient._id), name: patient.name, medicalRecordNumber: patient.medicalRecordNumber } : null,
+        clinic: clinic ? { _id: String(clinic._id), name: clinic.name } : null,
+      };
+    }) });
   } catch (error) { next(error); }
 });
 
