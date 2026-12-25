@@ -10,8 +10,6 @@ import type {
   ServiceCase,
   VitalRecord,
   VisitAssist,
-  VisitReview,
-  VisitReviewAnswer,
   CreatePatientInput,
   NewDiagnosisQueueItem,
   ClinicalSignal,
@@ -28,8 +26,7 @@ import type {
   SaveApexCareGeneralHistoryInput,
   ApexCareDietitianOverview,
   ApexCareActiveNutritionPlanPage,
-  ApexCareReferralFollowUp
-  
+  ApexCareReferralFollowUp,
 } from "@/types/api";
 import {
   getAccessToken,
@@ -43,92 +40,6 @@ export const API = (
 export const SOCKET_URL = (
   process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000/api/v1"
 ).replace(/\/api\/v1\/?$/, "");
-const MOCK = process.env.NEXT_PUBLIC_USE_MOCK_DATA === "true";
-
-const mockPatient: Patient = {
-  _id: "demo-patient",
-  medicalRecordNumber: "APX-00128",
-  name: { first: "Arun", last: "Kumar" },
-  phone: "+91 98765 43210",
-  enrollmentStatus: "ACTIVE_CARE",
-  status: "ACTIVE",
-  assignedClinicianId: "demo-clinician",
-  conditions: [
-    {
-      code: "HYPERTENSION",
-      status: "CONFIRMED",
-      diagnosedAt: "2026-08-10T10:00:00Z",
-    },
-  ],
-};
-
-const mockVitals: VitalRecord[] = [
-  {
-    _id: "v1",
-    recordedAt: "2026-08-18T08:30:00Z",
-    source: "OPD",
-    bloodPressure: { systolic: 132, diastolic: 84, pulse: 76 },
-    weightKg: 74.2,
-  },
-  {
-    _id: "v2",
-    recordedAt: "2026-08-11T09:15:00Z",
-    source: "OPD",
-    bloodPressure: { systolic: 138, diastolic: 88, pulse: 80 },
-    weightKg: 74.8,
-  },
-  {
-    _id: "v3",
-    recordedAt: "2026-08-04T08:50:00Z",
-    source: "HOME",
-    bloodPressure: { systolic: 142, diastolic: 91, pulse: 82 },
-    weightKg: 75.1,
-  },
-];
-
-const mockCases: ServiceCase[] = [
-  {
-    _id: "sc1",
-    patientId: mockPatient._id,
-    requestedByUserId: "demo",
-    service: "DIETITIAN",
-    status: "REQUESTED",
-    reason: "Dietary counselling for blood pressure control.",
-  },
-  {
-    _id: "sc2",
-    patientId: mockPatient._id,
-    requestedByUserId: "demo",
-    service: "ENDOCRINOLOGY",
-    status: "SCHEDULED",
-    reason: "Specialist review requested.",
-  },
-];
-
-const mockPlan: CarePlan = {
-  _id: "cp1",
-  condition: "HYPERTENSION",
-  status: "ACTIVE",
-  startDate: "2026-08-12T18:04:13Z",
-  endDate: "2026-11-10T18:04:13Z",
-  goals: [
-    {
-      title: "Monitor blood pressure",
-      target: "Record BP according to the clinician-approved schedule",
-    },
-    {
-      title: "Complete scheduled follow-up",
-      target: "Attend planned OPD review",
-    },
-  ],
-  version: 1,
-};
-
-async function wait<T>(value: T, delay = 150) {
-  await new Promise((resolve) => setTimeout(resolve, delay));
-  return value;
-}
-
 
 function isPublicAuthPath(path: string) {
   return (
@@ -240,7 +151,7 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export async function login(email: string, password: string) {
- 
+
   const result = await request<{ accessToken: string; user: Me }>(
     "/auth/login",
     { method: "POST", body: JSON.stringify({ email, password }) },
@@ -373,15 +284,7 @@ export async function me() {
       }
     } catch { /* Fall through to normal session endpoint so callers receive the auth error. */ }
   }
-  if (MOCK)
-    return wait<Me>({
-      id: "demo-clinician",
-      name: "Dr. Maya Nair",
-      email: "maya@clinic.test",
-      roles: ["CLINICIAN"],
-      organizationId: "demo-org",
-      mustChangePassword: false,
-    });
+
   return request<Me>("/me");
 }
 
@@ -390,19 +293,6 @@ export async function patientMe() {
     patient: import("@/types/api").Patient;
     account: { id: string; name: string; email: string; loginId?: string };
   }>("/patient/me");
-}
-
-export async function updatePatientCommunicationPreferences(
-  input: Pick<import("@/types/api").PatientCommunicationPreferences, 'phoneCalls' | 'whatsappMessages' | 'appNotifications'>,
-) {
-  return request<{
-    patientId: string;
-    communicationPreferences: import("@/types/api").PatientCommunicationPreferences;
-    whatsappConsentStatus: 'GRANTED' | 'OPTED_OUT';
-  }>("/patient/communication-preferences", {
-    method: "PATCH",
-    body: JSON.stringify(input),
-  });
 }
 
 export async function patientCare() {
@@ -777,29 +667,6 @@ export async function fetchApexCareMedicationDocumentImage(enrollmentId: string,
   return response.blob();
 }
 
-export async function uploadPatientMedicationDocument(input: {
-  documentType: 'CURRENT_PRESCRIPTION' | 'PREVIOUS_PRESCRIPTION' | 'MEDICINE_PACKAGING';
-  file: File;
-  patientNote?: string;
-}) {
-  const imageBase64 = await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(new Error('Unable to read the selected image.'));
-    reader.readAsDataURL(input.file);
-  });
-  return request<import('@/types/api').PatientMedicationDocument>('/patient/medication-documents', {
-    method: 'POST',
-    body: JSON.stringify({
-      documentType: input.documentType,
-      fileName: input.file.name || 'medication-document.jpg',
-      mimeType: input.file.type,
-      imageBase64,
-      patientNote: input.patientNote,
-    }),
-  });
-}
-
 /** Read the latest recorded coordinator-collected history in Patient 360. */
 export async function patientApexGeneralHistory(patientId: string) {
   return request<ApexCareGeneralHistoryPatientSnapshot | null>(
@@ -822,7 +689,7 @@ export async function updateApexServiceCase(
 }
 
 export async function patients() {
-  if (MOCK) return wait([mockPatient]);
+
   return request<Patient[]>("/patients");
 }
 
@@ -839,68 +706,7 @@ export async function newDiagnosisQueue() {
 }
 
 export async function visitAssist(patientId: string) {
-  if (MOCK) {
-    return wait<VisitAssist>({
-      patientId,
-      generatedAt: new Date().toISOString(),
 
-      missingInformation: [
-        {
-          key: "MEDICATION_ADHERENCE",
-          label: "Medication-taking pattern since the last visit",
-          importance: "HIGH",
-        },
-        {
-          key: "HOME_BP",
-          label: "Home blood-pressure monitoring frequency",
-          importance: "HIGH",
-        },
-        {
-          key: "SYMPTOMS",
-          label: "Current symptoms or new concerns",
-          importance: "HIGH",
-        },
-      ],
-
-      questions: [
-        {
-          id: "medication-adherence",
-          topic: "MEDICATION_ADHERENCE",
-          question:
-            "Have you missed any prescribed medicines since your last visit?",
-          answerType: "CHOICE",
-          choices: ["No", "1–2 doses", "Several doses", "Not sure"],
-          reason:
-            "Medication-taking information is not present in the available visit context.",
-        },
-        {
-          id: "home-bp-frequency",
-          topic: "HOME_BP",
-          question:
-            "How often have you checked your blood pressure at home since the last visit?",
-          answerType: "CHOICE",
-          choices: [
-            "Daily",
-            "2–3 times a week",
-            "Occasionally",
-            "Not checking",
-          ],
-          reason:
-            "Home-monitoring frequency is not reliably captured in the current record.",
-        },
-        {
-          id: "current-symptoms",
-          topic: "SYMPTOMS",
-          question:
-            "Have you had any new symptoms or concerns since your last visit?",
-          answerType: "YES_NO",
-          choices: ["Yes", "No"],
-          reason:
-            "Current symptom information is not available in the structured visit data.",
-        },
-      ],
-    });
-  }
 
   return request<VisitAssist>(
     `/patients/${encodeURIComponent(patientId)}/hypertension/visit-assist`,
@@ -912,23 +718,13 @@ export async function visitAssist(patientId: string) {
 }
 
 export async function patientById(id: string) {
-  if (MOCK) return wait(mockPatient);
+
   return request<Patient>(`/patients/${encodeURIComponent(id)}`);
 }
 
 export async function diagnoses(id: string) {
-  if (MOCK)
-    return wait<Diagnosis[]>([
-      {
-        _id: "d1",
-        condition: "HYPERTENSION",
-        status: "CONFIRMED",
-        diagnosedAt: "2026-08-10T10:00:00Z",
-        source: "CLINICIAN",
-      },
-    ]);
-  return request<Diagnosis[]>(`/patients/${encodeURIComponent(id)}/diagnoses`)};
 
+  return request<Diagnosis[]>(`/patients/${encodeURIComponent(id)}/diagnoses`)};
 
 export async function carePlanCommunications(id: string) {
   return request<Array<Record<string, unknown>>>(
@@ -937,25 +733,17 @@ export async function carePlanCommunications(id: string) {
 }
 
 export async function plans(id: string) {
-  if (MOCK) return wait([mockPlan]);
+
   return request<CarePlan[]>(`/patients/${encodeURIComponent(id)}/care-plans`);
 }
 
 export async function patientVitals(id: string) {
-  if (MOCK) return wait(mockVitals);
+
   return request<VitalRecord[]>(`/patients/${encodeURIComponent(id)}/vitals`);
 }
 
 export async function opd(id: string) {
-  if (MOCK)
-    return wait<OpdVisit[]>([
-      {
-        _id: "o1",
-        visitAt: "2026-08-18T09:00:00Z",
-        reason: "Hypertension follow-up",
-        notes: "BP improving; continue current plan.",
-      },
-    ]);
+
   return request<OpdVisit[]>(`/patients/${encodeURIComponent(id)}/opd-visits`);
 }
 
@@ -974,59 +762,11 @@ export async function opdEncounterQueue() {
   >("/opd/encounters");
 }
 
-export async function opdTriageStatus() {
-  if (MOCK)
-    return {
-      enabled: false,
-      configured: false,
-      protocolId: "APEX_HTN_OPD_ADULT",
-      protocolVersion: "1.1",
-    };
-  return request<{
-    enabled: boolean;
-    configured: boolean;
-    protocolId: string;
-    protocolVersion: string;
-  }>("/opd-triage/status");
-}
-
 export type OpdRoutingConfig = {
   backupClinicianId: string;
   redAcknowledgementTimeoutSeconds: number;
   orangeAcknowledgementTimeoutSeconds: number;
 };
-
-export async function opdTriageRouting() {
-  return request<OpdRoutingConfig>("/opd-triage/routing");
-}
-
-export async function updateOpdTriageRouting(input: OpdRoutingConfig) {
-  return request<{
-    configured: boolean;
-    protocolId: string;
-    protocolVersion: string;
-    approvalReferencePresent: boolean;
-  }>("/opd-triage/routing", { method: "PATCH", body: JSON.stringify(input) });
-}
-
-export async function acknowledgeOpdTriage(patientId: string, visitId: string) {
-  return request(
-    `/patients/${encodeURIComponent(patientId)}/opd-visits/${encodeURIComponent(visitId)}/triage/acknowledge`,
-    { method: "PATCH", body: JSON.stringify({}) },
-  );
-}
-
-export async function overrideOpdTriage(
-  patientId: string,
-  visitId: string,
-  triageLevel: string,
-  reason: string,
-) {
-  return request(
-    `/patients/${encodeURIComponent(patientId)}/opd-visits/${encodeURIComponent(visitId)}/triage/override`,
-    { method: "PATCH", body: JSON.stringify({ triageLevel, reason }) },
-  );
-}
 
 export async function createOpdVisit(
   patientId: string,
@@ -1091,7 +831,7 @@ export async function completeOpdVisit(
 }
 
 export async function patientCases(id: string) {
-  if (MOCK) return wait(mockCases);
+
   return request<ServiceCase[]>(
     `/patients/${encodeURIComponent(id)}/service-cases`,
   );
@@ -1114,41 +854,12 @@ export async function createPatientServiceCase(
 export async function coordinatorReviews(
   status: "OPEN" | "IN_PROGRESS" | "COMPLETED" = "OPEN",
 ) {
-  if (MOCK) {
-    return wait<CoordinatorReview[]>([]);
-  }
+
   return request<CoordinatorReview[]>(`/coordinator/reviews?status=${status}`);
 }
 
 export async function coordinatorLabOrders() {
-  if (MOCK)
-    return wait<
-      Array<{
-        _id: string;
-        patientId: string;
-        patientReviewId?: string;
-        opdVisitId?: string;
-        orderedAt: string;
-        tests: string[];
-        otherTest?: string;
-        status: string;
-        followupKind?: "LAB" | "PRESCRIPTION";
-        patient: {
-          _id: string;
-          name: string;
-          medicalRecordNumber?: string;
-          condition?: string;
-          phone?: string;
-          whatsapp?: string;
-        };
-        encounter?: {
-          _id: string;
-          visitAt: string;
-          reason?: string;
-          assessment?: string;
-        };
-      }>
-    >([]);
+
   return request<
     Array<{
       _id: string;
@@ -1183,35 +894,7 @@ export async function updateCoordinatorReviewContact(
   outcome: "CONTACTED" | "UNANSWERED",
   notes?: string,
 ) {
-  if (MOCK)
-    return wait<CoordinatorReview>({
-      _id: reviewId,
-      patientId: mockPatient._id,
-      carePlanId: mockPlan._id,
-      executionId: "demo-execution",
-      milestoneId: "demo-milestone",
-      reviewKey: `demo-${reviewId}`,
-      status: "IN_PROGRESS",
-      dueAt: new Date().toISOString(),
-      priority: "HIGH",
-      daysOverdue: 0,
-      contactStatus: outcome,
-      questions: [],
-      milestone: {
-        key: "DAY_30_MAJOR_CHECKPOINT",
-        day: 30,
-        dueAt: new Date().toISOString(),
-        status: "DUE",
-      },
-      patient: {
-        _id: mockPatient._id,
-        name: "Arun Kumar",
-        medicalRecordNumber: mockPatient.medicalRecordNumber,
-        enrollmentStatus: mockPatient.enrollmentStatus,
-        condition: "HYPERTENSION",
-        phone: mockPatient.phone,
-      },
-    });
+
   return request<CoordinatorReview>(
     `/coordinator/reviews/${encodeURIComponent(reviewId)}/contact`,
     { method: "PATCH", body: JSON.stringify({ outcome, notes }) },
@@ -1222,15 +905,7 @@ export async function recordCoordinatorReviewWhatsappReply(
   reviewId: string,
   appointmentStartsAt: string,
 ) {
-  if (MOCK) {
-    const current = await updateCoordinatorReviewContact(reviewId, "CONTACTED");
-    return wait<CoordinatorReview>({
-      ...current,
-      contactStatus: "MESSAGE_QUEUED",
-      whatsappReplyReceivedAt: new Date().toISOString(),
-      whatsappReplyAppointmentAt: appointmentStartsAt,
-    });
-  }
+
   return request<CoordinatorReview>(
     `/coordinator/reviews/${encodeURIComponent(reviewId)}/whatsapp-reply`,
     { method: "PATCH", body: JSON.stringify({ appointmentStartsAt }) },
@@ -1238,7 +913,7 @@ export async function recordCoordinatorReviewWhatsappReply(
 }
 
 export async function coordinatorReviewWhatsAppMessages(reviewId: string) {
-  if (MOCK) return wait({ messages: [], communication: null });
+
   return request<{ messages: Array<{ text?: string; receivedAt: string; matchStatus: string; isOptOut: boolean }>; communication: { status: string; templateName?: string; sentAt?: string; deliveredAt?: string; readAt?: string; failureReason?: string } | null }>(
     `/coordinator/reviews/${encodeURIComponent(reviewId)}/whatsapp-messages`,
   );
@@ -1259,12 +934,7 @@ export async function recordCoordinatorVitals(
     notes?: string;
   },
 ) {
-  if (MOCK)
-    return wait({
-      _id: `v-${Date.now()}`,
-      recordedAt: new Date().toISOString(),
-      ...input,
-    });
+
   return request<VitalRecord>(
     `/patients/${encodeURIComponent(patientId)}/vitals`,
     {
@@ -1283,13 +953,7 @@ export async function completeCoordinatorReview(
     vitalsRecordId?: string;
   },
 ) {
-  if (MOCK)
-    return wait({
-      _id: reviewId,
-      patientId,
-      completedAt: new Date().toISOString(),
-      ...input,
-    });
+
   return request<CoordinatorReview>(
     `/patients/${encodeURIComponent(patientId)}/care-plan-reviews/${encodeURIComponent(reviewId)}/complete`,
     {
@@ -1414,20 +1078,7 @@ export async function completeClinicianPatientReview(
 }
 
 export async function queue() {
-  if (MOCK)
-    return wait<CareQueue>({
-      counts: {
-        overdueVisits: 3,
-        incompleteLabs: 5,
-        missedCareTasks: 2,
-        pendingReviews: 2,
-      },
-      overdueVisits: [],
-      incompleteLabs: [],
-      missedCareTasks: [],
-      tasks: [],
-      reviews: [],
-    });
+
   return request<CareQueue>("/care-queue");
 }
 
@@ -1453,7 +1104,7 @@ export type CarePlanCallback = {
 };
 
 export async function carePlanCallbacks() {
-  if (MOCK) return wait<CarePlanCallback[]>([]);
+
   return request<CarePlanCallback[]>("/coordinator/care-plan-callbacks");
 }
 
@@ -1482,31 +1133,7 @@ export async function recordCarePlanCallback(
  * Backend: PATCH /coordinator/tasks/:taskId/claim
  */
 export async function claimCoordinatorFollowUpTask(taskId: string) {
-  if (MOCK)
-    return wait<CareQueueTask>({
-      _id: taskId,
-      patientId: mockPatient._id,
-      carePlanId: mockPlan._id,
-      type: "FOLLOW_UP",
-      title: "Patient follow-up",
-      dueAt: new Date().toISOString(),
-      status: "PENDING",
-      contactStatus: "NOT_CONTACTED",
-      priority: "MEDIUM",
-      requiresCoordinatorClaim: true,
-      assignedCoordinatorUserId: "demo-coordinator",
-      assignedCoordinatorName: "Demo Coordinator",
-      isClaimedByCurrentUser: true,
-      claimedAt: new Date().toISOString(),
-      patient: {
-        _id: mockPatient._id,
-        name: mockPatient.name,
-        medicalRecordNumber: mockPatient.medicalRecordNumber,
-        enrollmentStatus: mockPatient.enrollmentStatus,
-        condition: "HYPERTENSION",
-        phone: mockPatient.phone,
-      },
-    });
+
   return request<CareQueueTask>(
     `/coordinator/tasks/${encodeURIComponent(taskId)}/claim`,
     {
@@ -1532,38 +1159,7 @@ export async function recordCoordinatorFollowUpOutcome(
     notes?: string;
   },
 ) {
-  if (MOCK)
-    return wait<CareQueueTask>({
-      _id: taskId,
-      patientId: mockPatient._id,
-      carePlanId: mockPlan._id,
-      type: "FOLLOW_UP",
-      title: "Patient follow-up",
-      dueAt: new Date().toISOString(),
-      status: "PENDING",
-      contactStatus:
-        input.outcome === "REACHED" || input.outcome === "APPOINTMENT_SCHEDULED"
-          ? "CONTACTED"
-          : "UNANSWERED",
-      priority: "MEDIUM",
-      requiresCoordinatorClaim: true,
-      assignedCoordinatorUserId: "demo-coordinator",
-      assignedCoordinatorName: "Demo Coordinator",
-      isClaimedByCurrentUser: true,
-      claimedAt: new Date().toISOString(),
-      coordinatorOutcome: input.outcome,
-      coordinatorOutcomeNotes: input.notes ?? null,
-      coordinatorOutcomeAt: new Date().toISOString(),
-      coordinatorOutcomeByUserId: "demo-coordinator",
-      patient: {
-        _id: mockPatient._id,
-        name: mockPatient.name,
-        medicalRecordNumber: mockPatient.medicalRecordNumber,
-        enrollmentStatus: mockPatient.enrollmentStatus,
-        condition: "HYPERTENSION",
-        phone: mockPatient.phone,
-      },
-    });
+
   return request<CareQueueTask>(
     `/coordinator/tasks/${encodeURIComponent(taskId)}/outcome`,
     {
@@ -1575,31 +1171,7 @@ export async function recordCoordinatorFollowUpOutcome(
 
 /** Release a claimed clinical-signal follow-up so it returns to the available coordinator queue. */
 export async function releaseCoordinatorFollowUpTask(taskId: string) {
-  if (MOCK)
-    return wait<CareQueueTask>({
-      _id: taskId,
-      patientId: mockPatient._id,
-      carePlanId: mockPlan._id,
-      type: "FOLLOW_UP",
-      title: "Patient follow-up",
-      dueAt: new Date().toISOString(),
-      status: "PENDING",
-      contactStatus: "NOT_CONTACTED",
-      priority: "MEDIUM",
-      requiresCoordinatorClaim: true,
-      assignedCoordinatorUserId: null,
-      assignedCoordinatorName: null,
-      isClaimedByCurrentUser: false,
-      claimedAt: null,
-      patient: {
-        _id: mockPatient._id,
-        name: mockPatient.name,
-        medicalRecordNumber: mockPatient.medicalRecordNumber,
-        enrollmentStatus: mockPatient.enrollmentStatus,
-        condition: "HYPERTENSION",
-        phone: mockPatient.phone,
-      },
-    });
+
   return request<CareQueueTask>(
     `/coordinator/tasks/${encodeURIComponent(taskId)}/release`,
     {
@@ -1609,25 +1181,7 @@ export async function releaseCoordinatorFollowUpTask(taskId: string) {
 }
 
 export async function completeCoordinatorTask(taskId: string) {
-  if (MOCK)
-    return wait<CareQueueTask>({
-      _id: taskId,
-      patientId: mockPatient._id,
-      carePlanId: mockPlan._id,
-      type: "FOLLOW_UP",
-      title: "Coordinator follow-up",
-      dueAt: new Date().toISOString(),
-      status: "COMPLETED",
-      contactStatus: "CONTACTED",
-      priority: "MEDIUM",
-      patient: {
-        _id: mockPatient._id,
-        name: mockPatient.name,
-        medicalRecordNumber: mockPatient.medicalRecordNumber,
-        enrollmentStatus: mockPatient.enrollmentStatus,
-        condition: "HYPERTENSION",
-      },
-    });
+
   return request<CareQueueTask>(
     `/coordinator/tasks/${encodeURIComponent(taskId)}`,
     { method: "PATCH", body: JSON.stringify({ status: "COMPLETED" }) },
@@ -1639,13 +1193,7 @@ export async function updateCoordinatorTaskContact(
   outcome: "CONTACTED" | "UNANSWERED",
   notes?: string,
 ) {
-  if (MOCK)
-    return wait({
-      _id: taskId,
-      contactStatus: outcome,
-      lastContactedAt: new Date().toISOString(),
-      contactNotes: notes,
-    });
+
   return request<CareQueueTask>(
     `/coordinator/tasks/${encodeURIComponent(taskId)}/contact`,
     { method: "PATCH", body: JSON.stringify({ outcome, notes }) },
@@ -1653,13 +1201,7 @@ export async function updateCoordinatorTaskContact(
 }
 
 export async function sendCoordinatorTaskMessage(taskId: string) {
-  if (MOCK)
-    return wait({
-      _id: `msg-${taskId}`,
-      status: "READY",
-      purpose: "CARE_TASK_REMINDER",
-      queued: true,
-    });
+
   return request<Record<string, unknown>>(
     `/coordinator/tasks/${encodeURIComponent(taskId)}/message`,
     { method: "POST", body: "{}" },
@@ -1667,111 +1209,26 @@ export async function sendCoordinatorTaskMessage(taskId: string) {
 }
 
 export async function serviceCases() {
-  if (MOCK) return wait(mockCases);
+
   return request<ServiceCase[]>("/service-cases");
 }
 
-export async function serviceCaseById(id: string) {
-  if (MOCK)
-    return wait(mockCases.find((item) => item._id === id) || mockCases[0]);
-  return request<ServiceCase>(`/service-cases/${encodeURIComponent(id)}`);
-}
-
 export async function progressSummary(id: string) {
-  if (MOCK)
-    return wait({
-      latestBloodPressure: mockVitals[0].bloodPressure,
-      recentReadings: mockVitals,
-      trend: "IMPROVING",
-      attention: [],
-    });
+
   return request<Record<string, unknown>>(
     `/patients/${encodeURIComponent(id)}/hypertension/progress-summary`,
   );
 }
 
-export async function generateDraft(id: string) {
-  if (MOCK) return wait({ _id: "draft-demo", status: "QUEUED" });
-  return request(
-    `/patients/${encodeURIComponent(id)}/hypertension/care-plan-drafts`,
-    { method: "POST", body: "{}" },
-  );
-}
-
 export async function drafts(id: string) {
-  if (MOCK)
-    return wait([
-      {
-        _id: "draft-demo",
-        status: "CLINICIAN_REVIEW",
-        source: "RULES",
-        createdAt: new Date().toISOString(),
-        clinicianReviewDueAt: new Date(Date.now() + 86400000).toISOString(),
-        inputSnapshot: {
-          ageYears: 58,
-          sexAtBirth: "UNKNOWN",
-          latestBloodPressure: {
-            systolic: 138,
-            diastolic: 86,
-            recordedAt: new Date().toISOString(),
-          },
-          dataCompleteness: {
-            score: 62,
-            known: ["diagnosis", "bloodPressure", "coordinatorGeneralHistory"],
-            missing: ["weight", "laboratoryResults", "medicationAdherence"],
-          },
-        },
-        plan: {
-          summary:
-            "Synthetic example only. Review patient-specific facts and adjust this draft before approval.",
-          goals: [
-            {
-              title: "Track blood pressure",
-              target: "Record measurements using the clinic-approved schedule",
-              rationale: "Trend data supports clinician review.",
-            },
-            {
-              title: "Attend scheduled review",
-              target: "Complete the planned OPD review",
-              rationale: "Clinician to assess progress.",
-            },
-          ],
-          tasks: [
-            {
-              type: "VITALS",
-              title: "Record blood pressure and weight",
-              dueDay: 0,
-              rationale: "Refresh baseline measurements.",
-            },
-            {
-              type: "OPD_VISIT",
-              title: "Clinician review",
-              dueDay: 30,
-              rationale: "Review symptoms, measurements and current treatment.",
-            },
-            {
-              type: "FOLLOW_UP",
-              title: "Coordinator check-in",
-              dueDay: 14,
-              rationale: "Check access and appointment barriers.",
-            },
-          ],
-          clinicalInterventionNeeded: true,
-          confidence: 0.62,
-          safetyNotes: [
-            "Synthetic mock data. Not for clinical care.",
-            "Medication and laboratory details are unknown and must be verified.",
-          ],
-        },
-      },
-    ]);
+
   return request<Array<Record<string, unknown>>>(
     `/patients/${encodeURIComponent(id)}/hypertension/care-plan-drafts`,
   );
 }
 
 export async function carePlanHistory(id: string) {
-  if (MOCK) return wait({ drafts: [], plans: [], previousVersions: [] });
+
   return request<{
     drafts: Array<Record<string, unknown>>;
     plans: import("@/types/api").CarePlan[];
@@ -1784,7 +1241,7 @@ export async function updateDraftPlan(
   draftId: string,
   plan: Record<string, unknown>,
 ) {
-  if (MOCK) return wait({ _id: draftId, status: "CLINICIAN_REVIEW", plan });
+
   return request<Record<string, unknown>>(
     `/patients/${encodeURIComponent(patientId)}/hypertension/care-plan-drafts/${encodeURIComponent(draftId)}`,
     { method: "PATCH", body: JSON.stringify(plan) },
@@ -1792,7 +1249,7 @@ export async function updateDraftPlan(
 }
 
 export async function approveDraft(patientId: string, draftId: string) {
-  if (MOCK) return wait(mockPlan);
+
   return request<CarePlan>(
     `/patients/${encodeURIComponent(patientId)}/hypertension/care-plan-drafts/${encodeURIComponent(draftId)}/approve`,
     { method: "PATCH", body: "{}" },
@@ -1804,7 +1261,7 @@ export async function rejectDraft(
   draftId: string,
   reason: string,
 ) {
-  if (MOCK) return wait({ status: "REJECTED" });
+
   return request(
     `/patients/${encodeURIComponent(patientId)}/hypertension/care-plan-drafts/${encodeURIComponent(draftId)}/reject`,
     { method: "PATCH", body: JSON.stringify({ reason }) },
@@ -1814,28 +1271,6 @@ export async function rejectDraft(
 export async function patientNutritionPlans(patientId: string) {
   return request<import("@/types/api").NutritionPlan[]>(
     `/patients/${encodeURIComponent(patientId)}/nutrition-plans`,
-  );
-}
-
-export async function saveVisitReview(
-  patientId: string,
-  review: {
-    visitAt?: string;
-    answers: PatientReviewAnswer[];
-  },
-) {
-  return request<VisitReview>(
-    `/patients/${encodeURIComponent(patientId)}/hypertension/visit-reviews`,
-    {
-      method: "POST",
-      body: JSON.stringify(review),
-    },
-  );
-}
-
-export async function getVisitReviews(patientId: string) {
-  return request<VisitReview[]>(
-    `/patients/${encodeURIComponent(patientId)}/hypertension/visit-reviews`,
   );
 }
 
@@ -1858,22 +1293,16 @@ export async function updateLabAiConsent(
 }
 
 export async function patientAppointments(patientId: string) {
-  if (MOCK) return wait<import("@/types/api").Appointment[]>([]);
+
   return request<import("@/types/api").Appointment[]>(
     `/patients/${encodeURIComponent(patientId)}/appointments`,
   );
 }
 
 export async function todayAppointments(from: string, to: string) {
-  if (MOCK) return wait<import("@/types/api").Appointment[]>([]);
+
   return request<import("@/types/api").Appointment[]>(
     `/appointments/today?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`,
-  );
-}
-
-export async function opdTriageWorklist() {
-  return request<import("@/types/api").OpdTriageWorklistItem[]>(
-    "/opd-triage/worklist",
   );
 }
 
@@ -1886,20 +1315,7 @@ export async function bookPatientAppointment(
     patientReviewId?: string;
   },
 ) {
-  if (MOCK)
-    return wait<import("@/types/api").Appointment>({
-      _id: crypto.randomUUID(),
-      patientId,
-      clinicianId: "demo-clinician",
-      startsAt: input.startsAt,
-      endsAt: new Date(
-        new Date(input.startsAt).getTime() + 30 * 60_000,
-      ).toISOString(),
-      type: input.type,
-      reason: input.reason,
-      patientReviewId: input.patientReviewId,
-      status: "SCHEDULED",
-    });
+
   return request<import("@/types/api").Appointment>(
     `/patients/${encodeURIComponent(patientId)}/appointments`,
     { method: "POST", body: JSON.stringify(input) },
@@ -1915,16 +1331,7 @@ export async function updatePatientAppointment(
     rescheduleNote?: string;
   },
 ) {
-  if (MOCK)
-    return wait<import("@/types/api").Appointment>({
-      _id: appointmentId,
-      patientId,
-      clinicianId: "demo-clinician",
-      startsAt: new Date().toISOString(),
-      endsAt: new Date(Date.now() + 30 * 60_000).toISOString(),
-      type: "FOLLOW_UP",
-      status: input.status || "SCHEDULED",
-    });
+
   return request<import("@/types/api").Appointment>(
     `/patients/${encodeURIComponent(patientId)}/appointments/${encodeURIComponent(appointmentId)}`,
     { method: "PATCH", body: JSON.stringify(input) },

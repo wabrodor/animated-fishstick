@@ -20,7 +20,7 @@ The portal is now wired to the live Express API used by the current backend work
 - ApexCare service cases
 - Clinician progress summary
 
-The frontend mirrors backend authorization for UX, but the Express API remains the security boundary.
+The frontend consumes the live Express API. The Express API remains the security boundary; no synthetic clinical-data mode is included in the application client.
 
 ## Run
 
@@ -34,16 +34,7 @@ npm run dev
 
 ```env
 NEXT_PUBLIC_API_URL=http://localhost:5000/api/v1
-NEXT_PUBLIC_USE_MOCK_DATA=false
 ```
-
-For UI-only development without the API:
-
-```env
-NEXT_PUBLIC_USE_MOCK_DATA=true
-```
-
-Mock mode must remain disabled for real clinical use.
 
 ## Routes
 
@@ -57,18 +48,14 @@ Mock mode must remain disabled for real clinical use.
 - `/team`
 - `/account/password`
 
-## Deferred backend hardening
+## Architecture notes
 
-The following are intentionally deferred while the clinic portal is developed:
-
-- Express rate limiting
-- MongoDB transaction/idempotency hardening
-- BullMQ duplicate-job/idempotency hardening
-- Durable clinical audit-event trail
-- Production Redis/MongoDB network isolation
+- The frontend uses the live Express API; synthetic mock-data mode has been removed.
+- The backend is the authority for authentication, authorization, patient access and clinical workflow state.
+- Development-only fixtures and seed/reset tools are kept separate from the frontend runtime.
 
 ## Stage 2 integration baseline
 - Backend API is the source of truth for authentication, authorization, patient access and operational queues.
 - Clinic entry is `/clinic/login`; the legacy `/login` route is intentionally removed.
-- Clinic dashboard, patient registry and care queue consume live `/api/v1` endpoints when `NEXT_PUBLIC_USE_MOCK_DATA=false`.
+- Clinic dashboards, patient registry, care queues and patient workspaces consume live `/api/v1` endpoints.
 - Loading, retry and action states use dependency-free CSS motion for mobile performance.

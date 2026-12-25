@@ -146,7 +146,7 @@ export function NotificationCenter() {
   React.useEffect(() => {
     refresh();
     const token = getAccessToken();
-    if (!token || token === 'demo-token') return;
+    if (!token) return;
 
     const socket = io(SOCKET_URL, { auth: { token }, transports: ['websocket', 'polling'], reconnection: true });
     socketRef.current = socket;
