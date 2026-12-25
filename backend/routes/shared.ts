@@ -1,7 +1,7 @@
 import bcrypt from 'bcrypt';
 import mongoose from 'mongoose';
 import { ensureCarePlanExecution, attachCarePlanTasksToExecution, getCarePlanExecution, getMilestoneDay, transitionCarePlanMilestone } from '../care-plan-execution.js';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { Router, raw, type NextFunction, type Request, type Response } from 'express';
 import { z, ZodError } from 'zod';
 import { env } from '../config.js';
@@ -270,11 +270,25 @@ export const diagnosisRecordSchema = z.object({
   notes: z.string().trim().max(2000).optional(),
 });
 
+export const INVITE_TOKEN_TTL_MS = 72 * 60 * 60 * 1000;
+
+export function resolveTemporaryPassword(provided?: string, autoGenerate?: boolean) {
+  if (autoGenerate || !provided) return randomBytes(18).toString('base64url');
+  return provided;
+}
+
+export function createInviteToken() {
+  const rawToken = randomBytes(32).toString('base64url');
+  const tokenHash = createHash('sha256').update(rawToken).digest('hex');
+  return { rawToken, tokenHash, expiresAt: new Date(Date.now() + INVITE_TOKEN_TTL_MS) };
+}
+
 export const staffCreateSchema = z.object({
   name: z.string().trim().min(2).max(120),
   email: z.string().email(),
   role: z.enum(['CLINICIAN', 'CLINIC_COORDINATOR']),
-  temporaryPassword: z.string().min(12).max(128),
+  autoGeneratePassword: z.boolean().optional().default(false),
+  temporaryPassword: z.string().min(12).max(128).optional(),
 });
 
 export const staffStatusSchema = z.object({ status: z.enum(['ACTIVE', 'SUSPENDED']) });
@@ -400,6 +414,7 @@ export const opdVisitSchema = z.object({
   assessment: z.string().trim().max(5000).optional(),
   planAdjustment: z.string().trim().max(5000).optional(),
   carePlanId: objectIdSchema.optional(),
+  openOnly: z.boolean().optional(),
   vitals: vitalRecordSchema.optional(),
   triageIntake: opdTriageIntakeSchema.optional(),
 });

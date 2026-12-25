@@ -801,44 +801,29 @@ protectedRouter.post('/patients/:patientId/opd-visits', requireRoles('CLINICIAN'
     const linkedPatientReview = reviewHandoffId
       ? await PatientReview.findOne({ _id: reviewHandoffId, patientId, organizationId: auth.organizationId, status: { $in: ['OPEN', 'IN_PROGRESS'] }, clinicianHandoffAt: { $exists: true }, reviewType: 'CLINIC_REVIEW' }).select('_id opdVisitId appointmentId vitalsRecordId').lean()
       : null;
+    const resolvedAppointmentId = input.appointmentId ?? (linkedPatientReview?.appointmentId ? String(linkedPatientReview.appointmentId) : undefined);
     if (reviewHandoffId) {
       if (!linkedPatientReview) { res.status(404).json({ error: { code: 'PATIENT_REVIEW_NOT_HANDED_OFF', message: 'Complete and send the separate coordinator review intake before linking an OPD encounter.' } }); return; }
       if (linkedPatientReview.opdVisitId) { res.status(409).json({ error: { code: 'PATIENT_REVIEW_ENCOUNTER_EXISTS', message: 'This patient review is already linked to an OPD encounter.' } }); return; }
-      if (!linkedPatientReview.appointmentId || String(linkedPatientReview.appointmentId) !== input.appointmentId) { res.status(409).json({ error: { code: 'PATIENT_REVIEW_APPOINTMENT_REQUIRED', message: 'Book and select the confirmed patient review appointment before starting clinic intake.' } }); return; }
+      if (!linkedPatientReview.appointmentId || (input.appointmentId && String(linkedPatientReview.appointmentId) !== input.appointmentId)) { res.status(409).json({ error: { code: 'PATIENT_REVIEW_APPOINTMENT_REQUIRED', message: 'Book and select the confirmed patient review appointment before starting clinic intake.' } }); return; }
     }
     const linkedReviewVital = linkedPatientReview?.vitalsRecordId
       ? await VitalRecord.findOne({ _id: linkedPatientReview.vitalsRecordId, patientId, organizationId: auth.organizationId }).lean()
       : null;
     if (linkedPatientReview && !linkedReviewVital) { res.status(409).json({ error: { code: 'PATIENT_REVIEW_VITALS_MISSING', message: 'The coordinator intake vital record could not be found. Reopen the review intake before continuing.' } }); return; }
-    const isConfirmedHypertension = patient.conditions.some((condition) => condition.code === 'HYPERTENSION' && ['CONFIRMED', 'CONTROLLED'].includes(condition.status));
-    const hypertensionProtocol = getOpdProtocol('HYPERTENSION');
-    const protocolApproved = isOpdProtocolApproved('HYPERTENSION', env.OPD_HTN_TRIAGE_APPROVAL_REFERENCE);
-    if (input.triageIntake && (!env.OPD_HTN_TRIAGE_ENABLED || !protocolApproved || !isConfirmedHypertension)) {
-      res.status(409).json({ error: { code: 'OPD_HTN_TRIAGE_UNAVAILABLE', message: 'Hypertension OPD triage is disabled or the patient is not on the confirmed hypertension pathway.' } }); return;
-    }
-    if (input.triageIntake) {
-      const org = await Organization.findById(auth.organizationId).select('opdEscalation').lean();
-      const routing = org?.opdEscalation;
-      const routingReady = !!routing?.backupClinicianId && !!routing?.redAcknowledgementTimeoutSeconds && !!routing?.orangeAcknowledgementTimeoutSeconds;
-      if (!routingReady || !protocolApproved || routing?.medicalDirectorApprovalReference !== env.OPD_HTN_TRIAGE_APPROVAL_REFERENCE || routing?.protocolId !== hypertensionProtocol?.protocolId || routing?.protocolVersion !== hypertensionProtocol?.version) {
-        res.status(503).json({ error: { code: 'OPD_TRIAGE_GOVERNANCE_NOT_READY', message: 'Assign a backup clinician and obtain medical-director approval before triage intake can be enabled.' } }); return;
-      }
-    }
-    if (env.OPD_HTN_TRIAGE_ENABLED && isConfirmedHypertension && !input.triageIntake) {
-      res.status(422).json({ error: { code: 'OPD_HTN_TRIAGE_INTAKE_REQUIRED', message: 'Complete the structured hypertension intake before opening this encounter.' } }); return;
-    }
+    const shouldOpen = isCoordinator || Boolean(input.openOnly);
     if (isCoordinator && (input.assessment || input.planAdjustment || input.carePlanId)) { res.status(403).json({ error: { code: 'CLINICIAN_DOCUMENTATION_ONLY', message: 'Coordinators may capture encounter intake and vitals, but cannot enter clinical assessment or alter the care plan.' } }); return; }
     if (isCoordinator && input.clinicianId && input.clinicianId !== String(patient.assignedClinicianId)) { res.status(403).json({ error: { code: 'CLINICIAN_MISMATCH', message: 'The encounter must be routed to the patient’s assigned clinician.' } }); return; }
     if (!isCoordinator) {
       if (String(patient.assignedClinicianId) !== auth.userId) { res.status(403).json({ error: { code: 'PATIENT_NOT_ASSIGNED', message: 'Only the assigned clinician can document this OPD visit.' } }); return; }
       if (input.clinicianId && input.clinicianId !== auth.userId) { res.status(403).json({ error: { code: 'CLINICIAN_MISMATCH', message: 'The OPD visit clinician must be the authenticated assigned clinician.' } }); return; }
-      if (!input.assessment?.trim()) { res.status(422).json({ error: { code: 'CLINICIAN_ASSESSMENT_REQUIRED', message: 'The clinician must record an assessment for a completed OPD visit.' } }); return; }
+      if (!shouldOpen && !input.assessment?.trim()) { res.status(422).json({ error: { code: 'CLINICIAN_ASSESSMENT_REQUIRED', message: 'The clinician must record an assessment for a completed OPD visit.' } }); return; }
     }
     const encounterId = new mongoose.Types.ObjectId();
-    const linkedAppointment = input.appointmentId
-      ? await Appointment.findOne({ _id: input.appointmentId, organizationId: auth.organizationId, patientId, clinicianId: patient.assignedClinicianId, status: { $in: ['SCHEDULED', 'NEEDS_RESCHEDULE'] }, startsAt: { $gte: new Date(visitAt.getTime() - 12 * 60 * 60_000), $lte: new Date(visitAt.getTime() + 30 * 60_000) } }).select('_id careTaskId patientReviewId').lean()
+    const linkedAppointment = resolvedAppointmentId
+      ? await Appointment.findOne({ _id: resolvedAppointmentId, organizationId: auth.organizationId, patientId, clinicianId: patient.assignedClinicianId, status: { $in: ['SCHEDULED', 'NEEDS_RESCHEDULE'] }, startsAt: { $gte: new Date(visitAt.getTime() - 12 * 60 * 60_000), $lte: new Date(visitAt.getTime() + 30 * 60_000) } }).select('_id careTaskId patientReviewId').lean()
       : await Appointment.findOne({ organizationId: auth.organizationId, patientId, clinicianId: patient.assignedClinicianId, status: { $in: ['SCHEDULED', 'NEEDS_RESCHEDULE'] }, startsAt: { $gte: new Date(visitAt.getTime() - 12 * 60 * 60_000), $lte: new Date(visitAt.getTime() + 30 * 60_000) } }).sort({ startsAt: 1 }).select('_id careTaskId patientReviewId').lean();
-    if (input.appointmentId && !linkedAppointment) { res.status(404).json({ error: { code: 'APPOINTMENT_NOT_LINKABLE', message: 'The selected appointment is not open for this patient and assigned clinician.' } }); return; }
+    if (resolvedAppointmentId && !linkedAppointment) { res.status(404).json({ error: { code: 'APPOINTMENT_NOT_LINKABLE', message: 'The selected appointment is not open for this patient and assigned clinician.' } }); return; }
     if (linkedPatientReview && String(linkedAppointment?.patientReviewId ?? '') !== String(linkedPatientReview._id)) { res.status(409).json({ error: { code: 'PATIENT_REVIEW_APPOINTMENT_MISMATCH', message: 'Choose the appointment booked for this patient review before starting intake.' } }); return; }
     try {
       const visit = await OpdVisit.create({
@@ -849,12 +834,12 @@ protectedRouter.post('/patients/:patientId/opd-visits', requireRoles('CLINICIAN'
         recordedByUserId: auth.userId,
         clinicianId: patient.assignedClinicianId,
         ...(linkedAppointment ? { appointmentId: linkedAppointment._id } : {}),
-        status: isCoordinator || input.triageIntake ? 'OPEN' : 'COMPLETED',
+        status: shouldOpen ? 'OPEN' : 'COMPLETED',
         reason: input.reason,
         onset: input.onset,
         symptoms: input.symptoms,
         ...(linkedReviewVital ? { vitalsRecordId: linkedReviewVital._id } : {}),
-        ...(isCoordinator || input.triageIntake ? {} : { assessment: input.assessment, planAdjustment: input.planAdjustment, clinicianReviewedAt: new Date() }),
+        ...(shouldOpen ? {} : { assessment: input.assessment, planAdjustment: input.planAdjustment, clinicianReviewedAt: new Date() }),
         carePlanId: input.carePlanId,
         ...(input.triageIntake ? {
           pregnancyStatus: input.triageIntake.pregnancyStatus,
@@ -901,7 +886,7 @@ protectedRouter.post('/patients/:patientId/opd-visits', requireRoles('CLINICIAN'
           if (delaySeconds) await scheduleOpdTriageAcknowledgementSla(String(encounterId), new Date(Date.now() + delaySeconds * 1000));
         }
       }
-      if (!isCoordinator && linkedAppointment) {
+      if (!shouldOpen && linkedAppointment) {
         const completedAt = new Date();
         await Appointment.updateOne({ _id: linkedAppointment._id, organizationId: auth.organizationId }, { $set: { status: 'COMPLETED', statusUpdatedByUserId: auth.userId, statusUpdatedAt: completedAt } });
         if (linkedAppointment.careTaskId) await CareTask.updateOne({ _id: linkedAppointment.careTaskId, status: 'PENDING' }, { $set: { status: 'COMPLETED', completedAt, completedByUserId: auth.userId } });
@@ -1038,29 +1023,13 @@ protectedRouter.get('/opd-triage/routing', requireRoles('CLINIC_ADMIN'), async (
   } catch (error) { next(error); }
 });
 
-protectedRouter.get('/opd-triage/status', requireRoles('CLINIC_ADMIN', 'CLINICIAN', 'CLINIC_COORDINATOR'), async (req: Request, res, next) => {
-  try {
-    const auth = authContext(req);
-    const org = await Organization.findById(auth.organizationId).select('opdEscalation').lean();
-    const routing = org?.opdEscalation;
-    const routingReady = !!routing?.backupClinicianId && !!routing?.redAcknowledgementTimeoutSeconds && !!routing?.orangeAcknowledgementTimeoutSeconds;
-    const protocol = getOpdProtocol('HYPERTENSION');
-    const approved = isOpdProtocolApproved('HYPERTENSION', env.OPD_HTN_TRIAGE_APPROVAL_REFERENCE)
-      && routing?.medicalDirectorApprovalReference === env.OPD_HTN_TRIAGE_APPROVAL_REFERENCE
-      && routing?.protocolId === protocol?.protocolId
-      && routing?.protocolVersion === protocol?.version;
-    res.json({ data: { enabled: env.OPD_HTN_TRIAGE_ENABLED && routingReady && approved, configured: routingReady && approved, protocolId: protocol?.protocolId ?? 'APEX_HTN_OPD_ADULT', protocolVersion: protocol?.version ?? '1.1' } });
-  } catch (error) { next(error); }
+protectedRouter.get('/opd-triage/status', requireRoles('CLINIC_ADMIN', 'CLINICIAN', 'CLINIC_COORDINATOR'), async (_req: Request, res) => {
+  const protocol = getOpdProtocol('HYPERTENSION');
+  res.json({ data: { enabled: false, configured: false, protocolId: protocol?.protocolId ?? 'APEX_HTN_OPD_ADULT', protocolVersion: protocol?.version ?? '1.1' } });
 });
 
-protectedRouter.get('/opd-triage/worklist', requireRoles('CLINIC_ADMIN', 'CLINICIAN', 'CLINIC_COORDINATOR'), async (req: Request, res, next) => {
-  try {
-    const auth = authContext(req);
-    const filter: Record<string, unknown> = { organizationId: auth.organizationId, triageEvaluations: { $exists: true, $ne: [] }, status: { $in: ['OPEN', 'PLAN_UPDATE_REQUESTED'] } };
-    if (auth.roles.includes('CLINICIAN') && !auth.roles.includes('CLINIC_ADMIN')) filter.clinicianId = auth.userId;
-    const visits = await OpdVisit.find(filter).sort({ visitAt: 1 }).populate('patientId', 'name medicalRecordNumber').lean();
-    res.json({ data: visits.map((visit) => ({ ...visit, effectiveTriageLevel: visit.triageOverrideLevel ?? visit.triageEvaluations.at(-1)?.triageLevel })) });
-  } catch (error) { next(error); }
+protectedRouter.get('/opd-triage/worklist', requireRoles('CLINIC_ADMIN', 'CLINICIAN', 'CLINIC_COORDINATOR'), async (_req: Request, res) => {
+  res.json({ data: [] });
 });
 
 protectedRouter.patch('/patients/:patientId/opd-visits/:visitId/triage/acknowledge', requireRoles('CLINICIAN'), async (req: Request, res, next) => {

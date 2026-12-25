@@ -303,10 +303,13 @@ protectedRouter.patch('/patient/tasks/:taskId', requireRoles('PATIENT'), async (
 protectedRouter.get('/coordinator/lab-orders', requireRoles('CLINIC_COORDINATOR'), async (req: Request, res, next) => {
   try {
     const auth = authContext(req);
-    const orders = await LabOrder.find({ organizationId: auth.organizationId, status: { $in: ['ORDERED', 'AWAITING_RESULT'] } }).sort({ orderedAt: 1 }).limit(100).lean();
-    const prescriptionFollowups = await PatientReview.find({ organizationId: auth.organizationId, reviewType: 'LAB_ONLY', workflowStage: { $in: ['FINAL_HANDOFF', 'LAB_FOLLOWUP', 'CLINICIAN_LAB_REVIEW'] }, status: { $in: ['OPEN', 'IN_PROGRESS'] }, opdVisitId: { $exists: true } }).select('_id patientId opdVisitId updatedAt').limit(100).lean();
+    const [orders, prescriptionFollowups, standalonePrescriptionVisits] = await Promise.all([
+      LabOrder.find({ organizationId: auth.organizationId, status: { $in: ['ORDERED', 'AWAITING_RESULT'] } }).sort({ orderedAt: 1 }).limit(100).lean(),
+      PatientReview.find({ organizationId: auth.organizationId, reviewType: 'LAB_ONLY', workflowStage: { $in: ['FINAL_HANDOFF', 'LAB_FOLLOWUP', 'CLINICIAN_LAB_REVIEW'] }, status: { $in: ['OPEN', 'IN_PROGRESS'] }, opdVisitId: { $exists: true } }).select('_id patientId opdVisitId updatedAt').limit(100).lean(),
+      OpdVisit.find({ organizationId: auth.organizationId, status: { $in: ['COMPLETED', 'PLAN_UPDATE_REQUESTED'] }, medicationChanged: true, prescriptionDocumentId: { $exists: false } }).select('_id patientId visitAt reason assessment medicationChanged prescriptionDocumentId').sort({ visitAt: -1 }).limit(100).lean(),
+    ]);
     const patientIds = [...new Set(orders.map((order) => String(order.patientId)))];
-    const followupPatientIds = [...new Set([...patientIds, ...prescriptionFollowups.map((review) => String(review.patientId))])];
+    const followupPatientIds = [...new Set([...patientIds, ...prescriptionFollowups.map((review) => String(review.patientId)), ...standalonePrescriptionVisits.map((visit) => String(visit.patientId))])];
     const encounterIds = [...orders.map((order) => order.opdVisitId).filter(Boolean), ...prescriptionFollowups.map((review) => review.opdVisitId).filter(Boolean)];
     const [patients, encounters] = await Promise.all([
       Patient.find({ _id: { $in: followupPatientIds }, organizationId: auth.organizationId, status: 'ACTIVE' }).select('_id name medicalRecordNumber conditions phone whatsapp').lean(),
@@ -314,18 +317,34 @@ protectedRouter.get('/coordinator/lab-orders', requireRoles('CLINIC_COORDINATOR'
     ]);
     const patientMap = new Map(patients.map((patient) => [String(patient._id), patient]));
     const encounterMap = new Map(encounters.map((encounter) => [String(encounter._id), encounter]));
+    const formatPatient = (patient: (typeof patients)[number]) => ({
+      _id: String(patient._id),
+      name: `${patient.name?.first ?? ''}${patient.name?.last ? ` ${patient.name.last}` : ''}`.trim(),
+      medicalRecordNumber: patient.medicalRecordNumber,
+      condition: patient.conditions.find((item) => item.status !== 'INACTIVE')?.code,
+      phone: patient.phone,
+      whatsapp: patient.whatsapp,
+    });
     const orderRows = orders.flatMap((order) => {
       const patient = patientMap.get(String(order.patientId));
       if (!patient) return [];
-      return [{ ...order, _id: String(order._id), patientId: String(order.patientId), opdVisitId: order.opdVisitId ? String(order.opdVisitId) : undefined, patientReviewId: order.patientReviewId ? String(order.patientReviewId) : undefined, labDocumentId: order.labDocumentId ? String(order.labDocumentId) : undefined, followupKind: 'LAB' as const, patient: { _id: String(patient._id), name: `${patient.name?.first ?? ''}${patient.name?.last ? ` ${patient.name.last}` : ''}`.trim(), medicalRecordNumber: patient.medicalRecordNumber, condition: patient.conditions.find((item) => item.status !== 'INACTIVE')?.code, phone: patient.phone, whatsapp: patient.whatsapp }, encounter: order.opdVisitId ? encounterMap.get(String(order.opdVisitId)) : undefined }];
+      return [{ ...order, _id: String(order._id), patientId: String(order.patientId), opdVisitId: order.opdVisitId ? String(order.opdVisitId) : undefined, patientReviewId: order.patientReviewId ? String(order.patientReviewId) : undefined, labDocumentId: order.labDocumentId ? String(order.labDocumentId) : undefined, followupKind: 'LAB' as const, patient: formatPatient(patient), encounter: order.opdVisitId ? encounterMap.get(String(order.opdVisitId)) : undefined }];
     });
+    const coveredOpdIds = new Set<string>();
     const prescriptionRows = prescriptionFollowups.flatMap((review) => {
       const patient = patientMap.get(String(review.patientId));
       const encounter = review.opdVisitId ? encounterMap.get(String(review.opdVisitId)) : undefined;
       if (!patient || !encounter?.medicationChanged || encounter.prescriptionDocumentId) return [];
-      return [{ _id: `prescription-${review._id}`, patientId: String(review.patientId), patientReviewId: String(review._id), opdVisitId: String(review.opdVisitId), orderedAt: review.updatedAt, tests: [], status: 'PRESCRIPTION_REQUIRED', followupKind: 'PRESCRIPTION' as const, patient: { _id: String(patient._id), name: `${patient.name?.first ?? ''}${patient.name?.last ? ` ${patient.name.last}` : ''}`.trim(), medicalRecordNumber: patient.medicalRecordNumber, condition: patient.conditions.find((item) => item.status !== 'INACTIVE')?.code, phone: patient.phone, whatsapp: patient.whatsapp }, encounter }];
+      coveredOpdIds.add(String(review.opdVisitId));
+      return [{ _id: `prescription-${review._id}`, patientId: String(review.patientId), patientReviewId: String(review._id), opdVisitId: String(review.opdVisitId), orderedAt: review.updatedAt, tests: [], status: 'PRESCRIPTION_REQUIRED', followupKind: 'PRESCRIPTION' as const, patient: formatPatient(patient), encounter }];
     });
-    res.json({ data: [...orderRows, ...prescriptionRows] });
+    const standalonePrescriptionRows = standalonePrescriptionVisits.flatMap((visit) => {
+      if (coveredOpdIds.has(String(visit._id))) return [];
+      const patient = patientMap.get(String(visit.patientId));
+      if (!patient) return [];
+      return [{ _id: `opd-prescription-${visit._id}`, patientId: String(visit.patientId), opdVisitId: String(visit._id), orderedAt: visit.visitAt, tests: [], status: 'PRESCRIPTION_REQUIRED', followupKind: 'PRESCRIPTION' as const, patient: formatPatient(patient), encounter: visit }];
+    });
+    res.json({ data: [...orderRows, ...prescriptionRows, ...standalonePrescriptionRows] });
   } catch (error) { next(error); }
 });
 

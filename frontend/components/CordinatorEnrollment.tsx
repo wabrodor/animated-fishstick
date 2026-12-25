@@ -372,7 +372,10 @@ export function CoordinatorEnrollment({
         </div>
         <div className="enrolment-form-grid">
           <CountryPhoneInput label="Patient phone number" value={phone} required onChange={(value) => { setPhone(value); if (!whatsappNumberCustomized) setWhatsapp(value); setProfileSaved(false); }} placeholder="98765 43210" />
-          <label className="field"><span>Date of birth *</span><input type="date" required value={dateOfBirth} onChange={(e) => { setDateOfBirth(e.target.value); setProfileSaved(false); }} /></label>
+          <DateOfBirthSelector
+            value={dateOfBirth}
+            onChange={(next) => { setDateOfBirth(next); setProfileSaved(false); }}
+          />
           <CountryPhoneInput label="WhatsApp number (optional)" value={whatsapp} onChange={(value) => { setWhatsapp(value); setWhatsappNumberCustomized(true); }} placeholder="Same as patient phone" />
           
             <label className="field">
@@ -389,7 +392,7 @@ export function CoordinatorEnrollment({
   </select>
 </label>
         </div>
-        <button type="button" className="secondary full-action" onClick={() => void saveProfile()} disabled={savingProfile || !/^\+[1-9]\d{7,14}$/.test(phone.trim()) || !dateOfBirth}>{savingProfile ? 'Saving…' : profileSaved ? 'Contact details saved' : 'Save contact details'}</button>
+        <button type="button" className={`secondary full-action${savingProfile ? ' is-loading' : ''}`} aria-busy={savingProfile} onClick={() => void saveProfile()} disabled={savingProfile || !/^\+[1-9]\d{7,14}$/.test(phone.trim()) || !dateOfBirth}>{savingProfile ? 'Saving contact details…' : profileSaved ? 'Contact details saved' : 'Save contact details'}</button>
       </div>
 
       {/* ======================================================
@@ -445,7 +448,7 @@ export function CoordinatorEnrollment({
           <label><span>Weight kg <small>(optional)</small></span><input type="number" min="1" max="500" step="0.1" inputMode="decimal" value={weightKg} onChange={(e) => { setWeightKg(e.target.value); setVitalsCaptured(false); }} placeholder="70.0" /></label>
         </div>
         <div className="enrol-vitals-actions">
-          <button type="button" className="secondary" disabled={savingVitals} onClick={() => void handleVitals()}>
+          <button type="button" className="secondary" aria-busy={savingVitals} disabled={savingVitals} onClick={() => void handleVitals()}>
             {savingVitals ? 'Saving vitals…' : vitalsCaptured ? 'Vitals recorded' : 'Save vitals'}
           </button>
           {vitalsCaptured && <span className="inline-feedback"><CheckCircle2 size={15} /> Vitals captured successfully.</span>}
@@ -583,5 +586,107 @@ export function CoordinatorEnrollment({
       </div>
 
     </section>
+  );
+}
+
+const DOB_MONTHS = [
+  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+] as const;
+
+function DateOfBirthSelector({
+  value,
+  onChange,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  const currentYear = new Date().getFullYear();
+  const [yStr = '', mStr = '', dStr = ''] = value ? value.split('-') : [];
+  const [draftYear, setDraftYear] = useState(yStr);
+  const [draftMonth, setDraftMonth] = useState(mStr);
+  const [draftDay, setDraftDay] = useState(dStr);
+
+  const year = yStr || draftYear;
+  const month = mStr || draftMonth;
+  const day = dStr || draftDay;
+
+  const yNum = Number(year);
+  const mNum = Number(month);
+  const daysInMonth = year && month ? new Date(yNum, mNum, 0).getDate() : 31;
+
+  function update(nextYear: string, nextMonth: string, nextDay: string) {
+    let clampedDay = nextDay;
+    if (nextYear && nextMonth && nextDay) {
+      const maxDay = new Date(Number(nextYear), Number(nextMonth), 0).getDate();
+      if (Number(nextDay) > maxDay) clampedDay = String(maxDay).padStart(2, '0');
+    }
+    setDraftYear(nextYear);
+    setDraftMonth(nextMonth);
+    setDraftDay(clampedDay);
+    if (nextYear && nextMonth && clampedDay) {
+      onChange(`${nextYear}-${nextMonth}-${clampedDay}`);
+    } else if (value) {
+      onChange('');
+    }
+  }
+
+  let ageLabel = '';
+  if (year && month && day) {
+    const dob = new Date(Number(year), Number(month) - 1, Number(day));
+    const now = new Date();
+    if (!Number.isNaN(dob.getTime()) && dob <= now) {
+      let age = now.getFullYear() - dob.getFullYear();
+      const mDiff = now.getMonth() - dob.getMonth();
+      if (mDiff < 0 || (mDiff === 0 && now.getDate() < dob.getDate())) age -= 1;
+      if (age >= 0 && age <= 130) ageLabel = `${age} yrs`;
+    }
+  }
+
+  return (
+    <div className="field dob-selector-field">
+      <div className="dob-selector-head">
+        <span>Date of birth *</span>
+        {ageLabel && <span className="dob-age-badge">{ageLabel}</span>}
+      </div>
+      <div className="dob-selector-grid">
+        <select
+          aria-label="Birth day"
+          required
+          value={day}
+          onChange={(e) => update(year, month, e.target.value)}
+        >
+          <option value="">Day</option>
+          {Array.from({ length: daysInMonth }, (_, i) => {
+            const val = String(i + 1).padStart(2, '0');
+            return <option key={val} value={val}>{i + 1}</option>;
+          })}
+        </select>
+        <select
+          aria-label="Birth month"
+          required
+          value={month}
+          onChange={(e) => update(year, e.target.value, day)}
+        >
+          <option value="">Month</option>
+          {DOB_MONTHS.map((label, idx) => {
+            const val = String(idx + 1).padStart(2, '0');
+            return <option key={val} value={val}>{label}</option>;
+          })}
+        </select>
+        <select
+          aria-label="Birth year"
+          required
+          value={year}
+          onChange={(e) => update(e.target.value, month, day)}
+        >
+          <option value="">Year</option>
+          {Array.from({ length: currentYear - 1900 + 1 }, (_, i) => {
+            const yr = String(currentYear - i);
+            return <option key={yr} value={yr}>{yr}</option>;
+          })}
+        </select>
+      </div>
+    </div>
   );
 }

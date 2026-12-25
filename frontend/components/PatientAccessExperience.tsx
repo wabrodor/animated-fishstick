@@ -98,7 +98,7 @@ export default function PatientAccessExperience({ initialFlow = 'login' }: { ini
             {flow === 'login' && <label className="field"><span>Personal 6-digit PIN</span><input required type="password" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} autoComplete="current-password" value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 6))} placeholder="6-digit PIN"/></label>}
             {flow === 'reset' && <p className="muted">We'll send an OTP to the phone number registered by your clinic.</p>}
             {error && <div className="alert alert-error page-enter" role="alert">{error}</div>}
-            <button className="primary login-submit" disabled={busy}>{busy ? 'Please wait…' : flow === 'activate' ? 'Verify activation details' : flow === 'reset' ? 'Send reset OTP' : 'Continue'} <ArrowRight size={15}/></button>
+            <button className="primary login-submit" aria-busy={busy} disabled={busy}>{busy ? 'Please wait…' : flow === 'activate' ? 'Verify activation details' : flow === 'reset' ? 'Send reset OTP' : 'Continue'} <ArrowRight size={15}/></button>
           </form>
         ) : (
           <form onSubmit={verifyCode}>
@@ -109,7 +109,7 @@ export default function PatientAccessExperience({ initialFlow = 'login' }: { ini
               <label className="field"><span>Confirm PIN</span><input required type="password" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} autoComplete="new-password" value={confirmPin} onChange={(e) => setConfirmPin(e.target.value.replace(/\D/g, '').slice(0, 6))} placeholder="Re-enter PIN"/></label>
             </>}
             {error && <div className="alert alert-error page-enter" role="alert">{error}</div>}
-            <button className="primary login-submit" disabled={busy || otp.length !== 6 || (flow !== 'login' && (pin.length !== 6 || confirmPin.length !== 6))}>{busy ? 'Verifying…' : flow === 'activate' ? 'Activate ApexCare' : flow === 'reset' ? 'Save new PIN' : 'Verify and sign in'} <ArrowRight size={15}/></button>
+            <button className="primary login-submit" aria-busy={busy} disabled={busy || otp.length !== 6 || (flow !== 'login' && (pin.length !== 6 || confirmPin.length !== 6))}>{busy ? 'Verifying…' : flow === 'activate' ? 'Activate ApexCare' : flow === 'reset' ? 'Save new PIN' : 'Verify and sign in'} <ArrowRight size={15}/></button>
             <button type="button" className="secondary full-action" disabled={busy} onClick={() => { setStep('details'); setOtp(''); setError(''); setMessage(''); }}>Back</button>
           </form>
         )}

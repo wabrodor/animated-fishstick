@@ -180,25 +180,29 @@ function loginUrl(roles: string[]) {
   return `${env.WEB_APP_URL.replace(/\/$/, '')}${roleTemplate(roles).loginPath}`;
 }
 
-export async function sendAccountInvitation(input: AccountEmailInput & { temporaryPassword: string }) {
+export async function sendAccountInvitation(input: AccountEmailInput & { temporaryPassword: string; inviteToken?: string }) {
   const template = roleTemplate(input.roles);
   const name = escapeHtml(input.name);
   const organization = input.organizationName ? escapeHtml(input.organizationName) : 'ApexCare';
   const temporaryPassword = escapeHtml(input.temporaryPassword);
+  const baseLoginUrl = loginUrl(input.roles);
+  const actionUrl = input.inviteToken
+    ? `${baseLoginUrl}?invite=${encodeURIComponent(input.inviteToken)}`
+    : baseLoginUrl;
   const html = emailShell({
     preheader: `Your ${template.workspace} account is ready.`,
     title: `Welcome to ${template.workspace}`,
     greeting: `Hello ${name},`,
-    body: `<p style="color:#43546a;font-size:14px;line-height:1.7">Your account for <strong>${organization}</strong> is ready. Sign in with the temporary credentials below. You will be asked to choose a new password when you first sign in.</p><div style="padding:16px 18px;border:1px solid #dce6f0;border-radius:12px;background:#f7fafe"><div style="margin-bottom:9px;color:#748398;font-size:11px;text-transform:uppercase;letter-spacing:.7px">Sign-in email</div><div style="margin-bottom:15px;color:#213d5b;font-size:14px;font-weight:bold">${escapeHtml(input.email)}</div><div style="margin-bottom:7px;color:#748398;font-size:11px;text-transform:uppercase;letter-spacing:.7px">Temporary password</div><code style="color:#213d5b;font-size:15px;word-break:break-all">${temporaryPassword}</code></div>`,
+    body: `<p style="color:#43546a;font-size:14px;line-height:1.7">Your account for <strong>${organization}</strong> is ready. Use the button below for one-click sign-in, or sign in manually with the temporary credentials below. You will be asked to choose a new password when you first sign in.</p><div style="padding:16px 18px;border:1px solid #dce6f0;border-radius:12px;background:#f7fafe"><div style="margin-bottom:9px;color:#748398;font-size:11px;text-transform:uppercase;letter-spacing:.7px">Sign-in email</div><div style="margin-bottom:15px;color:#213d5b;font-size:14px;font-weight:bold">${escapeHtml(input.email)}</div><div style="margin-bottom:7px;color:#748398;font-size:11px;text-transform:uppercase;letter-spacing:.7px">Temporary password</div><code style="color:#213d5b;font-size:15px;word-break:break-all">${temporaryPassword}</code></div>`,
     actionLabel: 'Open secure sign-in',
-    actionUrl: loginUrl(input.roles),
+    actionUrl,
     footer: 'For security, change this temporary password immediately after your first sign-in. If you did not expect this account, contact your organization administrator.',
   });
   return (await sendMail({
     to: input.email,
     subject: `${brand} ${template.workspace} account details`,
     html,
-    text: `Hello ${input.name},\n\nYour account for ${input.organizationName ?? brand} is ready. Sign in at ${loginUrl(input.roles)} using ${input.email} and the temporary password provided in this email. You must change it at first sign-in.`,
+    text: `Hello ${input.name},\n\nYour account for ${input.organizationName ?? brand} is ready. Open ${actionUrl} to sign in directly, or sign in at ${baseLoginUrl} using ${input.email} and the temporary password provided in this email. You must change it at first sign-in.`,
   })).sent;
 }
 

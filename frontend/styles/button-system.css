@@ -1,0 +1,282 @@
+/* ApexCare button system
+   Shared visual hierarchy for primary, secondary and full-width actions.
+   Loaded last from app/tailwind.css so these rules consistently win over
+   older section-specific button declarations. */
+
+.primary:not(.icon-button),
+.secondary:not(.icon-button) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border-radius: 12px;
+  font-family: inherit;
+  font-weight: 750;
+  line-height: 1.2;
+  letter-spacing: .005em;
+  text-align: center;
+  text-decoration: none;
+  vertical-align: middle;
+  white-space: normal;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    transform 180ms cubic-bezier(.22, 1, .36, 1),
+    box-shadow 180ms ease,
+    background-color 180ms ease,
+    background-image 180ms ease,
+    border-color 180ms ease,
+    color 180ms ease,
+    opacity 180ms ease;
+}
+
+
+.primary:not(.icon-button):not(.compact-action),
+.secondary:not(.icon-button):not(.compact-action) {
+  min-height: 42px;
+  padding: 10px 15px;
+  font-size: 12px;
+}
+
+.primary.compact-action,
+.secondary.compact-action {
+  min-height: 32px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  font-size: 11px;
+}
+
+.primary:not(.icon-button) {
+  color: #fff;
+  border: 1px solid transparent;
+  background: linear-gradient(135deg, #087a62 0%, #0b9277 100%);
+  box-shadow: 0 5px 13px rgba(8, 122, 98, .18), inset 0 1px rgba(255, 255, 255, .16);
+}
+
+.secondary:not(.icon-button) {
+  color: #075e50;
+  border: 1px solid rgba(8, 122, 98, .25);
+  background: linear-gradient(180deg, #fff 0%, #f5fbf9 100%);
+  box-shadow: 0 2px 7px rgba(15, 55, 48, .07), inset 0 1px rgba(255, 255, 255, .9);
+}
+
+.primary:not(.icon-button):hover:not(:disabled),
+.secondary:not(.icon-button):hover:not(:disabled) {
+  transform: translateY(-1.5px);
+}
+
+.primary:not(.icon-button):hover:not(:disabled) {
+  background: linear-gradient(135deg, #066b57 0%, #087a62 100%);
+  box-shadow: 0 8px 18px rgba(8, 122, 98, .24), inset 0 1px rgba(255, 255, 255, .18);
+}
+
+.secondary:not(.icon-button):hover:not(:disabled) {
+  color: #064b40;
+  border-color: rgba(8, 122, 98, .46);
+  background: linear-gradient(180deg, #fff 0%, #eaf8f4 100%);
+  box-shadow: 0 6px 14px rgba(8, 92, 75, .12), inset 0 1px #fff;
+}
+
+.primary:not(.icon-button):active:not(:disabled),
+.secondary:not(.icon-button):active:not(:disabled) {
+  transform: translateY(0) scale(.985);
+  box-shadow: 0 2px 5px rgba(15, 55, 48, .1);
+}
+
+.primary:not(.icon-button):focus-visible,
+.secondary:not(.icon-button):focus-visible {
+  outline: 3px solid rgba(8, 122, 98, .24);
+  outline-offset: 3px;
+}
+
+.primary:not(.icon-button):disabled,
+.secondary:not(.icon-button):disabled {
+  opacity: .56;
+  cursor: not-allowed;
+  transform: none;
+  box-shadow: none;
+}
+
+.primary:not(.icon-button) > svg,
+.secondary:not(.icon-button) > svg {
+  flex: 0 0 auto;
+  transition: transform 180ms cubic-bezier(.22, 1, .36, 1);
+}
+
+.primary:not(.icon-button):hover:not(:disabled) > svg:last-child,
+.secondary:not(.icon-button):hover:not(:disabled) > svg:last-child {
+  transform: translateX(2px);
+}
+
+/* A full-action is a standalone, full-width CTA, not a stretched inline link. */
+.primary:not(.icon-button).full-action,
+.secondary:not(.icon-button).full-action {
+  position: relative;
+  display: flex;
+  width: 100%;
+  min-height: 48px;
+  margin: 16px 0 0;
+  padding: 13px 48px;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  border-radius: 14px;
+  font-size: 13px;
+  font-weight: 780;
+  line-height: 1.25;
+  text-align: center;
+  text-decoration: none;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.secondary.full-action {
+  color: #075e50;
+  border-color: rgba(8, 122, 98, .30);
+  background: linear-gradient(105deg, #f0faf7 0%, #fff 48%, #f5fbf9 100%);
+  box-shadow: 0 5px 14px rgba(8, 92, 75, .10), inset 0 1px #fff;
+}
+
+.secondary:not(.icon-button).full-action:hover:not(:disabled) {
+  color: #064b40;
+  border-color: rgba(8, 122, 98, .55);
+  background: linear-gradient(105deg, #e4f6f0 0%, #fff 52%, #eaf8f4 100%);
+  box-shadow: 0 9px 20px rgba(8, 92, 75, .15), inset 0 1px #fff;
+}
+
+.primary.full-action {
+  background: linear-gradient(105deg, #087a62 0%, #0b9277 55%, #087a62 100%);
+  box-shadow: 0 8px 18px rgba(8, 122, 98, .20), inset 0 1px rgba(255, 255, 255, .16);
+}
+
+.primary:not(.icon-button).full-action:hover:not(:disabled) {
+  background: linear-gradient(105deg, #066b57 0%, #087a62 55%, #066b57 100%);
+  box-shadow: 0 11px 24px rgba(8, 122, 98, .25), inset 0 1px rgba(255, 255, 255, .2);
+}
+
+.primary:not(.icon-button).full-action > svg:last-child,
+.secondary:not(.icon-button).full-action > svg:last-child {
+  position: absolute;
+  right: 16px;
+  margin: 0;
+}
+
+.primary:not(.icon-button).full-action:hover:not(:disabled) > svg:last-child,
+.secondary:not(.icon-button).full-action:hover:not(:disabled) > svg:last-child {
+  transform: translateX(4px);
+}
+
+/* A compact motion cue makes the end of the CTA visually distinct from its card. */
+.primary:not(.icon-button).full-action::before,
+.secondary:not(.icon-button).full-action::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  top: 0;
+  bottom: 0;
+  left: -42%;
+  width: 34%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, .48), transparent);
+  transform: skewX(-18deg);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.primary:not(.icon-button).full-action:hover:not(:disabled)::before,
+.secondary:not(.icon-button).full-action:hover:not(:disabled)::before {
+  opacity: 1;
+  animation: apex-full-action-sheen 650ms ease-out both;
+}
+
+@keyframes apex-full-action-sheen {
+  from { left: -42%; }
+  to { left: 112%; }
+}
+
+/* Loading feedback is explicit and animated without changing button behaviour. */
+@keyframes apex-button-progress-sweep {
+  0% { transform: translateX(-125%); opacity: 0; }
+  18% { opacity: .9; }
+  82% { opacity: .9; }
+  100% { transform: translateX(245%); opacity: 0; }
+}
+
+.primary[aria-busy="true"],
+.secondary[aria-busy="true"],
+.primary.is-loading,
+.secondary.is-loading,
+.primary.loading,
+.secondary.loading {
+  position: relative;
+  overflow: hidden;
+  cursor: progress;
+}
+
+.primary[aria-busy="true"]::after,
+.secondary[aria-busy="true"]::after,
+.primary.is-loading::after,
+.secondary.is-loading::after,
+.primary.loading::after,
+.secondary.loading::after {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 42%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, .28), transparent);
+  transform: translateX(-125%);
+  animation: apex-button-progress-sweep 1.35s ease-in-out infinite;
+  pointer-events: none;
+}
+
+.secondary:not(.icon-button).danger-action:hover:not(:disabled) {
+  color: #8f2438;
+  border-color: rgba(180, 35, 60, .38);
+  background: linear-gradient(180deg, #fff 0%, #fff2f3 100%);
+}
+
+/* Keep icon-only controls compact; they intentionally do not use full button sizing. */
+.primary.icon-button,
+.secondary.icon-button {
+  transition: transform 180ms cubic-bezier(.22, 1, .36, 1), box-shadow 180ms ease, background 180ms ease, border-color 180ms ease;
+}
+
+/* Preserve bottom alignment in equal-height admin dashboard cards. */
+.admin-card .secondary.full-action {
+  margin-top: auto;
+}
+
+@media (max-width: 560px) {
+  .primary:not(.icon-button).full-action,
+  .secondary:not(.icon-button).full-action {
+    min-height: 46px;
+    padding: 12px 42px;
+    font-size: 12px;
+  }
+
+  .primary:not(.icon-button).full-action > svg:last-child,
+  .secondary:not(.icon-button).full-action > svg:last-child {
+    right: 13px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .primary:not(.icon-button),
+  .secondary:not(.icon-button),
+  .primary.icon-button,
+  .secondary.icon-button,
+  .primary:not(.icon-button).full-action,
+  .secondary:not(.icon-button).full-action {
+    transition: none !important;
+  }
+
+  .primary.full-action::before,
+  .secondary.full-action::before,
+  .primary[aria-busy="true"]::after,
+  .secondary[aria-busy="true"]::after,
+  .primary.is-loading::after,
+  .secondary.is-loading::after,
+  .primary.loading::after,
+  .secondary.loading::after {
+    animation: none !important;
+  }
+}

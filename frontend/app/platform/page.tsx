@@ -44,10 +44,112 @@ export default function PlatformAdminPage() {
 }
 function roleOptions(type?:string){return type==='CLINIC'?['CLINIC_ADMIN']:['APEXCARE_COORDINATOR','APEXCARE_DIETITIAN','APEXCARE_SPECIALIST']}
 function Status({value}:{value:string}){return <span className={`platform-status ${value==='ACTIVE'||value==='TRIAL'?'good':value==='SUSPENDED'||value==='CANCELLED'?'bad':'neutral'}`}><i/>{label(value)}</span>}
-function Overview({data,onTab}:{data:any,onTab:(tab:Tab)=>void}){const m=data||{};return <><section className="platform-metrics">{[['Registered clinics',m.clinics,'Building2'],['Active clinics',m.activeClinics,'Activity'],['Suspended clinics',m.suspendedClinics,'Shield'],['Enrolled patients',m.enrolledPatients,'Users'],['Active staff',m.activeStaff,'Users'],['Active subscriptions',m.activeSubscriptions,'CreditCard']].map(([title,val,icon])=><article key={String(title)}><small>{title}</small><strong>{Number(val??0).toLocaleString()}</strong><span><i>{icon==='Building2'?<Building2/>:icon==='Activity'?<Activity/>:icon==='Shield'?<Shield/>:icon==='CreditCard'?<CreditCard/>:<Users/>}</i>Current database total</span></article>)}</section><section className="platform-insight-grid"><article className="platform-panel"><div className="platform-panel-top"><div><h2>Platform growth</h2><p>Monthly records from database creation dates.</p></div></div><Trend title="Clinic registrations" rows={m.trends?.clinicRegistrations}/><Trend title="Active clinic trend" rows={m.trends?.activeClinics}/><Trend title="Patient enrollments" rows={m.trends?.patientEnrollments}/><Trend title="Subscription growth" rows={m.trends?.subscriptionGrowth}/></article><article className="platform-panel"><h2>Usage snapshot</h2><p>Tracked subscription patient allocation.</p><div className="usage-number">{(m.usage?.patientsTracked||0).toLocaleString()} <small>/ {(m.usage?.patientLimit||0).toLocaleString()} slots</small></div><p className="platform-note">Revenue metrics are unavailable because billing transaction records are not configured.</p><button className="platform-text-button" onClick={()=>onTab('Clinics')}>Review clinics <span>→</span></button></article><article className="platform-panel"><h2>Users by role</h2><p>All registered platform user accounts, grouped by role.</p><Breakdown rows={m.roleDistribution}/></article><article className="platform-panel"><h2>Clinics by district</h2><p>Clinic locations recorded in the organization profile.</p><Breakdown rows={m.clinicDistribution}/></article></section></>}
+const PIE_COLORS = ['#187c76', '#2ea399', '#5bc0b5', '#0f524e', '#3b82f6', '#6366f1', '#f59e0b', '#10b981', '#8b5cf6', '#ec4899', '#14b8a6', '#64748b'];
+
+function formatMonthLabel(ym?: string) {
+  if (!ym || !/^\d{4}-\d{2}$/.test(ym)) return ym || 'Unknown';
+  const [y, m] = ym.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, 1)).toLocaleDateString('en-US', { month: 'short', year: 'numeric', timeZone: 'UTC' });
+}
+
+function Overview({data,onTab}:{data:any,onTab:(tab:Tab)=>void}){const m=data||{};return <><section className="platform-metrics">{[['Registered clinics',m.clinics,'Building2'],['Active clinics',m.activeClinics,'Activity'],['Suspended clinics',m.suspendedClinics,'Shield'],['Enrolled patients',m.enrolledPatients,'Users'],['Active staff',m.activeStaff,'Users'],['Active subscriptions',m.activeSubscriptions,'CreditCard']].map(([title,val,icon])=><article key={String(title)}><small>{title}</small><strong>{Number(val??0).toLocaleString()}</strong><span><i>{icon==='Building2'?<Building2/>:icon==='Activity'?<Activity/>:icon==='Shield'?<Shield/>:icon==='CreditCard'?<CreditCard/>:<Users/>}</i>Current database total</span></article>)}</section><section className="platform-insight-grid"><article className="platform-panel"><div className="platform-panel-top"><div><h2>Platform growth</h2><p>Monthly share of records by database creation date.</p></div></div><div className="platform-growth-grid"><Trend title="Clinic registrations" rows={m.trends?.clinicRegistrations}/><Trend title="Active clinic trend" rows={m.trends?.activeClinics}/><Trend title="Patient enrollments" rows={m.trends?.patientEnrollments}/><Trend title="Subscription growth" rows={m.trends?.subscriptionGrowth}/></div></article><article className="platform-panel"><h2>Usage snapshot</h2><p>Tracked subscription patient allocation.</p><div className="usage-number">{(m.usage?.patientsTracked||0).toLocaleString()} <small>/ {(m.usage?.patientLimit||0).toLocaleString()} slots</small></div><p className="platform-note">Revenue metrics are unavailable because billing transaction records are not configured.</p><button className="platform-text-button" onClick={()=>onTab('Clinics')}>Review clinics <span>→</span></button></article><article className="platform-panel"><h2>Users by role</h2><p>All registered platform user accounts, grouped by role.</p><Breakdown rows={m.roleDistribution}/></article><article className="platform-panel"><h2>Clinics by district</h2><p>Clinic locations recorded in the organization profile.</p><Breakdown rows={m.clinicDistribution}/></article></section></>}
 function Breakdown({rows=[]}:{rows?:Array<{_id:string;count:number}>}){const max=Math.max(1,...rows.map(r=>r.count));return <div className="platform-breakdown">{rows.length?rows.map(r=><div key={r._id}><span>{label(r._id)}</span><div><i style={{width:`${Math.max(3,r.count/max*100)}%`}}/></div><b>{r.count.toLocaleString()}</b></div>):<p className="platform-note">No records available yet.</p>}</div>}
-function Trend({title,rows=[]}:{title:string;rows?:Array<{_id:string;count:number}>}){return <div className="platform-trend"><div><b>{title}</b><small>{rows.length?`${rows.reduce((a,r)=>a+r.count,0).toLocaleString()} records in shown period`:'No trend records yet'}</small></div><div className="platform-bars">{rows.map(r=><span key={r._id} title={`${r._id}: ${r.count}`} style={{height:`${Math.max(5,Math.min(100,r.count/Math.max(...rows.map(x=>x.count),1)*100))}%`}}/>)}</div><div className="platform-months">{rows.map(r=><small key={r._id}>{r._id.slice(5)}</small>)}</div></div>}
-function CreateDialog({tab,busy,onClose,onSubmit}:{tab:Tab;busy:boolean;onClose:()=>void;onSubmit:(body:Row)=>void}){const[orgs,setOrgs]=useState<Row[]>([]);useEffect(()=>{if(tab==='Users')void request<Row[]>('/platform/organizations').then(setOrgs).catch(()=>{})},[tab]);const[v,setV]=useState<Row>({});const field=(key:string,label:string,type='text',required=true)=><label className="platform-field">{label}<input type={type} required={required} value={v[key]||''} onChange={e=>setV({...v,[key]:e.target.value})}/></label>;return <div className="platform-overlay"><form className="platform-dialog" onSubmit={e=>{e.preventDefault();onSubmit(v)}}><button type="button" className="platform-close" onClick={onClose}>×</button><span className="platform-kicker">NEW {tab==='Clinics'?'ORGANIZATION':'ACCOUNT'}</span><h2>{tab==='Clinics'?'Create clinic':'Create managed user'}</h2><p>{tab==='Clinics'?'Creates the clinic, subscription, and clinic administrator. The administrator receives a sign-in link and temporary password by email and must change the password at first sign-in.':'Create an ApexCare internal team account. Clinic administrators are added from their clinic details page. The new team member must change the temporary password at first sign-in.'}</p>{tab==='Clinics'?<>{field('name','Clinic name')}{field('addressLine1','Address line 1')}{field('addressLine2','Address line 2', 'text', false)}{field('city','City / town')}{field('district','District')}{field('state','State')}{field('postalCode','PIN code')}{field('phone','Clinic phone number')}{field('adminName','Administrator name')}{field('adminEmail','Administrator email','email')}{field('adminPhone','Administrator phone number')}{field('temporaryPassword','Temporary password','password')}</>:<><label className="platform-field">Organization<select required value={v.organizationId||''} onChange={e=>setV({...v,organizationId:e.target.value})}><option value="">Choose organization</option>{orgs.map(o=><option key={o._id} value={o._id}>{o.name} · {label(o.type)}</option>)}</select></label>{field('name','Full name')}{field('email','Email','email')}{field('phone','Phone number','tel',false)}{field('temporaryPassword','Temporary password','password')}<label className="platform-field">Role<select required value={v.role||''} onChange={e=>setV({...v,role:e.target.value})}><option value="">Choose role</option>{roleOptions(orgs.find(o=>o._id===v.organizationId)?.type||'CLINIC').map(r=><option key={r} value={r}>{label(r)}</option>)}</select></label></>}<div className="platform-dialog-actions"><button type="button" onClick={onClose}>Cancel</button><button className="platform-primary" disabled={busy}><Plus size={16}/>Create</button></div></form></div>}
+function Trend({title,rows=[]}:{title:string;rows?:Array<{_id:string;count:number}>}){
+  const [hovered,setHovered]=useState<string|null>(null);
+  const validRows=rows.filter(r=>Number(r.count)>0);
+  const total=validRows.reduce((sum,r)=>sum+Number(r.count),0);
+  const size=108;
+  const cx=size/2;
+  const cy=size/2;
+  const radius=46;
+
+  let cumulativeAngle=-Math.PI/2;
+  const slices=validRows.map((r,idx)=>{
+    const count=Number(r.count);
+    const fraction=total>0?count/total:0;
+    const angle=fraction*Math.PI*2;
+    const startAngle=cumulativeAngle;
+    const endAngle=cumulativeAngle+angle;
+    cumulativeAngle=endAngle;
+    const x1=cx+radius*Math.cos(startAngle);
+    const y1=cy+radius*Math.sin(startAngle);
+    const x2=cx+radius*Math.cos(endAngle);
+    const y2=cy+radius*Math.sin(endAngle);
+    const largeArcFlag=angle>Math.PI?1:0;
+    const pathData=`M ${cx} ${cy} L ${x1.toFixed(3)} ${y1.toFixed(3)} A ${radius} ${radius} 0 ${largeArcFlag} 1 ${x2.toFixed(3)} ${y2.toFixed(3)} Z`;
+    const color=PIE_COLORS[idx%PIE_COLORS.length];
+    const pct=(fraction*100).toFixed(fraction*100%1===0?0:1);
+    return {id:r._id||String(idx),label:formatMonthLabel(r._id),count,pct,color,pathData,isFull:validRows.length===1||fraction>=0.9999};
+  });
+
+  const activeSlice=slices.find(s=>s.id===hovered);
+
+  return (
+    <div className="platform-trend-card">
+      <div className="platform-trend-head">
+        <b>{title}</b>
+        <small>{total?`${total.toLocaleString()} total`:'No records yet'}</small>
+      </div>
+      {total===0?(
+        <div className="platform-pie-empty">
+          <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-label={`${title}: no records`}>
+            <circle cx={cx} cy={cy} r={radius} fill="#f4f7f7" stroke="#e2eaec" strokeWidth="1.5" strokeDasharray="4 4"/>
+            <text x={cx} y={cy+4} textAnchor="middle" className="platform-pie-empty-text">0</text>
+          </svg>
+          <span className="platform-pie-empty-note">No trend records yet</span>
+        </div>
+      ):(
+        <div className="platform-pie-wrap">
+          <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} role="img" aria-label={`${title} pie chart`}>
+            {slices.map(s=>s.isFull?(
+              <circle
+                key={s.id}
+                cx={cx}
+                cy={cy}
+                r={radius}
+                fill={s.color}
+                className={hovered===s.id?'is-active':''}
+                onMouseEnter={()=>setHovered(s.id)}
+                onMouseLeave={()=>setHovered(null)}
+              >
+                <title>{`${s.label}: ${s.count.toLocaleString()} (${s.pct}%)`}</title>
+              </circle>
+            ):(
+              <path
+                key={s.id}
+                d={s.pathData}
+                fill={s.color}
+                stroke="#fff"
+                strokeWidth="1.5"
+                className={hovered===s.id?'is-active':''}
+                onMouseEnter={()=>setHovered(s.id)}
+                onMouseLeave={()=>setHovered(null)}
+              >
+                <title>{`${s.label}: ${s.count.toLocaleString()} (${s.pct}%)`}</title>
+              </path>
+            ))}
+          </svg>
+          <div className="platform-pie-legend">
+            {slices.map(s=>(
+              <div
+                key={s.id}
+                className={`platform-pie-legend-item${hovered===s.id?' is-active':''}`}
+                onMouseEnter={()=>setHovered(s.id)}
+                onMouseLeave={()=>setHovered(null)}
+              >
+                <span className="platform-pie-swatch" style={{background:s.color}}/>
+                <span className="platform-pie-label">{s.label}</span>
+                <span className="platform-pie-val">{s.count.toLocaleString()} <em>({s.pct}%)</em></span>
+              </div>
+            ))}
+            {activeSlice&&<div className="platform-pie-hover">{activeSlice.label}: {activeSlice.count.toLocaleString()} ({activeSlice.pct}%)</div>}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+function CreateDialog({tab,busy,onClose,onSubmit}:{tab:Tab;busy:boolean;onClose:()=>void;onSubmit:(body:Row)=>void}){const[orgs,setOrgs]=useState<Row[]>([]);useEffect(()=>{if(tab==='Users')void request<Row[]>('/platform/organizations').then(setOrgs).catch(()=>{})},[tab]);const[v,setV]=useState<Row>({});const[autoGeneratePassword,setAutoGeneratePassword]=useState(true);const field=(key:string,label:string,type='text',required=true)=><label className="platform-field">{label}<input type={type} required={required} value={v[key]||''} onChange={e=>setV({...v,[key]:e.target.value})}/></label>;const passwordSection=<><label className="platform-note-toggle"><input type="checkbox" checked={autoGeneratePassword} onChange={e=>setAutoGeneratePassword(e.target.checked)}/> Auto-generate temporary password and email sign-in link</label>{autoGeneratePassword?<p className="platform-note">A secure temporary password and one-click sign-in link will be generated and emailed automatically.</p>:<label className="platform-field">Temporary password<input type="password" required minLength={12} maxLength={128} value={v.temporaryPassword||''} onChange={e=>setV({...v,temporaryPassword:e.target.value})}/></label>}</>;const handleSubmit=(e:React.FormEvent)=>{e.preventDefault();const payload:Row={...v,autoGeneratePassword};if(autoGeneratePassword)delete payload.temporaryPassword;onSubmit(payload)};return <div className="platform-overlay"><form className="platform-dialog" onSubmit={handleSubmit}><button type="button" className="platform-close" onClick={onClose}>×</button><span className="platform-kicker">NEW {tab==='Clinics'?'ORGANIZATION':'ACCOUNT'}</span><h2>{tab==='Clinics'?'Create clinic':'Create managed user'}</h2><p>{tab==='Clinics'?'Creates the clinic, subscription, and clinic administrator. The administrator receives a sign-in link and temporary password by email and must change the password at first sign-in.':'Create an ApexCare internal team account. Clinic administrators are added from their clinic details page. The new team member must change the temporary password at first sign-in.'}</p>{tab==='Clinics'?<>{field('name','Clinic name')}{field('addressLine1','Address line 1')}{field('addressLine2','Address line 2', 'text', false)}{field('city','City / town')}{field('district','District')}{field('state','State')}{field('postalCode','PIN code')}{field('phone','Clinic phone number')}{field('adminName','Administrator name')}{field('adminEmail','Administrator email','email')}{field('adminPhone','Administrator phone number')}{passwordSection}</>:<><label className="platform-field">Organization<select required value={v.organizationId||''} onChange={e=>setV({...v,organizationId:e.target.value})}><option value="">Choose organization</option>{orgs.map(o=><option key={o._id} value={o._id}>{o.name} · {label(o.type)}</option>)}</select></label>{field('name','Full name')}{field('email','Email','email')}{field('phone','Phone number','tel',false)}<label className="platform-field">Role<select required value={v.role||''} onChange={e=>setV({...v,role:e.target.value})}><option value="">Choose role</option>{roleOptions(orgs.find(o=>o._id===v.organizationId)?.type||'CLINIC').map(r=><option key={r} value={r}>{label(r)}</option>)}</select></label>{passwordSection}</>}<div className="platform-dialog-actions"><button type="button" onClick={onClose}>Cancel</button><button className="platform-primary" disabled={busy}><Plus size={16}/>Create</button></div></form></div>}
 
 function DetailDialog({tab,item,busy,onClose,onSave}:{tab:Tab;item:Row;busy:boolean;onClose:()=>void;onSave:(v:Row)=>void}){const[v,setV]=useState<Row>({});const[plans,setPlans]=useState<Row[]>([]);useEffect(()=>{void get<Row[]>('/subscription-plans').then(setPlans).catch(()=>setPlans([]))},[]);return <div className="platform-overlay"><form className="platform-dialog" onSubmit={e=>{e.preventDefault();onSave(v)}}><button type="button" className="platform-close" onClick={onClose}>×</button><span className="platform-kicker">SUBSCRIPTION SETTINGS</span><h2>{item.planCode}</h2><p>Update this organization's plan, limits, status, and renewal.</p><label className="platform-field">Plan<select value={v.planCode??item.planCode} onChange={e=>{const plan=plans.find(p=>p.code===e.target.value);setV({...v,planCode:e.target.value,...(plan?{activePatientLimit:plan.activePatientLimit,activeStaffLimit:plan.activeStaffLimit}:{})})}}>{plans.map(p=><option value={p.code} key={p._id}>{p.name} · {p.code}</option>)}{!plans.some(p=>p.code===item.planCode)&&<option value={item.planCode}>{item.planCode} · current</option>}</select></label>{[['activePatientLimit','Patient limit'],['activeStaffLimit','Staff limit']].map(([key,title])=><label className="platform-field" key={key}>{title}<input type="number" min="1" value={v[key]??item[key]??''} onChange={e=>setV({...v,[key]:Number(e.target.value)})}/></label>)}<label className="platform-field">Status<select value={v.status??item.status} onChange={e=>setV({...v,status:e.target.value})}>{['TRIAL','ACTIVE','PAST_DUE','SUSPENDED','CANCELLED'].map(x=><option key={x}>{x}</option>)}</select></label><label className="platform-field">Renewal date<input type="date" value={v.currentPeriodEnd??new Date(item.currentPeriodEnd).toISOString().slice(0,10)} onChange={e=>setV({...v,currentPeriodEnd:e.target.value})}/></label><div className="platform-dialog-actions"><button type="button" onClick={onClose}>Cancel</button><button className="platform-primary" disabled={busy}><Check size={16}/>Save changes</button></div></form></div>}
 function SupportManager({data,onUpdate,onReply}:{data:any;onUpdate:(id:string,body:Row)=>void;onReply:(id:string,body:string,internalNote:boolean)=>void}){const tickets:Row[]=data?.tickets||[];const metrics=data?.metrics||{};const[detail,setDetail]=useState<Row|null>(null);const[reply,setReply]=useState('');const[internalNote,setInternalNote]=useState(false);const[team,setTeam]=useState<Row[]>([]);useEffect(()=>{void get<Row[]>('/users').then(rows=>setTeam(rows.filter(u=>(u.roles||[]).some((r:string)=>['APEXCARE_COORDINATOR','APEXCARE_DIETITIAN','APEXCARE_SPECIALIST','PLATFORM_ADMIN'].includes(r))))).catch(()=>setTeam([]))},[]);async function open(id:string){try{setDetail(await get(`/support/tickets/${id}`));setReply('')}catch{setDetail(null)}}return <><div className="platform-support-metrics">{[['Total',metrics.total],['Open',metrics.open],['In progress',metrics.inProgress],['Resolved',metrics.resolved],['Urgent',metrics.urgent]].map(([title,value])=><article key={String(title)}><small>{title}</small><b>{Number(value||0).toLocaleString()}</b></article>)}</div><div className="platform-table-wrap"><table><thead><tr>{['Ticket','Reporter','Clinic','Category','Priority','Status','Last activity',''].map(x=><th key={x}>{x}</th>)}</tr></thead><tbody>{tickets.map(ticket=><tr key={ticket._id}><td><b>{ticket.ticketNumber}</b><small>{ticket.subject}</small></td><td>{ticket.reporterUserId?.name||'Unknown'}<small>{ticket.reporterUserId?.email||''} · {label(ticket.reporterRole)}</small></td><td>{ticket.organizationId?.name||'—'}</td><td>{label(ticket.category)}</td><td><select aria-label={`Priority for ${ticket.ticketNumber}`} value={ticket.priority} onChange={e=>onUpdate(ticket._id,{priority:e.target.value})}>{['LOW','NORMAL','HIGH','URGENT'].map(x=><option key={x} value={x}>{label(x)}</option>)}</select></td><td><select aria-label={`Status for ${ticket.ticketNumber}`} value={ticket.status} onChange={e=>onUpdate(ticket._id,{status:e.target.value})}>{['OPEN','IN_PROGRESS','RESOLVED','CLOSED'].map(x=><option key={x} value={x}>{label(x)}</option>)}</select></td><td>{ticket.lastActivityAt?new Date(ticket.lastActivityAt).toLocaleString():'—'}</td><td><button className="platform-action" onClick={()=>void open(ticket._id)}>View</button></td></tr>)}</tbody></table>{!tickets.length&&<div className="platform-empty">No support requests yet.</div>}</div>{detail&&<div className="platform-overlay"><section className="platform-dialog platform-support-detail"><button type="button" className="platform-close" onClick={()=>setDetail(null)}>×</button><span className="platform-kicker">{detail.ticketNumber}</span><h2>{detail.subject}</h2><p>{detail.reporterUserId?.name} · {detail.reporterUserId?.email} · {detail.organizationId?.name||'ApexCare'}</p><div className="platform-support-description">{detail.description}</div><div className="platform-support-messages">{(detail.messages||[]).map((m:Row,i:number)=><article key={m._id||i}><b>{m.internalNote?'Internal note · ':''}{m.authorUserId?.name||label(m.authorRole)}</b><small>{new Date(m.createdAt).toLocaleString()}</small><p>{m.body}</p></article>)}</div><label className="platform-field">Assign to<select value={detail.assignedToUserId?._id||detail.assignedToUserId||''} onChange={e=>onUpdate(detail._id,{assignedToUserId:e.target.value||null})}><option value="">Unassigned</option>{team.map(u=><option key={u._id} value={u._id}>{u.name} · {label(u.roles?.[0])}</option>)}</select></label><label className="platform-field">Reply<textarea rows={4} value={reply} onChange={e=>setReply(e.target.value)} placeholder="Write a response to the reporter…"/></label><label className="platform-note-toggle"><input type="checkbox" checked={internalNote} onChange={e=>setInternalNote(e.target.checked)}/> Internal note (not visible to reporter)</label><div className="platform-dialog-actions"><button type="button" onClick={()=>setDetail(null)}>Close</button><button type="button" className="platform-primary" disabled={!reply.trim()} onClick={()=>{onReply(detail._id,reply,internalNote);setReply('');setDetail(null)}}>Send message</button></div></section></div>}</>}

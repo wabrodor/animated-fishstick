@@ -49,7 +49,7 @@ export function PatientAppActivationCard({ patientId }: { patientId: string }) {
     {!status ? <p className="muted">Loading activation status…</p> : <>
       {status.status === 'ACTIVE' ? <><div className="inline-feedback"><ShieldCheck size={16}/> Patient app is active. Login ID: <b>{displayActivationId(status.activationId)}</b></div><button type="button" className="secondary" onClick={() => void revoke()} disabled={revoking}>{revoking ? 'Revoking…' : 'Revoke patient app access'}</button></> : <>
         <p className="muted">{status.status === 'INVITED' ? 'Activation has been created but the patient has not completed OTP verification and PIN setup.' : 'No active patient app account exists.'}</p>
-        <button type="button" className="primary" onClick={() => void generate()} disabled={busy}>{busy ? <><RefreshCw size={15} className="spin"/> Generating…</> : status.status === 'INVITED' ? 'Generate new activation code' : 'Generate patient activation ID'}</button>
+        <button type="button" className="primary" onClick={() => void generate()} aria-busy={busy} disabled={busy}>{busy ? <><RefreshCw size={15} className="spin"/> Generating…</> : status.status === 'INVITED' ? 'Generate new activation code' : 'Generate patient activation ID'}</button>
       </>}
     </>}
     {credentials && <div className="enrol-next-state" style={{ display: 'block', marginTop: 14 }}>

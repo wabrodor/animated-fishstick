@@ -87,6 +87,10 @@ const userSchema = new Schema(
   passwordResetExpiresAt: { type: Date, select: false },
   passwordResetRequestedAt: { type: Date, select: false },
 
+  // One-time invitation sign-in token: store only the SHA-256 hash.
+  inviteTokenHash: { type: String, select: false },
+  inviteTokenExpiresAt: { type: Date, select: false },
+
     patientId: { type: Schema.Types.ObjectId, ref: "Patient" },
   },
   { timestamps: true },
@@ -95,6 +99,7 @@ const userSchema = new Schema(
 // when the same email exists in multiple clinics.
 userSchema.index({ email: 1 }, { unique: true });
 userSchema.index({ passwordResetTokenHash: 1 }, { sparse: true });
+userSchema.index({ inviteTokenHash: 1 }, { sparse: true });
 
 const patientSchema = new Schema(
   {

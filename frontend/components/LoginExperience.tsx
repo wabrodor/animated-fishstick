@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import PasswordField from "./PasswordField";
@@ -12,9 +12,9 @@ import {
   UserRound,
   UsersRound,
 } from "lucide-react";
-import { login } from "@/lib/api";
+import { login, loginWithInviteToken } from "@/lib/api";
 import { logoutSession } from "@/lib/auth-session";
-import type { Role } from "@/types/api";
+import type { Me, Role } from "@/types/api";
 
 type Experience = "clinic" | "apex" | "patient" | "platform";
 
@@ -101,13 +101,11 @@ export default function LoginExperience({
   const [pw, setPw] = useState("");
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
+  const [inviteStatus, setInviteStatus] = useState("");
+  const processedInviteRef = useRef(false);
 
-  async function submit(e: React.FormEvent) {
-    e.preventDefault();
-    setBusy(true);
-    setErr("");
-    try {
-      const result = await login(email.trim(), pw);
+  const completeLogin = useCallback(
+    async (result: { accessToken: string; user: Me }) => {
       const matches = result.user.roles.some((role) =>
         copy.allowedRoles.includes(role),
       );
@@ -120,10 +118,53 @@ export default function LoginExperience({
       }
       localStorage.setItem("apexcare_user", JSON.stringify(result.user));
       if (result.user.mustChangePassword) {
-        router.push("/account/password");
+        router.replace("/account/password");
         return;
       }
-      router.push(copy.successPath);
+      router.replace(copy.successPath);
+    },
+    [copy.allowedRoles, copy.successPath, router],
+  );
+
+  useEffect(() => {
+    if (processedInviteRef.current || typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const inviteToken = params.get("invite");
+    if (!inviteToken) return;
+
+    processedInviteRef.current = true;
+    params.delete("invite");
+    const nextSearch = params.toString();
+    window.history.replaceState(
+      null,
+      "",
+      `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ""}`,
+    );
+
+    setBusy(true);
+    setErr("");
+    setInviteStatus("Verifying your invitation link…");
+    loginWithInviteToken(inviteToken)
+      .then((result) => completeLogin(result))
+      .catch((error) => {
+        setInviteStatus("");
+        setErr(
+          error instanceof Error
+            ? error.message
+            : "This sign-in link is invalid or has expired. Sign in with your temporary password.",
+        );
+      })
+      .finally(() => setBusy(false));
+  }, [completeLogin]);
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setErr("");
+    setInviteStatus("");
+    try {
+      const result = await login(email.trim(), pw);
+      await completeLogin(result);
     } catch (error) {
       setErr(error instanceof Error ? error.message : "Unable to sign in.");
     } finally {
@@ -190,6 +231,12 @@ export default function LoginExperience({
           <Link href={`/account/forgot-password?next=/${experience}/login`}>
             Forgot password?
           </Link>
+
+          {inviteStatus && (
+            <div className="alert page-enter" role="status" aria-live="polite">
+              {inviteStatus}
+            </div>
+          )}
 
           {err && (
             <div className="alert alert-error page-enter" role="alert">

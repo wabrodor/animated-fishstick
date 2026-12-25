@@ -133,6 +133,7 @@ async function wait<T>(value: T, delay = 150) {
 function isPublicAuthPath(path: string) {
   return (
     path.startsWith('/auth/login') ||
+    path.startsWith('/auth/invite-login') ||
     path.startsWith('/auth/register-organization') ||
     path.startsWith('/auth/forgot-password') ||
     path.startsWith('/auth/reset-password') ||
@@ -243,6 +244,15 @@ export async function login(email: string, password: string) {
   const result = await request<{ accessToken: string; user: Me }>(
     "/auth/login",
     { method: "POST", body: JSON.stringify({ email, password }) },
+  );
+  setAccessToken(result.accessToken);
+  return result;
+}
+
+export async function loginWithInviteToken(token: string) {
+  const result = await request<{ accessToken: string; user: Me }>(
+    "/auth/invite-login",
+    { method: "POST", body: JSON.stringify({ token }) },
   );
   setAccessToken(result.accessToken);
   return result;
@@ -424,7 +434,8 @@ export async function createClinicTeamMember(input: {
   name: string;
   email: string;
   role: "CLINICIAN" | "CLINIC_COORDINATOR";
-  temporaryPassword: string;
+  autoGeneratePassword?: boolean;
+  temporaryPassword?: string;
 }) {
   const created = await request<
     Omit<ClinicTeamMember, "_id"> & {
@@ -1024,6 +1035,7 @@ export async function createOpdVisit(
     appointmentId?: string;
     reviewHandoffId?: string;
     patientReviewId?: string;
+    openOnly?: boolean;
     onset?: string;
     symptoms?: string[];
     vitals?: {

@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from 'react';
-import { ArrowRight, CheckCircle2, FlaskConical, HeartPulse, Pill, Stethoscope } from 'lucide-react';
+import { ArrowRight, CheckCircle2, FlaskConical, HeartPulse, LoaderCircle, Pill, Stethoscope } from 'lucide-react';
 import { completePatientTask } from '@/lib/api';
 import type { PatientPortalData } from '@/types/api';
 
@@ -77,8 +77,8 @@ export function PatientTaskExecutor({
           </div>
         </div>
       ) : (
-        <button className="primary full-action" disabled={busy} onClick={complete}>
-          {busy ? 'Saving…' : 'Mark complete'} <CheckCircle2 size={16} />
+        <button className={`primary full-action${busy ? ' is-loading' : ''}`} aria-busy={busy} disabled={busy} onClick={complete}>
+          {busy ? 'Saving task…' : 'Mark complete'} {busy ? <LoaderCircle size={16} className="button-spinner" /> : <CheckCircle2 size={16} />}
         </button>
       )}
 

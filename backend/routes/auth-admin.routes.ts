@@ -26,7 +26,7 @@ import { ApexCareEnrollment, ApexCareGeneralHistory, ApexCareReferral, CarePlan,
 import { APEX_GENERAL_HISTORY_QUESTIONNAIRE_VERSION, APEX_GENERAL_HISTORY_QUESTIONS } from '../apexcare-general-history-questionnaire.js';
 
 import * as Common from './shared.js';
-const { conditionCodes, objectIdSchema, registerSchema, visitReviewSchema, patientReviewCompletionSchema, coordinatorEscalationResolutionSchema, coordinatorReviewContactSchema, loginSchema, passwordChangeSchema, clinicianPatientSchema, enrolPatientSchema, enrollmentProfileSchema, medicationDraftItemSchema, prescriptionDocumentSchema, medicationSubmitSchema, medicationFinalizeSchema, clinicalReviewDecisionSchema, apexCareClinicalReviewDecisionSchema, coordinatorCallSchema, apexGeneralHistoryAnswerSchema, apexGeneralHistorySaveSchema, medicationDraftCreateSchema, medicationDraftReviewSchema, dietitianAssessmentSchema, diagnosisRecordSchema, staffCreateSchema, staffStatusSchema, vitalRecordSchema, opdVisitSchema, carePlanAdjustmentSchema, taskCompleteSchema, serviceCaseSchema, serviceCaseQuerySchema, deactivatePatientSchema, carePlanSchema, parseOrReply, authContext, findApexCareOrganization, routeParam, findAccessiblePatient, publicRouter, protectedRouter, careTaskPriority, isDuplicateKey, reservePatientSlot, isKnownValidationError } = Common;
+const { conditionCodes, objectIdSchema, registerSchema, visitReviewSchema, patientReviewCompletionSchema, coordinatorEscalationResolutionSchema, coordinatorReviewContactSchema, loginSchema, passwordChangeSchema, clinicianPatientSchema, enrolPatientSchema, enrollmentProfileSchema, medicationDraftItemSchema, prescriptionDocumentSchema, medicationSubmitSchema, medicationFinalizeSchema, clinicalReviewDecisionSchema, apexCareClinicalReviewDecisionSchema, coordinatorCallSchema, apexGeneralHistoryAnswerSchema, apexGeneralHistorySaveSchema, medicationDraftCreateSchema, medicationDraftReviewSchema, dietitianAssessmentSchema, diagnosisRecordSchema, staffCreateSchema, staffStatusSchema, vitalRecordSchema, opdVisitSchema, carePlanAdjustmentSchema, taskCompleteSchema, serviceCaseSchema, serviceCaseQuerySchema, deactivatePatientSchema, carePlanSchema, parseOrReply, authContext, findApexCareOrganization, routeParam, findAccessiblePatient, publicRouter, protectedRouter, careTaskPriority, isDuplicateKey, reservePatientSlot, isKnownValidationError, resolveTemporaryPassword, createInviteToken } = Common;
 
 function maskLoginEmail(value: string) {
   const [local, domain] = value.toLowerCase().split('@');
@@ -66,20 +66,29 @@ protectedRouter.post('/clinic-team', requireRoles('CLINIC_ADMIN'), async (req: R
     const auth = authContext(req);
     const input = parseOrReply(staffCreateSchema, req.body, res);
     if (!input) return;
-    const passwordHash = await bcrypt.hash(input.temporaryPassword, 12);
-    const user = await User.create({
-      organizationId: auth.organizationId,
-      name: input.name,
-      email: input.email.toLowerCase(),
-      passwordHash,
-      roles: [input.role],
-      mustChangePassword: true,
-    });
+    const temporaryPassword = resolveTemporaryPassword(input.temporaryPassword, input.autoGeneratePassword);
+    const invite = createInviteToken();
+    const passwordHash = await bcrypt.hash(temporaryPassword, 12);
+    const [organization, user] = await Promise.all([
+      Organization.findById(auth.organizationId).select('name').lean(),
+      User.create({
+        organizationId: auth.organizationId,
+        name: input.name,
+        email: input.email.toLowerCase(),
+        passwordHash,
+        roles: [input.role],
+        mustChangePassword: true,
+        inviteTokenHash: invite.tokenHash,
+        inviteTokenExpiresAt: invite.expiresAt,
+      }),
+    ]);
     const invitation = await sendAccountInvitation({
       name: user.name,
       email: user.email,
       roles: user.roles,
-      temporaryPassword: input.temporaryPassword,
+      organizationName: organization?.name,
+      temporaryPassword,
+      inviteToken: invite.rawToken,
     });
     const emailNotificationSent = invitation;
     res.status(201).json({
@@ -375,6 +384,54 @@ publicRouter.post('/auth/reset-password', async (req: Request, res: Response, ne
   } catch (error) {
     next(error);
   }
+});
+
+publicRouter.post('/auth/invite-login', async (req: Request, res: Response, next) => {
+  try {
+    const parsed = z.object({ token: z.string().trim().min(16).max(256) }).safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: { code: 'INVITE_INVALID', message: 'This sign-in link is invalid or has expired. Sign in with your temporary password or request a new invitation.' } });
+      return;
+    }
+
+    const now = new Date();
+    const tokenHash = createHash('sha256').update(parsed.data.token).digest('hex');
+
+    // Atomically consume the single-use invitation token.
+    const user = await User.findOneAndUpdate(
+      {
+        inviteTokenHash: tokenHash,
+        inviteTokenExpiresAt: { $gt: now },
+        status: 'ACTIVE',
+      },
+      {
+        $unset: {
+          inviteTokenHash: 1,
+          inviteTokenExpiresAt: 1,
+        },
+      },
+      { new: true },
+    );
+
+    if (!user) {
+      res.status(401).json({ error: { code: 'INVITE_INVALID', message: 'This sign-in link is invalid or has expired. Sign in with your temporary password or request a new invitation.' } });
+      return;
+    }
+
+    const organization = await Organization.exists({ _id: user.organizationId, status: 'ACTIVE' });
+    if (!organization) {
+      await recordLoginAudit(req, { event: 'LOGIN_FAILURE', email: user.email, user, reasonCode: 'ORGANIZATION_INACTIVE' });
+      res.status(401).json({ error: { code: 'INVITE_INVALID', message: 'This sign-in link is invalid or has expired.' } });
+      return;
+    }
+
+    const accessToken = issueAccessToken({ userId: user.id, organizationId: String(user.organizationId), roles: user.roles as Role[] });
+    const refresh = await createRefreshSession(user);
+    setRefreshCookie(res, refresh.rawToken, refresh.session.expiresAt);
+    await recordLoginAudit(req, { event: 'LOGIN_SUCCESS', email: user.email, user });
+    void sendLoginNotification({ name: user.name, email: user.email, roles: user.roles, loggedInAt: new Date() }).catch(() => undefined);
+    res.json({ data: { accessToken, user: { id: user.id, name: user.name, email: user.email, roles: user.roles, mustChangePassword: user.mustChangePassword } } });
+  } catch (error) { next(error); }
 });
 
 publicRouter.post('/auth/login', async (req: Request, res: Response, next) => {

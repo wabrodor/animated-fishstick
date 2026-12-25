@@ -59,10 +59,7 @@ import {
   reviewClinicalSignal,
   reviewLabInterpretation,
   opd,
-  opdTriageStatus,
   createOpdVisit,
-  acknowledgeOpdTriage,
-  overrideOpdTriage,
   completeOpdVisit,
   coordinatorReviews,
   patientById,
@@ -386,7 +383,7 @@ export default function PatientPage() {
     const patientRecord = await patientById(patientId);
 
     setPatient(patientRecord);
-    try { const triageStatus = await opdTriageStatus(); setOpdTriageEnabled(triageStatus.enabled); } catch { setOpdTriageEnabled(false); }
+    setOpdTriageEnabled(false);
 
     const appointmentsResult = await Promise.allSettled([patientAppointments(patientId)]);
     if (appointmentsResult[0].status === 'fulfilled') setAppointments(appointmentsResult[0].value);
@@ -919,21 +916,12 @@ export default function PatientPage() {
     finally { setOpdBusy(false); }
   }
 
-  async function handleAcknowledgeOpdTriage(visitId: string) {
-    setOpdBusy(true); setOpdMessage(null);
-    try { await acknowledgeOpdTriage(patientId, visitId); setOpdMessage('OPD triage acknowledged.'); await refresh(); }
-    catch (error) { setOpdMessage(error instanceof Error ? error.message : 'Unable to acknowledge OPD triage.'); }
-    finally { setOpdBusy(false); }
+  async function handleAcknowledgeOpdTriage(_visitId: string) {
+    setOpdMessage('Hypertension OPD triage is currently disabled.');
   }
 
-  async function handleOverrideOpdTriage(visitId: string) {
-    const reason = opdOverrideReason[visitId]?.trim();
-    const level = opdOverrideLevel[visitId];
-    if (!reason || !level) { setOpdMessage('Select a triage level and record the clinical reason for the override.'); return; }
-    setOpdBusy(true); setOpdMessage(null);
-    try { await overrideOpdTriage(patientId, visitId, level, reason); setOpdMessage('Clinician triage override saved in the audit trail.'); await refresh(); }
-    catch (error) { setOpdMessage(error instanceof Error ? error.message : 'Unable to save triage override.'); }
-    finally { setOpdBusy(false); }
+  async function handleOverrideOpdTriage(_visitId: string) {
+    setOpdMessage('Hypertension OPD triage is currently disabled.');
   }
 
   async function handleOpdDietitianReferral(visit: OpdVisit) {

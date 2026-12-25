@@ -18,6 +18,7 @@ export default function Team() {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [role, setRole] = useState<TeamRole>('CLINICIAN');
+  const [autoGeneratePassword, setAutoGeneratePassword] = useState(true);
   const [temporaryPassword, setTemporaryPassword] = useState('');
 
   const load = useCallback(async (refresh = false) => {
@@ -34,7 +35,13 @@ export default function Team() {
     event.preventDefault();
     setCreating(true); setError(null); setNotice(null);
     try {
-      const created = await createClinicTeamMember({ name: name.trim(), email: email.trim(), role, temporaryPassword });
+      const created = await createClinicTeamMember({
+        name: name.trim(),
+        email: email.trim(),
+        role,
+        autoGeneratePassword,
+        ...(autoGeneratePassword ? {} : { temporaryPassword }),
+      });
       setMembers((current) => [...(current || []), created].sort((a, b) => a.name.localeCompare(b.name)));
       setName(''); setEmail(''); setTemporaryPassword('');
       setNotice(created.emailNotificationSent
@@ -88,8 +95,18 @@ export default function Team() {
               <label className="field"><span>Full name</span><input required minLength={2} maxLength={120} autoComplete="name" value={name} onChange={(event) => setName(event.target.value)} /></label>
               <label className="field"><span>Work email</span><input required type="email" maxLength={254} autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} /></label>
               <label className="field"><span>Role</span><select value={role} onChange={(event) => setRole(event.target.value as TeamRole)}><option value="CLINICIAN">Clinician</option><option value="CLINIC_COORDINATOR">Care coordinator</option></select></label>
-              <label className="field"><span>Temporary password</span><input required type="password" minLength={12} maxLength={128} autoComplete="new-password" value={temporaryPassword} onChange={(event) => setTemporaryPassword(event.target.value)} aria-describedby="team-password-hint" /></label>
-              <small id="team-password-hint" className="muted">At least 12 characters. The new user is required to change it at first sign-in.</small>
+              <label className="team-checkbox-field">
+                <input type="checkbox" checked={autoGeneratePassword} onChange={(event) => setAutoGeneratePassword(event.target.checked)} />
+                <span>Auto-generate temporary password and email sign-in link</span>
+              </label>
+              {autoGeneratePassword ? (
+                <small id="team-password-hint" className="muted">A secure temporary password and one-click sign-in link will be generated and emailed automatically. The new user must change it at first sign-in.</small>
+              ) : (
+                <>
+                  <label className="field"><span>Temporary password</span><input required type="password" minLength={12} maxLength={128} autoComplete="new-password" value={temporaryPassword} onChange={(event) => setTemporaryPassword(event.target.value)} aria-describedby="team-password-hint" /></label>
+                  <small id="team-password-hint" className="muted">At least 12 characters. The new user is required to change it at first sign-in.</small>
+                </>
+              )}
               <button type="submit" className="primary" disabled={creating}>{creating ? <><LoaderCircle size={15} className="button-spinner" /> Creating…</> : <><Plus size={15} /> Add team member</>}</button>
               <div className="team-security-note"><ShieldCheck size={16} /><span>Only clinic admins can manage staff. A role-specific sign-in email is sent when SMTP is configured; new team members must change their temporary password at first sign-in.</span></div>
             </form>

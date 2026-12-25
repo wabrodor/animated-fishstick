@@ -27,7 +27,89 @@
 .appointment-picker-summary { color: var(--accent-strong, #08766f); }
 .appointment-picker-hint { color: var(--muted, #647777); }
 .appointment-picker-error { color: #b42318; }
-@media (max-width: 520px) { .appointment-picker-fields { grid-template-columns: 1fr; } }
+.appointment-clock-panel {
+  display: grid;
+  grid-template-columns: 190px minmax(0, 1fr);
+  gap: 14px;
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid var(--border, #dce7e7);
+  border-radius: 12px;
+  background: var(--surface, #fff);
+}
+.appointment-clock-widget { display: grid; gap: 10px; justify-items: center; }
+.appointment-clock-readout { display: flex; align-items: center; justify-content: space-between; width: 100%; gap: 8px; }
+.appointment-clock-digits { display: flex; align-items: center; gap: 2px; font-weight: 700; font-size: 1rem; }
+.appointment-clock-digits button {
+  padding: 4px 7px; border: 1px solid var(--border, #dce7e7); border-radius: 7px;
+  background: #f5faf9; color: var(--text, #183b3b); font: inherit; cursor: pointer;
+}
+.appointment-clock-digits button.active { border-color: var(--accent, #168b83); background: rgba(22,139,131,.14); color: var(--accent-strong, #08766f); }
+.appointment-clock-ampm { display: flex; border: 1px solid var(--border, #dce7e7); border-radius: 7px; overflow: hidden; }
+.appointment-clock-ampm button {
+  padding: 4px 8px; border: 0; background: #fff; color: var(--muted, #647777);
+  font: inherit; font-size: .72rem; font-weight: 700; cursor: pointer;
+}
+.appointment-clock-ampm button.active { background: var(--accent, #168b83); color: #fff; }
+.appointment-clock-face {
+  position: relative;
+  width: 156px;
+  height: 156px;
+  border-radius: 50%;
+  background: #f3f8f7;
+  border: 1px solid #d5e4e2;
+}
+.appointment-clock-center {
+  position: absolute;
+  left: 50%; top: 50%;
+  width: 8px; height: 8px;
+  border-radius: 50%;
+  background: var(--accent, #168b83);
+  transform: translate(-50%, -50%);
+  z-index: 2;
+}
+.appointment-clock-hand {
+  position: absolute;
+  left: 50%; bottom: 50%;
+  width: 2px; height: 46px;
+  margin-left: -1px;
+  background: var(--accent, #168b83);
+  transform-origin: bottom center;
+  border-radius: 2px;
+  z-index: 1;
+  transition: transform .15s ease;
+}
+.appointment-clock-num {
+  position: absolute;
+  width: 26px; height: 26px;
+  transform: translate(-50%, -50%);
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text, #183b3b);
+  font: inherit;
+  font-size: .74rem;
+  font-weight: 600;
+  cursor: pointer;
+  z-index: 3;
+}
+.appointment-clock-num:hover { background: rgba(22,139,131,.12); }
+.appointment-clock-num.selected { background: var(--accent, #168b83); color: #fff; }
+.appointment-slots-wrap { display: grid; align-content: start; gap: 8px; min-width: 0; }
+.appointment-slots-title { font-size: .76rem; font-weight: 700; color: var(--muted, #647777); text-transform: uppercase; letter-spacing: .5px; }
+.appointment-slots-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 7px; }
+.appointment-slot-btn {
+  min-height: 36px; padding: 6px 8px; border: 1px solid var(--border, #dce7e7);
+  border-radius: 8px; background: #f8fbfb; color: var(--text, #183b3b);
+  font: inherit; font-size: .76rem; font-weight: 600; cursor: pointer;
+}
+.appointment-slot-btn:hover:not(:disabled) { border-color: var(--accent, #168b83); color: var(--accent-strong, #08766f); }
+.appointment-slot-btn.active { background: var(--accent, #168b83); border-color: var(--accent, #168b83); color: #fff; }
+.appointment-slot-btn:disabled { opacity: .4; cursor: not-allowed; }
+@media (max-width: 580px) {
+  .appointment-picker-fields { grid-template-columns: 1fr; }
+  .appointment-clock-panel { grid-template-columns: 1fr; }
+}
 
 .patient-appointment-reschedule { display: grid; gap: 10px; width: 100%; margin-top: 12px; }
 .patient-appointment-reschedule .patient-appointment-actions { display: flex; flex-wrap: wrap; gap: 8px; }

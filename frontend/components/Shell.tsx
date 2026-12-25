@@ -56,6 +56,7 @@ function linksForRole(roles: Role[]) {
   if (isCoordinator) {
     return [
       ['/dashboard', 'Today', LayoutDashboard],
+      ['/opd', 'OPD intake', Stethoscope],
       ['/care-queue', 'Care queue', ClipboardList],
       ['/reviews', 'Reviews', HeartHandshake],
       ['/lab-followups', 'Lab follow-ups', FlaskConical],
